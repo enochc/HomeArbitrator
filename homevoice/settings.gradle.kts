@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "HomeVoice"
-include(":app")
+include(":app", ":evk")

@@ -19,7 +19,8 @@ Assistant. The reply is spoken on the phone.
 | Path | What |
 | --- | --- |
 | `app/` | Android app (Kotlin, Compose). Settings: server URL, voice token (`MH_VOICE_TOKEN`), reply volume and voice. |
-| `evk/llm-setup.sh` | Puts llama-server and Qwen2.5-1.5B-Instruct (Q4_0) on the EVK at 10.43.1.211 and starts it on port 8080. Run `evk/llm-setup.sh start` after a board reboot. |
+| `evk/` | "HomeVoice LLM", a second Android app that runs on the EVK (10.43.1.211). It keeps llama-server with Qwen2.5-1.5B-Instruct (Q4_0) running on port 8080: starts at boot, restarts it if it exits, shows status in a notification. |
+| `evk/llm-setup.sh` | Builds and installs that app, puts the model in it, and starts it. Also `status`, `restart`, `stop`. |
 | `tools/make-icon.py` | Regenerates the launcher icon and mic drawables from one set of shapes. |
 | `tools/voice-test.sh` | End-to-end test from the Mac: lists the devices voice sees, drives a light through Home Assistant, then runs the voice path. Needs `HA_TOKEN`. |
 
@@ -47,6 +48,20 @@ back afterwards; music playing at the time is ducked. The voice can be any
 text-to-speech voice installed for the phone's language; more can be added in
 Android's text-to-speech settings. Settings has a button to try both.
 
+## The EVK app
+
+`evk/llm-setup.sh` sets up a fresh board in one go: it builds `evk/bin/llama-server`
+with the NDK if it's missing, builds and installs the app (llama-server is
+packed inside it, since Android only lets apps run executables shipped in
+their native library folder), copies the model into the app's storage with
+`su`, and starts it. From then on it starts by itself at boot (about a minute
+after power on) and comes back about 10 s after a crash.
+
+```bash
+evk/llm-setup.sh status     # health, the app's status line, last lines of server.log
+evk/llm-setup.sh restart
+```
+
 ## Server settings
 
 In `/etc/meathandler/env` on the MeatHandler Pi:
@@ -63,5 +78,5 @@ MH_HA_TOKEN=...               # Home Assistant long-lived token
 - The EVK's A53 cores have no dotprod: use Q4_0 models, not Q4_K_M (about 4x faster).
 - The model answers with one line (`light.office_color_lamp set_brightness 30` or `say: ...`), held to a grammar built from Home Assistant's devices.
 - Questions only ever get spoken answers, and thermostat, lock and cover commands need a matching word in the sentence before they run.
-- The first command after llama-server starts reads the whole device list (about 45 s with the current names); after that about 4 s.
+- The first command after llama-server starts (including after a reboot) reads the whole device list (about 45 s with the current names); after that about 4 s.
 - Device names come from the Control4 project. Rename them in Composer to make voice faster and more accurate.
