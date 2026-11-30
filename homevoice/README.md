@@ -21,6 +21,7 @@ Assistant. The reply is spoken on the phone.
 | `app/` | Android app (Kotlin, Compose). Settings: server URL, voice token (`MH_VOICE_TOKEN`), reply volume and voice. |
 | `evk/` | "HomeVoice LLM", a second Android app that runs on the EVK (10.43.1.211). It keeps llama-server with Qwen2.5-1.5B-Instruct (Q4_0) running on port 8080: starts at boot, restarts it if it exits, shows status in a notification. |
 | `evk/llm-setup.sh` | Builds and installs that app, puts the model in it, and starts it. Also `status`, `restart`, `stop`. |
+| `home-assistant/arrive-leave.yaml` | Home Assistant automations for arriving and leaving home. |
 | `tools/make-icon.py` | Regenerates the launcher icon and mic drawables from one set of shapes. |
 | `tools/voice-test.sh` | End-to-end test from the Mac: lists the devices voice sees, drives a light through Home Assistant, then runs the voice path. Needs `HA_TOKEN`. |
 
@@ -61,6 +62,43 @@ after power on) and comes back about 10 s after a crash.
 evk/llm-setup.sh status     # health, the app's status line, last lines of server.log
 evk/llm-setup.sh restart
 ```
+
+## Rooms
+
+"Turn on the light" means the light in the room you're in. Set rooms up in the
+app under Settings > Set up rooms: add a room, stand in it, tap "Add this
+Wi-Fi node". The Velop mesh has a node per area, so rooms near the same node
+share it; give those a GPS point too ("Set location here") as a fallback.
+
+On each command the app checks the Wi-Fi node first, then GPS (only if the fix
+is within 15 m accuracy and you're within 5 m of a room's point), and sends the
+room along. MeatHandler adds it to commands that don't name a room ("turn on the
+light in the office"), and only if some device's name or entity id has that
+room in it, so name rooms the way the devices are named. The room used is shown
+under each reply.
+
+Android only gives apps the Wi-Fi node and GPS with precise location
+permission; the app asks when you open the Rooms screen.
+
+## Arriving and leaving
+
+These run in Home Assistant, triggered by the official Home Assistant phone
+app's location tracking. The automations are in `home-assistant/arrive-leave.yaml`.
+
+1. Install the Home Assistant app on the phone and sign in with
+   `https://meathandler.ddns.net:8444`, which works at home and away.
+2. When it asks, allow location "All the time" (it has to notice you crossing
+   the zone edge with the phone in your pocket), and let it ignore battery
+   optimization.
+3. In Home Assistant, Settings > People: check your person is tracked by the
+   phone. Settings > Areas, labels & zones > Zones: check the Home zone's
+   position and radius (a bigger radius fires earlier when you drive up).
+4. Paste each automation from `arrive-leave.yaml` (instructions at its top).
+
+Arriving: porch lights on if it's dark, off again after 10 minutes. Leaving:
+porch lights off. The garage door parts are ready but commented out until the
+door is in Home Assistant; opening asks on the phone first, closing on the way
+out is automatic.
 
 ## Server settings
 

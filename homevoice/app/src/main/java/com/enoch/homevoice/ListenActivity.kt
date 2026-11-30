@@ -142,7 +142,8 @@ private fun ListenCard(vm: VoiceViewModel, onOpenApp: () -> Unit, onDone: () -> 
                         }
                         reply != null -> {
                             if (reply.you.isNotEmpty()) {
-                                Text("“${reply.you}”", color = white.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)
+                                val where = reply.room?.let { " · $it" }.orEmpty()
+                                Text("“${reply.you}”$where", color = white.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)
                             }
                             Text(
                                 reply.reply,

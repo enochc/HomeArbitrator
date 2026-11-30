@@ -21,7 +21,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
 enum class Phase { Idle, Listening, Thinking }
@@ -36,6 +39,8 @@ data class Exchange(
     val detail: String,
     /** Show "Refresh devices and try again" under this reply. */
     val canRefresh: Boolean = false,
+    /** The room the command was taken to mean, if any. */
+    val room: String? = null,
 )
 
 class VoiceViewModel(app: Application) : AndroidViewModel(app) {
@@ -55,6 +60,17 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
     /** Chosen text-to-speech voice, or "" for the engine's default. */
     var voiceName by mutableStateOf(prefs.getString("voice", "") ?: "")
         private set
+    private val roomStore = RoomStore(app)
+    val locator = RoomLocator(app)
+    /** Rooms set up in Settings, recognized by Wi-Fi node or GPS. */
+    var rooms by mutableStateOf(roomStore.load())
+        private set
+    /** The last room detection, shown on screen. */
+    var roomGuess by mutableStateOf<RoomGuess?>(null)
+        private set
+    /** Detection started when listening starts, so it's ready when the words are. */
+    private var pendingGuess: Deferred<RoomGuess>? = null
+
     /** Voices installed for the phone's language, filled in once the engine is up. */
     var voices by mutableStateOf<List<VoiceOption>>(emptyList())
         private set
@@ -78,6 +94,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
     private var ttsReady = false
 
     init {
+        locator.start()
         tts = TextToSpeech(app) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) viewModelScope.launch(Dispatchers.Main) { loadVoices() }
@@ -137,6 +154,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         }
         partial = ""
         phase = Phase.Listening
+        pendingGuess = detectRoomAsync()
         widget(getApplication<Application>().getString(R.string.widget_listening))
         r.startListening(intent)
     }
@@ -166,16 +184,26 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         partial = t
         busyLabel = getApplication<Application>().getString(R.string.widget_thinking)
         widget(busyLabel)
+        val guessJob = pendingGuess ?: detectRoomAsync()
+        pendingGuess = null
         viewModelScope.launch {
             try {
-                val r = VoiceApi(serverUrl, token).send(t)
+                // Wi-Fi is instant; a GPS fix can take a few seconds. Don't
+                // hold the command up for long waiting on it.
+                val guess = withTimeoutOrNull(3_000) { guessJob.await() } ?: RoomGuess(null, "GPS too slow")
+                roomGuess = guess
+                val r = VoiceApi(serverUrl, token).send(t, guess.room)
                 val detail = buildString {
                     append(r.source.ifEmpty { "?" })
                     if (r.action.isNotEmpty()) append(" · ").append(r.action)
                     if (r.entityId.isNotEmpty()) append(" ").append(r.entityId)
+                    when {
+                        r.room != null -> append(" · room ").append(r.room).append(" (").append(guess.how).append(")")
+                        guess.room != null -> append(" · in ").append(guess.room).append(", no devices there")
+                    }
                     append(" · ").append(r.ms).append(" ms")
                 }
-                history.add(0, Exchange(t, r.say, r.ok, detail, canRefresh = r.canRefresh))
+                history.add(0, Exchange(t, r.say, r.ok, detail, canRefresh = r.canRefresh, room = r.room))
                 lastStatus = r.say
                 prefs.edit().putString("widget_last", r.say).apply()
                 widget(r.say)
@@ -187,6 +215,56 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
                 partial = ""
             }
         }
+    }
+
+    private fun detectRoomAsync(): Deferred<RoomGuess> = viewModelScope.async { locator.detect(rooms) }
+
+    /** Run room detection now, for the Rooms screen. */
+    fun checkRoom() {
+        viewModelScope.launch { roomGuess = locator.detect(rooms) }
+    }
+
+    /** Location permission was just granted: start watching the Wi-Fi node. */
+    fun onLocationPermission() {
+        locator.start()
+        checkRoom()
+    }
+
+    fun addRoom(name: String): String {
+        val n = name.trim()
+        if (n.isEmpty()) return "Give the room a name."
+        if (rooms.any { it.name.equals(n, ignoreCase = true) }) return "$n is already set up."
+        saveRooms(rooms + Room(n))
+        return "Added $n. Stand in it and add its Wi-Fi node."
+    }
+
+    fun deleteRoom(name: String) = saveRooms(rooms.filterNot { it.name == name })
+
+    /** Add the Wi-Fi node the phone is on now to [name], taking it off any other room. */
+    fun addCurrentNode(name: String): String {
+        val node = locator.currentNode() ?: return if (locator.hasPermission()) "Not connected to Wi-Fi." else "Allow location first."
+        saveRooms(rooms.map { r ->
+            when (r.name) {
+                name -> r.copy(nodes = r.nodes + node)
+                else -> r.copy(nodes = r.nodes - node)
+            }
+        })
+        checkRoom()
+        return "Added Wi-Fi node $node to $name."
+    }
+
+    /** Save where the phone is now as [name]'s GPS point. */
+    suspend fun setLocationHere(name: String): String {
+        val fix = locator.currentLocation(10_000) ?: return "Couldn't get a GPS fix. Try near a window."
+        saveRooms(rooms.map { if (it.name == name) it.copy(lat = fix.latitude, lon = fix.longitude) else it })
+        checkRoom()
+        val warn = if (fix.accuracy > RoomLocator.MAX_ACCURACY_M) " That's too rough to tell rooms apart; try again later." else ""
+        return "Saved $name's location (±${fix.accuracy.toInt()} m).$warn"
+    }
+
+    private fun saveRooms(list: List<Room>) {
+        rooms = list
+        roomStore.save(list)
     }
 
     /**
@@ -358,6 +436,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        locator.stop()
         recognizer?.destroy()
         tts?.shutdown()
     }

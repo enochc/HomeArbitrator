@@ -17,6 +17,8 @@ data class VoiceReply(
     val ms: Long,
     /** The command seemed to be for a device the server doesn't know; offer a refresh. */
     val canRefresh: Boolean,
+    /** The room the server applied to the command, if it used one. */
+    val room: String?,
 )
 
 /** What `POST /api/voice/refresh` found. */
@@ -29,8 +31,10 @@ data class RefreshResult(val devices: Int, val added: List<String>, val removed:
  */
 class VoiceApi(private val baseUrl: String, private val token: String) {
 
-    suspend fun send(text: String): VoiceReply = withContext(Dispatchers.IO) {
-        val body = post("/api/voice", JSONObject().put("text", text).toString(), notFound = "Voice is off on the server (404). Set MH_VOICE_TOKEN there.")
+    suspend fun send(text: String, room: String? = null): VoiceReply = withContext(Dispatchers.IO) {
+        val req = JSONObject().put("text", text)
+        if (room != null) req.put("room", room)
+        val body = post("/api/voice", req.toString(), notFound = "Voice is off on the server (404). Set MH_VOICE_TOKEN there.")
         val j = JSONObject(body)
         VoiceReply(
             heard = j.optString("heard", text),
@@ -41,6 +45,7 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
             entityId = j.optString("entity_id"),
             ms = j.optLong("ms"),
             canRefresh = j.optBoolean("can_refresh"),
+            room = j.optString("room").takeIf { it.isNotEmpty() && it != "null" },
         )
     }
 

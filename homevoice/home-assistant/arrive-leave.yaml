@@ -1,0 +1,101 @@
+# Arriving and leaving home: two Home Assistant automations.
+#
+# The phone side is the official Home Assistant app, which tells Home
+# Assistant when you cross the edge of the "Home" zone. Setup steps are in
+# ../README.md under "Arriving and leaving".
+#
+# To use: in Home Assistant go to Settings > Automations & scenes > Create
+# automation > Create new automation, open the three-dot menu > Edit in YAML,
+# and paste ONE automation (from "alias:" to the end of its block). Save, and
+# repeat for the other. The "---" lines only separate the two.
+#
+# Replace before saving:
+#   person.enoch                  your person entity (Settings > People)
+#   notify.mobile_app_YOUR_PHONE  your phone's notify action (Developer tools >
+#                                 Actions, search "mobile_app")
+#   cover.garage_door             once the garage door is in Home Assistant
+#
+# The garage door parts are commented out until the door is added. Opening is
+# a question on your phone, not automatic: a GPS glitch while you're away
+# shouldn't be able to open the house. Closing on the way out is automatic.
+
+---
+alias: "Arriving home"
+description: "Porch lights on at night when Enoch gets home; offer to open the garage."
+mode: single
+triggers:
+  - trigger: zone.entered
+    target:
+      entity_id: person.enoch
+    options:
+      zone: zone.home
+actions:
+  # Porch lights, only when it's dark, off again after 10 minutes.
+  - if:
+      - condition: state
+        entity_id: sun.sun
+        state: below_horizon
+    then:
+      - action: light.turn_on
+        target:
+          entity_id: light.outdoor_plug_in_outlet_switch_pourch_lights
+      - delay: "00:10:00"
+      - action: light.turn_off
+        target:
+          entity_id: light.outdoor_plug_in_outlet_switch_pourch_lights
+
+  # Garage door: ask on the phone, open only if tapped within 3 minutes.
+  # Uncomment once cover.garage_door exists, and move it above the porch
+  # lights block so the 10 minute delay doesn't hold it up.
+  # - action: notify.mobile_app_YOUR_PHONE
+  #   data:
+  #     title: "Welcome home"
+  #     message: "Open the garage door?"
+  #     data:
+  #       tag: arriving-garage
+  #       timeout: 180
+  #       actions:
+  #         - action: OPEN_GARAGE
+  #           title: "Open garage"
+  # - wait_for_trigger:
+  #     - trigger: event
+  #       event_type: mobile_app_notification_action
+  #       event_data:
+  #         action: OPEN_GARAGE
+  #   timeout: "00:03:00"
+  #   continue_on_timeout: false
+  # - action: cover.open_cover
+  #   target:
+  #     entity_id: cover.garage_door
+
+---
+alias: "Leaving home"
+description: "Porch lights off when Enoch leaves; close the garage if it was left open."
+mode: single
+triggers:
+  - trigger: zone.left
+    target:
+      entity_id: person.enoch
+    options:
+      zone: zone.home
+      # Ignore GPS jitter at the edge of the zone.
+      for: "00:01:00"
+actions:
+  - action: light.turn_off
+    target:
+      entity_id: light.outdoor_plug_in_outlet_switch_pourch_lights
+
+  # Garage door: close it if it's open, and say so. Uncomment once
+  # cover.garage_door exists.
+  # - if:
+  #     - condition: state
+  #       entity_id: cover.garage_door
+  #       state: open
+  #   then:
+  #     - action: cover.close_cover
+  #       target:
+  #         entity_id: cover.garage_door
+  #     - action: notify.mobile_app_YOUR_PHONE
+  #       data:
+  #         title: "Garage door"
+  #         message: "You left it open, so it's closing now."

@@ -89,7 +89,17 @@ private fun VoiceScreen(vm: VoiceViewModel, autoListen: Boolean) {
             .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Home Voice", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text("Home Voice", style = MaterialTheme.typography.headlineSmall)
+                if (vm.rooms.isNotEmpty()) {
+                    val g = vm.roomGuess
+                    Text(
+                        "Room: " + (g?.room ?: "unknown") + (g?.let { " (${it.how})" } ?: ""),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             IconButton(onClick = { showSettings = true }) { Icon(Icons.Filled.Settings, "Settings") }
         }
 
@@ -205,6 +215,11 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
     var volume by remember { mutableFloatStateOf(vm.replyVolume.toFloat()) }
     var voice by remember { mutableStateOf(vm.voiceName) }
     var voiceMenu by remember { mutableStateOf(false) }
+    var showRooms by remember { mutableStateOf(false) }
+    if (showRooms) {
+        RoomsDialog(vm) { showRooms = false }
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Settings") },
@@ -227,6 +242,10 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Listen when the app opens", Modifier.weight(1f))
                     Switch(listenOnOpen, { listenOnOpen = it })
+                }
+
+                OutlinedButton(onClick = { showRooms = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (vm.rooms.isEmpty()) "Set up rooms" else "Rooms (${vm.rooms.size})")
                 }
 
                 HorizontalDivider()
