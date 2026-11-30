@@ -1,0 +1,50 @@
+# HomeVoice
+
+Push-to-talk voice control for the house, using a local LLM.
+
+```
+phone (HomeVoice app) --text--> MeatHandler /api/voice --> llama-server on the EVK
+                                       |
+                                       +--> Home Assistant --> Control4
+```
+
+The phone turns speech into text with Android's own recognizer and sends it to
+`https://meathandler.ddns.net:8443/api/voice`. MeatHandler
+(`../meathandler-server/src/voice.rs`) handles plain "turn on/off <device>"
+itself, sends everything else to the LLM on the NXP EVK, and calls Home
+Assistant. The reply is spoken on the phone.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `app/` | Android app (Kotlin, Compose). Settings: server URL and voice token (`MH_VOICE_TOKEN`). |
+| `evk/llm-setup.sh` | Puts llama-server and Qwen2.5-1.5B-Instruct (Q4_0) on the EVK at 10.43.1.211 and starts it on port 8080. Run `evk/llm-setup.sh start` after a board reboot. |
+| `tools/voice-test.sh` | End-to-end test from the Mac: lists the devices voice sees, drives a light through Home Assistant, then runs the voice path. Needs `HA_TOKEN`. |
+
+## Build and install
+
+```bash
+cd homevoice
+./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk   # pick the phone with -s if the EVK is also connected
+```
+
+## Server settings
+
+In `/etc/meathandler/env` on the MeatHandler Pi:
+
+```
+MH_VOICE_TOKEN=...            # created by install.sh; paste into the app
+MH_LLM_URL=http://10.43.1.211:8080
+MH_HA_URL=http://10.43.1.77
+MH_HA_TOKEN=...               # Home Assistant long-lived token
+```
+
+## Notes
+
+- The EVK's A53 cores have no dotprod: use Q4_0 models, not Q4_K_M (about 4x faster).
+- The model answers with one line (`light.office_color_lamp set_brightness 30` or `say: ...`), held to a grammar built from Home Assistant's devices.
+- Questions only ever get spoken answers, and thermostat, lock and cover commands need a matching word in the sentence before they run.
+- The first command after llama-server starts reads the whole device list (about 45 s with the current names); after that about 4 s.
+- Device names come from the Control4 project. Rename them in Composer to make voice faster and more accurate.
