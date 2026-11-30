@@ -29,7 +29,14 @@ enum class Phase { Idle, Listening, Thinking }
 /** A text-to-speech voice the user can pick; [name] is the engine's id. */
 data class VoiceOption(val name: String, val label: String)
 
-data class Exchange(val you: String, val reply: String, val ok: Boolean, val detail: String)
+data class Exchange(
+    val you: String,
+    val reply: String,
+    val ok: Boolean,
+    val detail: String,
+    /** Show "Refresh devices and try again" under this reply. */
+    val canRefresh: Boolean = false,
+)
 
 class VoiceViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("homevoice", Context.MODE_PRIVATE)
@@ -55,6 +62,9 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
     var phase by mutableStateOf(Phase.Idle)
         private set
     var partial by mutableStateOf("")
+        private set
+    /** What to show while waiting on the server: thinking, or refreshing devices. */
+    var busyLabel by mutableStateOf(app.getString(R.string.widget_thinking))
         private set
     var level by mutableStateOf(0f)
         private set
@@ -154,7 +164,8 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         }
         phase = Phase.Thinking
         partial = t
-        widget(getApplication<Application>().getString(R.string.widget_thinking))
+        busyLabel = getApplication<Application>().getString(R.string.widget_thinking)
+        widget(busyLabel)
         viewModelScope.launch {
             try {
                 val r = VoiceApi(serverUrl, token).send(t)
@@ -164,7 +175,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
                     if (r.entityId.isNotEmpty()) append(" ").append(r.entityId)
                     append(" · ").append(r.ms).append(" ms")
                 }
-                history.add(0, Exchange(t, r.say, r.ok, detail))
+                history.add(0, Exchange(t, r.say, r.ok, detail, canRefresh = r.canRefresh))
                 lastStatus = r.say
                 prefs.edit().putString("widget_last", r.say).apply()
                 widget(r.say)
@@ -175,6 +186,40 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
                 phase = Phase.Idle
                 partial = ""
             }
+        }
+    }
+
+    /**
+     * The server couldn't match [text] to a device: have it reload its devices
+     * from Home Assistant, then send [text] again.
+     */
+    fun refreshAndRetry(text: String) {
+        if (phase != Phase.Idle || token.isBlank()) return
+        phase = Phase.Thinking
+        partial = text
+        busyLabel = getApplication<Application>().getString(R.string.refreshing_devices)
+        widget(busyLabel)
+        viewModelScope.launch {
+            val found = try {
+                VoiceApi(serverUrl, token).refresh()
+            } catch (e: Exception) {
+                phase = Phase.Idle
+                partial = ""
+                addError("", e.message ?: e.javaClass.simpleName)
+                return@launch
+            }
+            val summary = buildString {
+                append("Found ${found.devices} devices")
+                if (found.added.isNotEmpty()) append(". New: ").append(found.added.joinToString(", "))
+                if (found.removed.isNotEmpty()) append(". Gone: ").append(found.removed.joinToString(", "))
+                if (found.added.isEmpty() && found.removed.isEmpty()) append(", no changes")
+                append(".")
+            }
+            history.add(0, Exchange("", summary, true, "refresh"))
+            // Straight into the retry, without passing through Idle, so the
+            // widget's card doesn't take the pause as "done" and close.
+            phase = Phase.Idle
+            sendText(text)
         }
     }
 

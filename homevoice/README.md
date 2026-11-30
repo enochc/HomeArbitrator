@@ -77,6 +77,7 @@ MH_HA_TOKEN=...               # Home Assistant long-lived token
 
 - The EVK's A53 cores have no dotprod: use Q4_0 models, not Q4_K_M (about 4x faster).
 - The model answers with one line (`light.office_color_lamp set_brightness 30` or `say: ...`), held to a grammar built from Home Assistant's devices.
-- Questions only ever get spoken answers, and thermostat, lock and cover commands need a matching word in the sentence before they run.
-- The first command after llama-server starts (including after a reboot) reads the whole device list (about 45 s with the current names); after that about 4 s.
+- Questions only ever get spoken answers. If a sentence names a room ("garage", "kitchen", ...) the device has to be in that room, and thermostat, lock and cover commands need a matching word in the sentence, or nothing happens.
+- MeatHandler reads the device list from Home Assistant once at startup. When a command doesn't match a known device, the reply has a "Refresh devices and try again" button: it calls `POST /api/voice/refresh`, which reloads the list, and then re-sends the command.
+- MeatHandler keeps the LLM warm: whenever llama-server comes up (MeatHandler start, EVK reboot or crash) or a refresh changes the device list, it sends a throwaway request so the model reads the device list before you speak. Without that, the first command after a restart takes about 45 s; with it, about 4 s.
 - Device names come from the Control4 project. Rename them in Composer to make voice faster and more accurate.

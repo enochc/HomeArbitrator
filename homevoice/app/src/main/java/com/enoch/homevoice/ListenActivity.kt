@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -90,7 +91,8 @@ private fun ListenCard(vm: VoiceViewModel, onOpenApp: () -> Unit, onDone: () -> 
     // pause leaves time to read it; tapping the card keeps it open.
     var keepOpen by remember { mutableStateOf(false) }
     LaunchedEffect(started, vm.phase, vm.speaking, keepOpen) {
-        if (started && vm.phase == Phase.Idle && !vm.speaking && !keepOpen) {
+        // A reply that offers a device refresh stays up so the button can be tapped.
+        if (started && vm.phase == Phase.Idle && !vm.speaking && !keepOpen && reply?.canRefresh != true) {
             delay(if (reply == null) 800 else 1800)
             onDone()
         }
@@ -136,7 +138,7 @@ private fun ListenCard(vm: VoiceViewModel, onOpenApp: () -> Unit, onDone: () -> 
                             Text(vm.partial.ifEmpty { "Listening…" }, color = white, style = MaterialTheme.typography.titleMedium)
                         vm.phase == Phase.Thinking -> {
                             Text("“${vm.partial}”", color = white.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)
-                            Text("Thinking…", color = white, style = MaterialTheme.typography.titleMedium)
+                            Text(vm.busyLabel, color = white, style = MaterialTheme.typography.titleMedium)
                         }
                         reply != null -> {
                             if (reply.you.isNotEmpty()) {
@@ -148,6 +150,12 @@ private fun ListenCard(vm: VoiceViewModel, onOpenApp: () -> Unit, onDone: () -> 
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            if (reply.canRefresh && reply.you.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { keepOpen = false; vm.refreshAndRetry(reply.you) },
+                                    contentPadding = PaddingValues(0.dp),
+                                ) { Text(stringResource(R.string.refresh_and_retry), color = Color(0xFF67E8F9)) }
+                            }
                         }
                         else -> Text("Tap the mic to talk", color = white, style = MaterialTheme.typography.titleMedium)
                     }

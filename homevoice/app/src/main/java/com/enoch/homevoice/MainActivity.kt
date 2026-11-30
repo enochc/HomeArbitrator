@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -99,13 +100,13 @@ private fun VoiceScreen(vm: VoiceViewModel, autoListen: Boolean) {
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(vm.history) { ExchangeCard(it) }
+            items(vm.history) { e -> ExchangeCard(e, onRefresh = { vm.refreshAndRetry(e.you) }.takeIf { vm.phase == Phase.Idle }) }
         }
 
         Spacer(Modifier.height(12.dp))
         val status = when (vm.phase) {
             Phase.Listening -> vm.partial.ifEmpty { "Listening…" }
-            Phase.Thinking -> "“${vm.partial}”  · thinking…"
+            Phase.Thinking -> "“${vm.partial}”  · ${vm.busyLabel.lowercase()}"
             Phase.Idle -> "Tap to talk"
         }
         Text(
@@ -173,7 +174,7 @@ private fun MicButton(phase: Phase, level: Float, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ExchangeCard(e: Exchange) {
+private fun ExchangeCard(e: Exchange, onRefresh: (() -> Unit)?) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             if (e.you.isNotEmpty()) {
@@ -186,6 +187,11 @@ private fun ExchangeCard(e: Exchange) {
                 color = if (e.ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
             )
             Text(e.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (e.canRefresh && e.you.isNotEmpty() && onRefresh != null) {
+                TextButton(onClick = onRefresh, contentPadding = PaddingValues(0.dp)) {
+                    Text(stringResource(R.string.refresh_and_retry))
+                }
+            }
         }
     }
 }
