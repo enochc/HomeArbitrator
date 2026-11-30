@@ -33,6 +33,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val vm: VoiceViewModel by viewModels()
@@ -193,11 +196,17 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
     var token by remember { mutableStateOf(vm.token) }
     var speak by remember { mutableStateOf(vm.speakReplies) }
     var listenOnOpen by remember { mutableStateOf(vm.listenOnOpen) }
+    var volume by remember { mutableFloatStateOf(vm.replyVolume.toFloat()) }
+    var voice by remember { mutableStateOf(vm.voiceName) }
+    var voiceMenu by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Settings") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(url, { url = it }, label = { Text("Server") }, singleLine = true)
                 OutlinedTextField(
                     token, { token = it },
@@ -213,10 +222,48 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
                     Text("Listen when the app opens", Modifier.weight(1f))
                     Switch(listenOnOpen, { listenOnOpen = it })
                 }
+
+                HorizontalDivider()
+                Text("Reply volume: at least ${volume.roundToInt()}%", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "If the phone's media volume is lower, it's raised for the reply and put back after.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Slider(value = volume, onValueChange = { volume = it }, valueRange = 0f..100f, steps = 19)
+
+                Text("Voice", style = MaterialTheme.typography.bodyMedium)
+                Box {
+                    OutlinedButton(onClick = { voiceMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            vm.voices.firstOrNull { it.name == voice }?.label ?: "Phone default",
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                        )
+                        Text("▾")
+                    }
+                    DropdownMenu(expanded = voiceMenu, onDismissRequest = { voiceMenu = false }) {
+                        DropdownMenuItem(text = { Text("Phone default") }, onClick = { voice = ""; voiceMenu = false })
+                        vm.voices.forEach { v ->
+                            DropdownMenuItem(text = { Text(v.label) }, onClick = { voice = v.name; voiceMenu = false })
+                        }
+                    }
+                }
+                if (vm.voices.isEmpty()) {
+                    Text(
+                        "No other voices found. More can be installed in Android's text-to-speech settings.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = { vm.testVoice(voice, volume.roundToInt()) }) { Text("Test voice and volume") }
             }
         },
         confirmButton = {
-            TextButton(onClick = { vm.saveSettings(url, token, speak, listenOnOpen); onDismiss() }) { Text("Save") }
+            TextButton(onClick = {
+                vm.saveSettings(url, token, speak, listenOnOpen, volume.roundToInt(), voice)
+                onDismiss()
+            }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

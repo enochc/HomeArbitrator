@@ -16,7 +16,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
@@ -34,5 +35,26 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- The card the home screen widget opens. Its own task, so it floats
+             over the home screen without bringing the full app forward. -->
+        <activity
+            android:name=".ListenActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.enoch.homevoice.listen"
+            android:theme="@style/Theme.HomeVoice.Listen" />
+
+        <receiver
+            android:name=".PttWidget"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/ptt_widget_info" />
+        </receiver>
     </application>
 </manifest>

@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">Home Voice</string>
+    <string name="widget_talk">Talk to Home Voice</string>
+    <string name="widget_idle">Tap to talk</string>
+    <string name="widget_listening">Listening…</string>
+    <string name="widget_thinking">Thinking…</string>
+    <string name="widget_description">Push-to-talk button for your home assistant</string>
 </resources>

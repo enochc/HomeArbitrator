@@ -18,8 +18,9 @@ Assistant. The reply is spoken on the phone.
 
 | Path | What |
 | --- | --- |
-| `app/` | Android app (Kotlin, Compose). Settings: server URL and voice token (`MH_VOICE_TOKEN`). |
+| `app/` | Android app (Kotlin, Compose). Settings: server URL, voice token (`MH_VOICE_TOKEN`), reply volume and voice. |
 | `evk/llm-setup.sh` | Puts llama-server and Qwen2.5-1.5B-Instruct (Q4_0) on the EVK at 10.43.1.211 and starts it on port 8080. Run `evk/llm-setup.sh start` after a board reboot. |
+| `tools/make-icon.py` | Regenerates the launcher icon and mic drawables from one set of shapes. |
 | `tools/voice-test.sh` | End-to-end test from the Mac: lists the devices voice sees, drives a light through Home Assistant, then runs the voice path. Needs `HA_TOKEN`. |
 
 ## Build and install
@@ -29,6 +30,22 @@ cd homevoice
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk   # pick the phone with -s if the EVK is also connected
 ```
+
+## Home screen widget
+
+Long-press the home screen, choose Widgets, and drag out Home Voice. Tapping it
+opens a small card over the home screen that starts listening at once, shows
+what it heard, speaks the reply and closes itself. Tap outside the card to
+cancel, or tap the card to keep it open. At 1x1 the widget is just the mic; at
+2x1 and wider it also shows the last reply.
+
+## Replies
+
+Replies are spoken on the media stream. If the phone's media volume is below
+the "Reply volume" setting (default 80%), it's raised for the reply and put
+back afterwards; music playing at the time is ducked. The voice can be any
+text-to-speech voice installed for the phone's language; more can be added in
+Android's text-to-speech settings. Settings has a button to try both.
 
 ## Server settings
 
