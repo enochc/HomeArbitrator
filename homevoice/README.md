@@ -77,6 +77,12 @@ light in the office"), and only if some device's name or entity id has that
 room in it, so name rooms the way the devices are named. The room used is shown
 under each reply.
 
+The line under the title shows the last room found and how ("Office (Wi-Fi
+node)", "GPS ±8 m", or why it couldn't tell). It only updates with a command or
+when you tap its refresh button; nothing checks in the background. A check
+reads the phone's own Wi-Fi connection and GPS and sends nothing over the
+network.
+
 Android only gives apps the Wi-Fi node and GPS with precise location
 permission; the app asks when you open the Rooms screen.
 

@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -93,11 +94,22 @@ private fun VoiceScreen(vm: VoiceViewModel, autoListen: Boolean) {
                 Text("Home Voice", style = MaterialTheme.typography.headlineSmall)
                 if (vm.rooms.isNotEmpty()) {
                     val g = vm.roomGuess
-                    Text(
-                        "Room: " + (g?.room ?: "unknown") + (g?.let { " (${it.how})" } ?: ""),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    // Only checks when tapped (or with a command); nothing polls.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (vm.checkingRoom) "Room: checking…"
+                            else "Room: " + (g?.room ?: "unknown") + (g?.let { " (${it.how})" } ?: ""),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        IconButton(
+                            onClick = { vm.checkRoom() },
+                            enabled = !vm.checkingRoom,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Filled.Refresh, "Check the room again", Modifier.size(18.dp))
+                        }
+                    }
                 }
             }
             IconButton(onClick = { showSettings = true }) { Icon(Icons.Filled.Settings, "Settings") }

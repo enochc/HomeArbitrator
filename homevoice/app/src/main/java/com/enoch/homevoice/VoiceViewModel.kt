@@ -219,9 +219,21 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun detectRoomAsync(): Deferred<RoomGuess> = viewModelScope.async { locator.detect(rooms) }
 
-    /** Run room detection now, for the Rooms screen. */
+    /** True while a room check started by [checkRoom] is running. */
+    var checkingRoom by mutableStateOf(false)
+        private set
+
+    /** Run room detection now, for the Rooms screen and the refresh button. */
     fun checkRoom() {
-        viewModelScope.launch { roomGuess = locator.detect(rooms) }
+        if (checkingRoom) return
+        checkingRoom = true
+        viewModelScope.launch {
+            try {
+                roomGuess = locator.detect(rooms)
+            } finally {
+                checkingRoom = false
+            }
+        }
     }
 
     /** Location permission was just granted: start watching the Wi-Fi node. */
