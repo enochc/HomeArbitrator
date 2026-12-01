@@ -216,8 +216,13 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
     var voice by remember { mutableStateOf(vm.voiceName) }
     var voiceMenu by remember { mutableStateOf(false) }
     var showRooms by remember { mutableStateOf(false) }
+    var showFacts by remember { mutableStateOf(false) }
     if (showRooms) {
         RoomsDialog(vm) { showRooms = false }
+        return
+    }
+    if (showFacts) {
+        FactsDialog(vm) { showFacts = false }
         return
     }
     AlertDialog(
@@ -247,6 +252,11 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
                 OutlinedButton(onClick = { showRooms = true }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (vm.rooms.isEmpty()) "Set up rooms" else "Rooms (${vm.rooms.size})")
                 }
+                OutlinedButton(
+                    onClick = { showFacts = true },
+                    enabled = vm.token.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("House facts") }
 
                 HorizontalDivider()
                 Text("Reply volume: at least ${volume.roundToInt()}%", style = MaterialTheme.typography.bodyMedium)

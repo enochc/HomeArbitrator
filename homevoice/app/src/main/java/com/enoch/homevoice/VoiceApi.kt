@@ -30,6 +30,10 @@ data class RefreshResult(val devices: Int, val added: List<String>, val removed:
  * Home Assistant.
  */
 class VoiceApi(private val baseUrl: String, private val token: String) {
+    private companion object {
+        const val UPDATE_SERVER = "This server doesn't have house facts yet. Update MeatHandler."
+    }
+
 
     suspend fun send(text: String, room: String? = null): VoiceReply = withContext(Dispatchers.IO) {
         val req = JSONObject().put("text", text)
@@ -60,17 +64,32 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
         RefreshResult(j.optInt("devices"), names("added"), names("removed"))
     }
 
-    private fun post(path: String, json: String, notFound: String): String {
+    /** The house facts file on the server: (text, max characters). */
+    suspend fun getFacts(): Pair<String, Int> = withContext(Dispatchers.IO) {
+        val j = JSONObject(request("GET", "/api/voice/facts", null, notFound = UPDATE_SERVER))
+        j.optString("facts") to j.optInt("max_chars", 4000)
+    }
+
+    suspend fun putFacts(text: String): String = withContext(Dispatchers.IO) {
+        val j = JSONObject(request("PUT", "/api/voice/facts", JSONObject().put("facts", text).toString(), notFound = UPDATE_SERVER))
+        j.optString("facts")
+    }
+
+    private fun post(path: String, json: String, notFound: String): String = request("POST", path, json, notFound)
+
+    private fun request(method: String, path: String, json: String?, notFound: String): String {
         val conn = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
         try {
-            conn.requestMethod = "POST"
+            conn.requestMethod = method
             conn.connectTimeout = 10_000
             // The small model on the EVK can take a while on a cold prompt.
             conn.readTimeout = 100_000
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Authorization", "Bearer $token")
-            conn.outputStream.use { it.write(json.toByteArray()) }
+            if (json != null) {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write(json.toByteArray()) }
+            }
 
             val code = conn.responseCode
             val body = (if (code in 200..299) conn.inputStream else conn.errorStream)

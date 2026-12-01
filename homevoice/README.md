@@ -100,6 +100,29 @@ porch lights off. The garage door parts are ready but commented out until the
 door is in Home Assistant; opening asks on the phone first, closing on the way
 out is automatic.
 
+## House facts, the clock, and the command log
+
+MeatHandler keeps a house facts file on the Pi
+(`/var/lib/meathandler/house-facts.md`, one fact per line). Say "remember
+that trash day is Tuesday", "forget about trash day" or "what do you
+remember", edit it in the app (Settings > House facts), or edit the file by
+hand; changes are picked up within seconds. The facts go into the part of
+the model's prompt that llama-server caches, so they cost nothing per
+command, only one re-read after they change. Keep them short: 4000
+characters at most.
+
+Simple clock questions ("what time is it", "what's the date", "what year is
+it") are answered from the Pi's clock without the model. Other questions about
+time ("how many days until Christmas") get the current time added after the
+cached part. Never in the cached part: it changes every minute. Set the Pi's
+time zone with `sudo timedatectl set-timezone America/Denver`.
+
+Every command and its result is appended to
+`/var/lib/meathandler/voice-log.jsonl`, one JSON object per line, for
+spotting mistakes and later fine-tuning. It rotates at 5 MB, keeping 3 old
+files (at most about 20 MB); set `MH_VOICE_LOG_MAX_MB` and `MH_VOICE_LOG_KEEP`
+in `/etc/meathandler/env`, or `MH_VOICE_LOG_MAX_MB=0` to turn it off.
+
 ## Server settings
 
 In `/etc/meathandler/env` on the MeatHandler Pi:
