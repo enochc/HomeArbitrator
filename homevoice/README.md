@@ -100,6 +100,25 @@ porch lights off. The garage door parts are ready but commented out until the
 door is in Home Assistant; opening asks on the phone first, closing on the way
 out is automatic.
 
+### The Home & Away screen
+
+Settings > Home & Away in HomeVoice walks through the steps above. Each link
+opens the right page in the Home Assistant app (or in the browser if the app
+isn't installed), and the two Copy buttons put an automation's YAML on the
+clipboard, ready to paste into a new automation's "Edit in YAML" view. The
+YAML comes from `home-assistant/arrive-leave.yaml`, packed into the APK, so
+editing that file and rebuilding keeps the app in step.
+
+### "Almost home" and distance alerts
+
+Home Assistant's Proximity integration (Settings > Devices & services > Add
+integration > Proximity, or the link on the Home & Away screen) watches the
+Home zone and your person, and adds sensors for distance from home and
+direction of travel (towards, away_from, stationary). Use them as automation
+triggers, for example "distance below 2 km and direction is towards" to turn
+on the porch lights or send an "open the garage?" notification before you
+reach the driveway.
+
 ## House facts, the clock, and the command log
 
 MeatHandler keeps a house facts file on the Pi

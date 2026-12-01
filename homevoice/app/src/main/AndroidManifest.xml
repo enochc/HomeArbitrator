@@ -19,6 +19,13 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- To see whether the Home Assistant app is installed. -->
+        <package android:name="io.homeassistant.companion.android" />
+        <package android:name="io.homeassistant.companion.android.minimal" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="homeassistant" />
+        </intent>
     </queries>
 
     <application

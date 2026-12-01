@@ -31,6 +31,9 @@ android {
     buildFeatures {
         compose = true
     }
+    // Ships home-assistant/arrive-leave.yaml so the Home & Away screen can
+    // copy the automations.
+    sourceSets["main"].assets.srcDir("../home-assistant")
 }
 
 dependencies {

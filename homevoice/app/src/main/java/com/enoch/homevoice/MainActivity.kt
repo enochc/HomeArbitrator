@@ -217,6 +217,11 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
     var voiceMenu by remember { mutableStateOf(false) }
     var showRooms by remember { mutableStateOf(false) }
     var showFacts by remember { mutableStateOf(false) }
+    var showHomeAway by remember { mutableStateOf(false) }
+    if (showHomeAway) {
+        HomeAwayDialog { showHomeAway = false }
+        return
+    }
     if (showRooms) {
         RoomsDialog(vm) { showRooms = false }
         return
@@ -257,6 +262,7 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
                     enabled = vm.token.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("House facts") }
+                OutlinedButton(onClick = { showHomeAway = true }, modifier = Modifier.fillMaxWidth()) { Text("Home & Away") }
 
                 HorizontalDivider()
                 Text("Reply volume: at least ${volume.roundToInt()}%", style = MaterialTheme.typography.bodyMedium)
