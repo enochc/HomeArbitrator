@@ -126,7 +126,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
             .apply()
     }
 
-    /** Say a sample line with a voice and volume that aren't saved yet. */
+    /** Say a sample line with the chosen voice and volume. */
     fun testVoice(voice: String, volume: Int) {
         if (!ttsReady) return
         setVoice(voice)

@@ -230,6 +230,11 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
     var showRooms by remember { mutableStateOf(false) }
     var showFacts by remember { mutableStateOf(false) }
     var showHomeAway by remember { mutableStateOf(false) }
+    // Every change is saved as it's made, so there's nothing to confirm or
+    // cancel: Close (or back, or tapping outside) just closes.
+    LaunchedEffect(url, token, speak, listenOnOpen, volume, voice) {
+        vm.saveSettings(url, token, speak, listenOnOpen, volume.roundToInt(), voice)
+    }
     if (showHomeAway) {
         HomeAwayDialog(vm) { showHomeAway = false }
         return
@@ -312,12 +317,6 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
                 TextButton(onClick = { vm.testVoice(voice, volume.roundToInt()) }) { Text("Test voice and volume") }
             }
         },
-        confirmButton = {
-            TextButton(onClick = {
-                vm.saveSettings(url, token, speak, listenOnOpen, volume.roundToInt(), voice)
-                onDismiss()
-            }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
 }
