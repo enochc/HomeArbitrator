@@ -4,10 +4,13 @@
 # Assistant when you cross the edge of the "Home" zone. Setup steps are in
 # ../README.md under "Arriving and leaving".
 #
-# To use: in Home Assistant go to Settings > Automations & scenes > Create
-# automation > Create new automation, open the three-dot menu > Edit in YAML,
-# and paste ONE automation (from "alias:" to the end of its block). Save, and
-# repeat for the other. The "---" lines only separate the two.
+# To install: HomeVoice > Settings > Home & Away > Install, which sends each
+# block to Home Assistant through MeatHandler. Each block keeps its "id", so
+# installing again replaces it rather than adding a copy; Home Assistant's own
+# automation editor works on them as usual. The "---" lines separate the blocks.
+#
+# By hand instead: Settings > Automations & scenes > Create automation > Create
+# new automation, three-dot menu > Edit in YAML, paste ONE block, save.
 #
 # Replace before saving:
 #   person.enoch                  your person entity (Settings > People)
@@ -18,10 +21,12 @@
 # The garage door parts are commented out until the door is added. Opening is
 # a question on your phone, not automatic: a GPS glitch while you're away
 # shouldn't be able to open the house. Closing on the way out is automatic.
+# When turning them on, add the garage to the description too (HomeVoice shows it).
 
 ---
+id: homevoice_arriving_home
 alias: "Arriving home"
-description: "Porch lights on at night when Enoch gets home; offer to open the garage."
+description: "Porch lights on for 10 minutes when Enoch gets home after dark."
 mode: single
 triggers:
   - trigger: zone.entered
@@ -69,8 +74,9 @@ actions:
   #     entity_id: cover.garage_door
 
 ---
+id: homevoice_leaving_home
 alias: "Leaving home"
-description: "Porch lights off when Enoch leaves; close the garage if it was left open."
+description: "Porch lights off when Enoch leaves."
 mode: single
 triggers:
   - trigger: zone.left

@@ -21,6 +21,18 @@ data class VoiceReply(
     val room: String?,
 )
 
+/**
+ * One of HomeVoice's automations in Home Assistant. [same] is whether Home
+ * Assistant's copy matches the app's (null when not checked); [lastTriggered]
+ * is Home Assistant's ISO time, or null if it never ran.
+ */
+data class AutomationStatus(
+    val installed: Boolean,
+    val on: Boolean = false,
+    val same: Boolean? = null,
+    val lastTriggered: String? = null,
+)
+
 /** What `POST /api/voice/refresh` found. */
 data class RefreshResult(val devices: Int, val added: List<String>, val removed: List<String>)
 
@@ -32,8 +44,8 @@ data class RefreshResult(val devices: Int, val added: List<String>, val removed:
 class VoiceApi(private val baseUrl: String, private val token: String) {
     private companion object {
         const val UPDATE_SERVER = "This server doesn't have house facts yet. Update MeatHandler."
+        const val NO_AUTOMATIONS = "This server can't manage automations yet. Update MeatHandler."
     }
-
 
     suspend fun send(text: String, room: String? = null): VoiceReply = withContext(Dispatchers.IO) {
         val req = JSONObject().put("text", text)
@@ -75,6 +87,30 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
         j.optString("facts")
     }
 
+    /** Whether [id] is installed in Home Assistant, on, and the same as [yaml]. */
+    suspend fun compareAutomation(id: String, yaml: String): AutomationStatus =
+        automation("POST", "$id/compare", JSONObject().put("yaml", yaml).toString())
+
+    /** Install [yaml] as [id], replacing whatever Home Assistant has under that id. */
+    suspend fun installAutomation(id: String, yaml: String): AutomationStatus =
+        automation("PUT", id, JSONObject().put("yaml", yaml).toString()).copy(same = true)
+
+    suspend fun removeAutomation(id: String): AutomationStatus = automation("DELETE", id, null)
+
+    /** [op] is "on", "off" or "run". */
+    suspend fun automationOp(id: String, op: String): AutomationStatus = automation("POST", "$id/$op", null)
+
+    private suspend fun automation(method: String, path: String, json: String?): AutomationStatus = withContext(Dispatchers.IO) {
+        val j = JSONObject(request(method, "/api/voice/automations/$path", json, notFound = NO_AUTOMATIONS))
+        val state = j.optJSONObject("state")
+        AutomationStatus(
+            installed = j.optBoolean("installed"),
+            on = state?.optBoolean("on") ?: false,
+            same = if (j.has("same")) j.optBoolean("same") else null,
+            lastTriggered = state?.optString("last_triggered")?.takeIf { it.isNotEmpty() && it != "null" },
+        )
+    }
+
     private fun post(path: String, json: String, notFound: String): String = request("POST", path, json, notFound)
 
     private fun request(method: String, path: String, json: String?, notFound: String): String {
@@ -97,7 +133,11 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
             when {
                 code == 401 -> error("Server refused the token (401). Check Settings.")
                 code == 404 -> error(notFound)
-                code !in 200..299 -> error("Server said $code: ${body.take(200)}")
+                code !in 200..299 -> {
+                    // MeatHandler explains most failures in {"error": "..."}.
+                    val why = runCatching { JSONObject(body).optString("error") }.getOrNull().orEmpty()
+                    error(why.ifEmpty { "Server said $code: ${body.take(200)}" })
+                }
             }
             return body
         } finally {

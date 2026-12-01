@@ -219,7 +219,7 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
     var showFacts by remember { mutableStateOf(false) }
     var showHomeAway by remember { mutableStateOf(false) }
     if (showHomeAway) {
-        HomeAwayDialog { showHomeAway = false }
+        HomeAwayDialog(vm) { showHomeAway = false }
         return
     }
     if (showRooms) {

@@ -93,7 +93,7 @@ app's location tracking. The automations are in `home-assistant/arrive-leave.yam
 3. In Home Assistant, Settings > People: check your person is tracked by the
    phone. Settings > Areas, labels & zones > Zones: check the Home zone's
    position and radius (a bigger radius fires earlier when you drive up).
-4. Paste each automation from `arrive-leave.yaml` (instructions at its top).
+4. In HomeVoice, Settings > Home & Away > Install on each automation.
 
 Arriving: porch lights on if it's dark, off again after 10 minutes. Leaving:
 porch lights off. The garage door parts are ready but commented out until the
@@ -104,10 +104,28 @@ out is automatic.
 
 Settings > Home & Away in HomeVoice walks through the steps above. Each link
 opens the right page in the Home Assistant app (or in the browser if the app
-isn't installed), and the two Copy buttons put an automation's YAML on the
-clipboard, ready to paste into a new automation's "Edit in YAML" view. The
-YAML comes from `home-assistant/arrive-leave.yaml`, packed into the APK, so
-editing that file and rebuilding keeps the app in step.
+isn't installed).
+
+Under "What happens" each automation in `home-assistant/arrive-leave.yaml`
+(packed into the APK) gets a row with its state in Home Assistant and:
+
+- **Install** / **Update**: sends it to Home Assistant through MeatHandler
+  (`/api/voice/automations`). Its fixed `id` (`homevoice_...`) means installing
+  again replaces it instead of adding a copy.
+- **On/off switch** and **Run now** (runs its actions right away).
+- **Edit**: opens it in Home Assistant's automation editor. Edits there stick
+  until you press Update, which puts HomeVoice's copy back; the row says when
+  the two differ.
+- **Remove** (asks first) and **Copy YAML** (for pasting by hand).
+
+Changing the file and rebuilding HomeVoice changes what Install and Update
+send. MeatHandler only touches automations whose id starts with `homevoice_`,
+and Home Assistant only allows this for an admin user's token, so
+`MH_HA_TOKEN` on MeatHandler has to be one made under an admin account.
+
+By voice: "turn off the arriving home automation", "run the leaving home
+automation". The word "automation" (or "routine") has to be in the sentence,
+so "I'm home" never runs one by accident.
 
 ### "Almost home" and distance alerts
 
