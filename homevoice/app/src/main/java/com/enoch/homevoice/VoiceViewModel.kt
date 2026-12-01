@@ -188,9 +188,9 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         pendingGuess = null
         viewModelScope.launch {
             try {
-                // Wi-Fi is instant; a GPS fix can take a few seconds. Don't
-                // hold the command up for long waiting on it.
-                val guess = withTimeoutOrNull(3_000) { guessJob.await() } ?: RoomGuess(null, "GPS too slow")
+                // The Wi-Fi node is instant, a Wi-Fi scan about 2 s, a GPS
+                // fix can take longer. Don't hold the command up for long.
+                val guess = withTimeoutOrNull(4_500) { guessJob.await() } ?: RoomGuess(null, "room check too slow")
                 roomGuess = guess
                 val r = VoiceApi(serverUrl, token).send(t, guess.room)
                 val detail = buildString {
@@ -273,6 +273,22 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         val warn = if (fix.accuracy > RoomLocator.MAX_ACCURACY_M) " That's too rough to tell rooms apart; try again later." else ""
         return "Saved $name's location (±${fix.accuracy.toInt()} m).$warn"
     }
+
+    /**
+     * Save a Wi-Fi map for [name]: replace its readings, or add to them when
+     * [add]. Keeps the newest [WifiMap.MAX_SAMPLES].
+     */
+    fun saveMap(name: String, samples: List<Reading>, add: Boolean): String {
+        if (samples.size < WifiMap.MIN_SAMPLES) return "Need at least ${WifiMap.MIN_SAMPLES} readings."
+        saveRooms(rooms.map { r ->
+            if (r.name != name) r
+            else r.copy(samples = ((if (add) r.samples else emptyList()) + samples).takeLast(WifiMap.MAX_SAMPLES))
+        })
+        checkRoom()
+        return "Saved $name's Wi-Fi map (${samples.size} readings)."
+    }
+
+    fun clearMap(name: String) = saveRooms(rooms.map { if (it.name == name) it.copy(samples = emptyList()) else it })
 
     private fun saveRooms(list: List<Room>) {
         rooms = list
