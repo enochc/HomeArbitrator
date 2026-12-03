@@ -3,6 +3,7 @@ package com.enoch.homevoice
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.text.format.DateFormat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -29,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -38,6 +41,7 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import kotlin.math.roundToInt
+import java.util.Date
 
 class MainActivity : ComponentActivity() {
     private val vm: VoiceViewModel by viewModels()
@@ -96,18 +100,29 @@ private fun VoiceScreen(vm: VoiceViewModel, autoListen: Boolean) {
                     val g = vm.roomGuess
                     // Only checks when tapped (or with a command); nothing polls.
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        // weight(fill = false) keeps a long line from pushing the button off screen.
                         Text(
                             if (vm.checkingRoom) "Room: checking…"
-                            else "Room: " + (g?.room ?: "unknown") + (g?.let { " (${it.how})" } ?: ""),
+                            else "Room: " + (g?.room ?: "unknown") + (g?.let { " (${it.how})" } ?: "") +
+                                (vm.roomCheckedAt?.let { " · " + DateFormat.getTimeFormat(context).format(Date(it)) } ?: ""),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        IconButton(
-                            onClick = { vm.checkRoom() },
-                            enabled = !vm.checkingRoom,
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(Icons.Filled.Refresh, "Check the room again", Modifier.size(18.dp))
+                        // Spinner while checking, a check mark when done, then the refresh button again.
+                        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                            when {
+                                vm.checkingRoom -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                vm.roomJustChecked -> Icon(
+                                    Icons.Filled.Check, "Room checked", Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                else -> IconButton(onClick = { vm.checkRoom(fresh = true) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Filled.Refresh, "Check the room again", Modifier.size(18.dp))
+                                }
+                            }
                         }
                     }
                 }

@@ -30,6 +30,7 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
     var message by remember { mutableStateOf("") }
     var ssid by remember { mutableStateOf<String?>(null) }
     var ranging by remember { mutableStateOf<Set<String>?>(null) }
+    val throttledAtStart = remember { vm.locator.scanner.throttled() }
 
     // Keep the screen on while walking around, or scanning stops with it.
     val view = LocalView.current
@@ -64,11 +65,21 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "Tap Start, then walk slowly around ${room.name}: along the walls, into the corners, and where " +
-                        "you usually sit or stand. Hold the phone the way you normally do. About a minute is plenty. " +
-                        "Then tap Complete.",
+                        "you usually sit or stand. Hold the phone the way you normally do. Keep going until you have " +
+                        "15 or more readings, then tap Complete. Map every room you want recognized: a room without " +
+                        "a map can't compete with the ones that have one.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (throttledAtStart == true && !running && samples.isEmpty()) {
+                    Text(
+                        "Android's Wi-Fi scan throttling is on, so you'll get one reading about every 30 seconds and " +
+                            "need several minutes. Turn it off first for one every couple of seconds: Settings > " +
+                            "Developer options > Wi-Fi scan throttling.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
                 if (room.samples.isNotEmpty() && !running && samples.isEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(add, { add = it })
@@ -80,7 +91,9 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
                 }
                 if (running || samples.isNotEmpty()) {
                     Text(
-                        "${samples.size} reading${if (samples.size == 1) "" else "s"} · ${seconds}s" +
+                        "${samples.size} reading${if (samples.size == 1) "" else "s"}" +
+                            (if (samples.size < WifiMap.MIN_SAMPLES) " of ${WifiMap.MIN_SAMPLES} needed" else if (samples.size < 15) " (15+ is better)" else "") +
+                            " · ${seconds}s" +
                             if (running) " · scanning…" else " · paused",
                         fontWeight = FontWeight.SemiBold,
                     )

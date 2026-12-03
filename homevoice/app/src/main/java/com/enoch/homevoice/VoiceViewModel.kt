@@ -24,6 +24,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
@@ -223,15 +224,36 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
     var checkingRoom by mutableStateOf(false)
         private set
 
-    /** Run room detection now, for the Rooms screen and the refresh button. */
-    fun checkRoom() {
+    /** When the room was last checked (millis), for the line under the title. */
+    var roomCheckedAt by mutableStateOf<Long?>(null)
+        private set
+
+    /** True for a moment after a check finishes, to show a check mark. */
+    var roomJustChecked by mutableStateOf(false)
+        private set
+
+    /**
+     * Run room detection now, for the Rooms screen and the refresh button.
+     * [fresh] asks for a new Wi-Fi scan instead of reusing one from the last
+     * few seconds (Android may still refuse it when throttling).
+     */
+    fun checkRoom(fresh: Boolean = false) {
         if (checkingRoom) return
         checkingRoom = true
+        roomJustChecked = false
         viewModelScope.launch {
+            val started = System.currentTimeMillis()
             try {
-                roomGuess = locator.detect(rooms)
+                roomGuess = locator.detect(rooms, fresh)
             } finally {
+                // Keep the spinner up long enough to see, even when the answer is instant.
+                val left = 600 - (System.currentTimeMillis() - started)
+                if (left > 0) delay(left)
+                roomCheckedAt = System.currentTimeMillis()
                 checkingRoom = false
+                roomJustChecked = true
+                delay(1_500)
+                roomJustChecked = false
             }
         }
     }

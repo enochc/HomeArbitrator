@@ -166,14 +166,14 @@ class RoomLocator(private val context: Context) {
     }
 
     /** Wi-Fi map first, then the Wi-Fi node, then GPS. */
-    suspend fun detect(rooms: List<Room>): RoomGuess {
+    suspend fun detect(rooms: List<Room>, fresh: Boolean = false): RoomGuess {
         if (rooms.isEmpty()) return RoomGuess(null, "no rooms set up")
         if (!hasPermission()) return RoomGuess(null, "location permission needed")
         var detail = ""
         val known = rooms.flatMap { r -> r.samples.flatMap { it.keys } }.toSet()
         if (known.isNotEmpty()) {
             // A scan from the last 10 s is reused; otherwise scan now (about 2 s).
-            val scan = scanner.scan(only = known, waitMs = 4_000, reuseMs = 10_000)
+            val scan = scanner.scan(only = known, waitMs = 4_000, reuseMs = if (fresh) 0 else 10_000)
             if (scan.reading.isNotEmpty() && scan.ageMs <= MAX_SCAN_AGE_MS) {
                 val m = WifiMap.match(rooms, scan.reading)
                 detail = WifiMap.describe(m.scores)

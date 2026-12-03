@@ -29,12 +29,18 @@ object WifiMap {
     const val FLOOR = -95
     /** Readings kept per room. */
     const val MAX_SAMPLES = 120
-    /** Readings needed before a map can be saved. */
-    const val MIN_SAMPLES = 3
+    /**
+     * Readings needed before a map can be saved. A phone's readings swing 7 to
+     * 12 dB within one room (seen on a Galaxy S23), so 3 readings left rooms
+     * on one floor overlapping; 15 or more is better.
+     */
+    const val MIN_SAMPLES = 8
     /** How many of a room's closest readings are averaged. */
     const val K = 3
     /** Farther than this (RMS dB) from every room means "not in a mapped room". */
     const val MAX_DISTANCE = 9.0
+    /** No room's tolerance is tighter than this (dB): readings in one spot vary this much. */
+    const val MIN_TOLERANCE = 3.5
     /** The best room has to beat the next one by this much (dB). */
     const val MIN_MARGIN = 1.5
 
@@ -58,6 +64,22 @@ object WifiMap {
         return if (n == 0) Double.MAX_VALUE else sqrt(sum / n)
     }
 
+    /**
+     * How far a reading may be from a room's readings and still count as that
+     * room (RMS dB). Learned from the map itself: how far each reading is
+     * from its nearest neighbors in the same room (leave one out), taking the
+     * 90th percentile, with some slack. A room mapped thoroughly ends up
+     * tight; a sparse map gets more leeway. Fewer than 4 readings: [MAX_DISTANCE].
+     */
+    fun tolerance(samples: List<Reading>): Double {
+        if (samples.size < 4) return MAX_DISTANCE
+        val own = samples.indices.map { i ->
+            samples.indices.asSequence().filter { it != i }.map { distance(samples[i], samples[it]) }.sorted().take(K).average()
+        }.sorted()
+        val p90 = own[((own.size - 1) * 0.9).toInt()]
+        return (p90 * 1.5 + 1.0).coerceIn(MIN_TOLERANCE, MAX_DISTANCE)
+    }
+
     fun match(rooms: List<Room>, reading: Reading): Match {
         val mapped = rooms.filter { it.samples.isNotEmpty() }
         if (mapped.isEmpty()) return Match(null, emptyList(), "no mapped rooms")
@@ -72,8 +94,10 @@ object WifiMap {
         val best = scores[0]
         val next = scores.getOrNull(1)
         val db = "%.1f".format(best.distance)
+        val allowed = tolerance(mapped.first { it.name == best.room }.samples)
         return when {
-            best.distance > MAX_DISTANCE -> Match(null, scores, "Wi-Fi map: nearest is ${best.room}, $db dB off")
+            best.distance > allowed ->
+                Match(null, scores, "Wi-Fi map: nearest is ${best.room}, $db dB off (allows ${"%.1f".format(allowed)})")
             next != null && next.distance - best.distance < MIN_MARGIN ->
                 Match(null, scores, "Wi-Fi map: between ${best.room} and ${next.room}")
             else -> Match(best.room, scores, "Wi-Fi map, $db dB")
@@ -108,6 +132,13 @@ class WifiScanner(context: Context) {
      * (802.11mc), which measures distance to about a meter instead of
      * guessing it from signal strength.
      */
+    /**
+     * Whether Android limits this app to 4 scans every 2 minutes (Developer
+     * options > Wi-Fi scan throttling). Only known on Android 11 and later.
+     */
+    fun throttled(): Boolean? =
+        if (android.os.Build.VERSION.SDK_INT >= 30) runCatching { wifi.isScanThrottleEnabled }.getOrNull() else null
+
     data class Scan(val reading: Reading, val fresh: Boolean, val ageMs: Long, val ranging: Set<String> = emptySet())
 
     /**

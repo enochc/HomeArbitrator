@@ -81,6 +81,44 @@ class WifiMapTest {
         }
     }
 
+    /**
+     * Only the loft is mapped, and thoroughly. Standing in the unmapped office
+     * below must not count as the loft just because nothing else competes.
+     */
+    @Test
+    fun one_big_mapped_room_does_not_claim_the_whole_house() {
+        // The loft: walked end to end, so its readings range widely but densely.
+        val loft = List(60) { i ->
+            val t = i / 59.0 // position along the loft
+            around(mapOf("c2" to (-45 - 20 * t).toInt(), "c5" to (-50 - 22 * t).toInt(), "a2" to (-78 + 8 * t).toInt(),
+                "b2" to (-80 + 6 * t).toInt()), 2)
+        }
+        val house = listOf(Room("Loft", samples = loft), Room("Office"))
+        assertTrue(WifiMap.tolerance(loft) < WifiMap.MAX_DISTANCE)
+        // Anywhere in the loft still counts.
+        repeat(10) {
+            val t = rnd.nextDouble()
+            val r = around(mapOf("c2" to (-45 - 20 * t).toInt(), "c5" to (-50 - 22 * t).toInt(), "a2" to (-78 + 8 * t).toInt(),
+                "b2" to (-80 + 6 * t).toInt()), 2)
+            assertEquals("Loft", WifiMap.match(house, r).room)
+        }
+        // The office downstairs, near node A: nothing like the loft.
+        val office = mapOf("a2" to -52, "a5" to -58, "b2" to -71, "c2" to -79, "c5" to -88)
+        val m = WifiMap.match(house, office)
+        assertNull(m.how, m.room)
+        // Near the stairs, a bit like the loft's far end, but not within its tolerance.
+        assertNull(WifiMap.match(house, mapOf("c2" to -70, "c5" to -76, "a2" to -64, "b2" to -68)).room)
+    }
+
+    @Test
+    fun tolerance_follows_how_tight_the_map_is() {
+        val tight = List(20) { around(mapOf("a" to -50, "b" to -70), 1) }
+        val loose = List(20) { around(mapOf("a" to -50, "b" to -70), 8) }
+        assertTrue(WifiMap.tolerance(tight) < WifiMap.tolerance(loose))
+        assertEquals(WifiMap.MIN_TOLERANCE, WifiMap.tolerance(tight), 0.01)
+        assertEquals(WifiMap.MAX_DISTANCE, WifiMap.tolerance(tight.take(3)), 0.01)
+    }
+
     @Test
     fun no_maps_means_no_answer() {
         assertEquals("no mapped rooms", WifiMap.match(listOf(Room("Office")), officeBase).how)
