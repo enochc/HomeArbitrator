@@ -1,5 +1,10 @@
 package com.enoch.homevoice
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.provider.Settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -7,10 +12,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -30,7 +39,18 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
     var message by remember { mutableStateOf("") }
     var ssid by remember { mutableStateOf<String?>(null) }
     var ranging by remember { mutableStateOf<Set<String>?>(null) }
-    val throttledAtStart = remember { vm.locator.scanner.throttled() }
+    // Re-read whenever the app comes back to the front, e.g. from Developer options.
+    var throttling by remember { mutableStateOf(vm.locator.scanner.throttled()) }
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            throttling = vm.locator.scanner.throttled()
+            if (throttling == false && message.startsWith("Turn off Wi-Fi scan throttling")) {
+                message = "Scan throttling is off: readings will come every couple of seconds."
+            }
+        }
+    }
 
     // Keep the screen on while walking around, or scanning stops with it.
     val view = LocalView.current
@@ -71,14 +91,18 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (throttledAtStart == true && !running && samples.isEmpty()) {
+                // null: Android 10 or older, which can't say, but may still throttle.
+                if (throttling != false && !running && samples.isEmpty()) {
                     Text(
-                        "Android's Wi-Fi scan throttling is on, so you'll get one reading about every 30 seconds and " +
-                            "need several minutes. Turn it off first for one every couple of seconds: Settings > " +
-                            "Developer options > Wi-Fi scan throttling.",
+                        (if (throttling == true) "Android's Wi-Fi scan throttling is on" else "Android may be throttling Wi-Fi scans") +
+                            ", so you'll get one reading about every 30 seconds and need several minutes. Turn off " +
+                            "Developer options > Wi-Fi scan throttling first for one every couple of seconds.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.tertiary,
                     )
+                    OutlinedButton(onClick = { message = DeveloperSettings.openScanThrottling(context) }) {
+                        Text("Open Developer options")
+                    }
                 }
                 if (room.samples.isNotEmpty() && !running && samples.isEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -119,7 +143,7 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (throttled > 0) {
+                if (throttled > 0 && throttling != false) {
                     Text(
                         "Android is limiting Wi-Fi scans to 4 every 2 minutes, so readings come slowly. Keep " +
                             "walking, or turn off Developer options > Wi-Fi scan throttling for one every couple " +
@@ -127,9 +151,12 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.tertiary,
                     )
+                    OutlinedButton(onClick = { message = DeveloperSettings.openScanThrottling(context) }) {
+                        Text("Open Developer options")
+                    }
                 }
                 if (message.isNotEmpty()) {
-                    Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 }
             }
         },
@@ -161,4 +188,46 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
             }) { Text("Cancel") }
         },
     )
+}
+
+/**
+ * Opens Developer options, asking Settings to highlight Wi-Fi scan throttling
+ * (honored by stock Android and many phone makers' Settings; others just open
+ * the page). If Developer options are off, opens About phone instead, where
+ * tapping Build number 7 times turns them on. Returns what to tell the user.
+ */
+object DeveloperSettings {
+    /** AOSP's key for the Wi-Fi scan throttling switch (WifiScanThrottlingPreferenceController). */
+    private const val THROTTLING_KEY = "wifi_scan_throttling"
+
+    fun enabled(context: Context): Boolean =
+        Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0
+
+    fun openScanThrottling(context: Context): String {
+        if (!enabled(context)) {
+            return if (start(context, Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))) {
+                "Developer options are off. On this page, tap Build number 7 times (on Samsung it's under " +
+                    "Software information), then come back and tap the button again."
+            } else {
+                "Developer options are off. In Settings > About phone, tap Build number 7 times, then try again."
+            }
+        }
+        val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            .putExtra(":settings:fragment_args_key", THROTTLING_KEY)
+            .putExtra(":settings:show_fragment_args", Bundle().apply { putString(":settings:fragment_args_key", THROTTLING_KEY) })
+        return if (start(context, intent)) {
+            "Turn off Wi-Fi scan throttling (under Networking), then come back here."
+        } else {
+            "Couldn't open Developer options. Find it in Settings (often under System), then Wi-Fi scan throttling."
+        }
+    }
+
+    private fun start(context: Context, intent: Intent): Boolean = try {
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
 }
