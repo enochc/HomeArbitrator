@@ -1,6 +1,7 @@
 package com.enoch.homevoice
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -136,5 +137,92 @@ class WifiMapTest {
         // b heard only on one side: -60 vs floor -95 = 35, a differs by 5.
         val d = WifiMap.distance(mapOf("a" to -50, "b" to -60), mapOf("a" to -55))
         assertEquals(Math.sqrt((25.0 + 35.0 * 35.0) / 2), d, 0.001)
+    }
+
+    @Test
+    fun trusted_home_network_notices_unmapped_mesh_node() {
+        // Family Room only heard node A; Office also hears desk node D loud and clear.
+        val familySamples = List(10) { around(mapOf("a2" to -58, "a5" to -64), 2) }
+        val house = listOf(Room("Family Room", samples = familySamples), Room("Office"))
+        val officeDesk = mapOf("a2" to -59, "a5" to -65, "d5" to -46)
+
+        // When scanned on the home SSID (trustedNetwork = true), D's strong signal
+        // prevents Family Room from falsely claiming the unmapped Office.
+        assertNull(WifiMap.match(house, officeDesk, trustedNetwork = true).room)
+    }
+
+    @Test
+    fun correcting_unmapped_room_explains_and_teaches_it() {
+        val familyBase = mapOf("a2" to -58, "a5" to -64, "b2" to -66)
+        val officeDesk = mapOf("a2" to -61, "a5" to -68, "b2" to -62)
+        val initial = listOf(
+            Room("Family Room", samples = List(10) { around(familyBase, 2) }),
+            Room("Office"),
+        )
+        val before = WifiMap.match(initial, officeDesk, trustedNetwork = true)
+        assertEquals("Family Room", before.room)
+
+        val c = WifiMap.correct(
+            rooms = initial,
+            actualRoom = "Office",
+            guessedRoom = before.room,
+            reading = officeDesk,
+            scanFresh = true,
+            scanAgeMs = 500,
+        )
+        assertTrue(c.savedScan)
+        assertTrue(c.whyWrong, c.whyWrong.contains("no saved Wi-Fi scans"))
+        assertEquals("Office", WifiMap.match(c.rooms, officeDesk, trustedNetwork = true).room)
+    }
+
+    @Test
+    fun correcting_prunes_stray_overlapping_scans_from_wrong_room() {
+        val familyCore = mapOf("a2" to -48, "a5" to -52, "b5" to -78)
+        val officeSpot = mapOf("a2" to -68, "a5" to -74, "b5" to -50)
+        // Family Room accidentally recorded 2 doorway scans right outside Office.
+        val familyWithStrays = List(10) { around(familyCore, 2) } + listOf(
+            officeSpot,
+            officeSpot.mapValues { it.value + 1 },
+        )
+        val initial = listOf(
+            Room("Family Room", samples = familyWithStrays),
+            Room("Office", samples = List(5) { around(mapOf("a2" to -74, "a5" to -80, "b5" to -58), 2) }),
+        )
+        assertEquals("Family Room", WifiMap.match(initial, officeSpot, trustedNetwork = true).room)
+
+        val c = WifiMap.correct(
+            rooms = initial,
+            actualRoom = "Office",
+            guessedRoom = "Family Room",
+            reading = officeSpot,
+            scanFresh = true,
+            scanAgeMs = 1_000,
+        )
+        assertTrue(c.savedScan)
+        assertTrue(c.whyWrong, c.whyWrong.contains("Family Room"))
+        assertTrue(c.actionTaken, c.actionTaken.contains("removed 2 overlapping"))
+        assertEquals("Office", WifiMap.match(c.rooms, officeSpot, trustedNetwork = true).room)
+        // Family Room still matches inside Family Room.
+        assertEquals("Family Room", WifiMap.match(c.rooms, familyCore, trustedNetwork = true).room)
+    }
+
+    @Test
+    fun stale_throttled_scan_is_not_saved_into_wrong_room_by_default() {
+        val familySpot = mapOf("a2" to -50, "a5" to -55)
+        val initial = listOf(
+            Room("Family Room", samples = List(8) { around(familySpot, 2) }),
+            Room("Office"),
+        )
+        val c = WifiMap.correct(
+            rooms = initial,
+            actualRoom = "Office",
+            guessedRoom = "Family Room",
+            reading = familySpot,
+            scanFresh = false,
+            scanAgeMs = 42_000L,
+        )
+        assertFalse(c.savedScan)
+        assertTrue(c.whyWrong, c.whyWrong.contains("42s"))
+        assertTrue(c.rooms.first { it.name == "Office" }.samples.isEmpty())
     }
 }

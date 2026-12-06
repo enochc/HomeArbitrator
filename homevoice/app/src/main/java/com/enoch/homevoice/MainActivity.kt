@@ -68,6 +68,8 @@ class MainActivity : ComponentActivity() {
 private fun VoiceScreen(vm: VoiceViewModel, autoListen: Boolean) {
     val context = LocalContext.current
     var showSettings by remember { mutableStateOf(vm.token.isBlank()) }
+    var showRoomCheck by remember { mutableStateOf(false) }
+    var showRooms by remember { mutableStateOf(false) }
     var typed by remember { mutableStateOf("") }
 
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -98,8 +100,12 @@ private fun VoiceScreen(vm: VoiceViewModel, autoListen: Boolean) {
                 Text("Home Voice", style = MaterialTheme.typography.headlineSmall)
                 if (vm.rooms.isNotEmpty()) {
                     val g = vm.roomGuess
-                    // Only checks when tapped (or with a command); nothing polls.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Tapping the room line or its refresh button opens the Room Check dialog
+                    // to run a live Wi-Fi scan and let you pick/update the room if it's wrong.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { showRoomCheck = true },
+                    ) {
                         // weight(fill = false) keeps a long line from pushing the button off screen.
                         Text(
                             if (vm.checkingRoom) "Room: checking…"
@@ -119,8 +125,8 @@ private fun VoiceScreen(vm: VoiceViewModel, autoListen: Boolean) {
                                     Icons.Filled.Check, "Room checked", Modifier.size(18.dp),
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
-                                else -> IconButton(onClick = { vm.checkRoom(fresh = true) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Filled.Refresh, "Check the room again", Modifier.size(18.dp))
+                                else -> IconButton(onClick = { showRoomCheck = true }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Filled.Refresh, "Check or change room", Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -177,6 +183,17 @@ private fun VoiceScreen(vm: VoiceViewModel, autoListen: Boolean) {
         )
     }
 
+    if (showRoomCheck) {
+        RoomCheckDialog(
+            vm = vm,
+            onManageRooms = {
+                showRoomCheck = false
+                showRooms = true
+            },
+            onDismiss = { showRoomCheck = false },
+        )
+    }
+    if (showRooms) RoomsDialog(vm) { showRooms = false }
     if (showSettings) SettingsDialog(vm) { showSettings = false }
 }
 

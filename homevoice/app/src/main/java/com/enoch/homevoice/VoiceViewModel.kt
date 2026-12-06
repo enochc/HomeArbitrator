@@ -63,12 +63,15 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private val roomStore = RoomStore(app)
     val locator = RoomLocator(app)
-    /** Rooms set up in Settings, recognized by Wi-Fi node or GPS. */
+    /** Rooms linked to Home Assistant, recognized by Wi-Fi signal fingerprint. */
     var rooms by mutableStateOf(roomStore.load())
         private set
-    /** The last room detection, shown on screen. */
+    /** The last room detection or manual selection, shown on screen. */
     var roomGuess by mutableStateOf<RoomGuess?>(null)
         private set
+    /** Short-lived room override when the user manually picks a room. */
+    private var manualRoom: String? = null
+    private var manualRoomUntil: Long = 0L
     /** Detection started when listening starts, so it's ready when the words are. */
     private var pendingGuess: Deferred<RoomGuess>? = null
 
@@ -218,7 +221,15 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun detectRoomAsync(): Deferred<RoomGuess> = viewModelScope.async { locator.detect(rooms) }
+    private fun detectRoomAsync(): Deferred<RoomGuess> = viewModelScope.async {
+        val detected = locator.detect(rooms)
+        val picked = manualRoom?.takeIf { System.currentTimeMillis() < manualRoomUntil && rooms.any { r -> r.name == it } }
+        if (picked != null && detected.room != picked) {
+            detected.copy(room = picked, how = "selected")
+        } else {
+            detected
+        }
+    }
 
     /** True while a room check started by [checkRoom] is running. */
     var checkingRoom by mutableStateOf(false)
@@ -233,12 +244,17 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     /**
-     * Run room detection now, for the Rooms screen and the refresh button.
+     * Run room detection now, for the Rooms screen and the Room Check dialog.
      * [fresh] asks for a new Wi-Fi scan instead of reusing one from the last
-     * few seconds (Android may still refuse it when throttling).
+     * few seconds (Android may still refuse it when throttling) and clears any
+     * manual override so the live Wi-Fi match is shown.
      */
     fun checkRoom(fresh: Boolean = false) {
         if (checkingRoom) return
+        if (fresh) {
+            manualRoom = null
+            manualRoomUntil = 0L
+        }
         checkingRoom = true
         roomJustChecked = false
         viewModelScope.launch {
@@ -258,42 +274,124 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Location permission was just granted: start watching the Wi-Fi node. */
+    /** Location permission was just granted: start watching Wi-Fi and run a scan. */
     fun onLocationPermission() {
         locator.start()
-        checkRoom()
+        checkRoom(fresh = true)
     }
 
     fun addRoom(name: String): String {
         val n = name.trim()
         if (n.isEmpty()) return "Give the room a name."
         if (rooms.any { it.name.equals(n, ignoreCase = true) }) return "$n is already set up."
-        saveRooms(rooms + Room(n))
-        return "Added $n. Stand in it and add its Wi-Fi node."
+        saveRooms((rooms + Room(n)).sortedBy { it.name.lowercase() })
+        return "Added $n."
     }
 
-    fun deleteRoom(name: String) = saveRooms(rooms.filterNot { it.name == name })
-
-    /** Add the Wi-Fi node the phone is on now to [name], taking it off any other room. */
-    fun addCurrentNode(name: String): String {
-        val node = locator.currentNode() ?: return if (locator.hasPermission()) "Not connected to Wi-Fi." else "Allow location first."
-        saveRooms(rooms.map { r ->
-            when (r.name) {
-                name -> r.copy(nodes = r.nodes + node)
-                else -> r.copy(nodes = r.nodes - node)
-            }
-        })
-        checkRoom()
-        return "Added Wi-Fi node $node to $name."
+    fun deleteRoom(name: String) {
+        if (manualRoom == name) {
+            manualRoom = null
+            manualRoomUntil = 0L
+        }
+        saveRooms(rooms.filterNot { it.name == name })
+        if (roomGuess?.room == name) roomGuess = roomGuess?.copy(room = null, how = "removed")
     }
 
-    /** Save where the phone is now as [name]'s GPS point. */
-    suspend fun setLocationHere(name: String): String {
-        val fix = locator.currentLocation(10_000) ?: return "Couldn't get a GPS fix. Try near a window."
-        saveRooms(rooms.map { if (it.name == name) it.copy(lat = fix.latitude, lon = fix.longitude) else it })
-        checkRoom()
-        val warn = if (fix.accuracy > RoomLocator.MAX_ACCURACY_M) " That's too rough to tell rooms apart; try again later." else ""
-        return "Saved $name's location (±${fix.accuracy.toInt()} m).$warn"
+    /**
+     * User selected [name] in the Room Check dialog: explain why the previous
+     * detection missed (if it did), update [name]'s Wi-Fi map from the latest
+     * scan when recent enough (or when [forceSave] is true), and make [name]
+     * the active room right away.
+     */
+    fun selectRoomFromCheck(name: String, forceSave: Boolean = false): WifiMap.Correction {
+        val n = name.trim()
+        val prev = roomGuess
+        val correction = WifiMap.correct(
+            rooms = rooms,
+            actualRoom = n,
+            guessedRoom = prev?.room,
+            reading = prev?.reading.orEmpty(),
+            scanFresh = prev?.fresh == true,
+            scanAgeMs = prev?.ageMs ?: Long.MAX_VALUE,
+            trustedNetwork = prev?.trustedNetwork == true,
+            forceSave = forceSave,
+        )
+        saveRooms(correction.rooms.sortedBy { it.name.lowercase() })
+        manualRoom = n
+        manualRoomUntil = System.currentTimeMillis() + MANUAL_ROOM_HOLD_MS
+        val rematched = prev?.takeIf { it.reading.isNotEmpty() }?.let {
+            WifiMap.match(rooms, it.reading, it.trustedNetwork)
+        }
+        roomGuess = RoomGuess(
+            room = n,
+            how = if (rematched?.room == n) rematched.how else "selected",
+            detail = rematched?.let { WifiMap.describe(it.scores) } ?: prev?.detail.orEmpty(),
+            scores = rematched?.scores ?: prev?.scores.orEmpty(),
+            reading = prev?.reading.orEmpty(),
+            fresh = prev?.fresh == true,
+            ageMs = prev?.ageMs ?: Long.MAX_VALUE,
+            trustedNetwork = prev?.trustedNetwork == true,
+        )
+        roomCheckedAt = System.currentTimeMillis()
+        return correction
+    }
+
+    /** Clear the active room when not in any mapped room. */
+    fun clearCurrentRoom() {
+        manualRoom = null
+        manualRoomUntil = 0L
+        roomGuess = roomGuess?.copy(room = null, how = "cleared") ?: RoomGuess(null, "cleared")
+        roomCheckedAt = System.currentTimeMillis()
+    }
+
+    /** Take one live Wi-Fi scan right now and add it to [name]'s map. */
+    suspend fun scanSpotForRoom(name: String): String {
+        if (!locator.hasPermission()) return "Allow precise location first."
+        val ssid = locator.currentSsid() ?: return "Connect to your home Wi-Fi first."
+        val known = rooms.flatMap { r -> r.samples.flatMap { it.keys } }.toSet()
+        val scan = locator.scanner.scan(ssid = ssid, alsoInclude = known, waitMs = 5_000, reuseMs = 0)
+        if (scan.reading.isEmpty()) return "Couldn't read any Wi-Fi signals for $ssid."
+        if (!scan.fresh && scan.ageMs > WifiMap.MAX_LEARN_AGE_MS) {
+            return "Android throttled the Wi-Fi scan (cached scan is ${scan.ageMs / 1000}s old). Wait a few seconds or turn off Wi-Fi scan throttling in Developer options."
+        }
+        val prevGuess = WifiMap.match(rooms, scan.reading, trustedNetwork = true).room
+        val c = WifiMap.correct(
+            rooms = rooms,
+            actualRoom = name,
+            guessedRoom = prevGuess,
+            reading = scan.reading,
+            scanFresh = scan.fresh,
+            scanAgeMs = scan.ageMs,
+            trustedNetwork = true,
+        )
+        saveRooms(c.rooms.sortedBy { it.name.lowercase() })
+        manualRoom = name
+        manualRoomUntil = System.currentTimeMillis() + MANUAL_ROOM_HOLD_MS
+        val m = WifiMap.match(rooms, scan.reading, trustedNetwork = true)
+        roomGuess = RoomGuess(
+            room = m.room ?: name,
+            how = if (m.room == name) m.how else "selected",
+            detail = WifiMap.describe(m.scores),
+            scores = m.scores,
+            reading = scan.reading,
+            fresh = scan.fresh,
+            ageMs = scan.ageMs,
+            trustedNetwork = true,
+        )
+        roomCheckedAt = System.currentTimeMillis()
+        return c.actionTaken
+    }
+
+    /** Import any Home Assistant Area names not already in [rooms]. */
+    suspend fun syncRoomsFromHa(): String {
+        if (token.isBlank()) return "Add the server token in Settings first."
+        val haRooms = VoiceApi(serverUrl, token).getRooms()
+        if (haRooms.isEmpty()) return "Home Assistant didn't list any areas."
+        val existing = rooms.map { it.name.lowercase() }.toSet()
+        val added = haRooms.filter { it.lowercase() !in existing }
+        if (added.isEmpty()) return "All ${haRooms.size} Home Assistant rooms are already listed."
+        saveRooms((rooms + added.map { Room(it) }).sortedBy { it.name.lowercase() })
+        return "Imported ${added.size} room${if (added.size == 1) "" else "s"} from Home Assistant: ${added.joinToString(", ")}."
     }
 
     /**
@@ -306,7 +404,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
             if (r.name != name) r
             else r.copy(samples = ((if (add) r.samples else emptyList()) + samples).takeLast(WifiMap.MAX_SAMPLES))
         })
-        checkRoom()
+        checkRoom(fresh = true)
         return "Saved $name's Wi-Fi map (${samples.size} readings)."
     }
 
@@ -493,6 +591,8 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         const val DEFAULT_URL = "https://meathandler.ddns.net:8443"
+        /** Keep a manually picked room active for 5 minutes unless re-scanned. */
+        private const val MANUAL_ROOM_HOLD_MS = 5 * 60_000L
         private val SPEECH: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)

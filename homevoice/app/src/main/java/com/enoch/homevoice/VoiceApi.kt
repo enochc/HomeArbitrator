@@ -45,6 +45,7 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
     private companion object {
         const val UPDATE_SERVER = "This server doesn't have house facts yet. Update MeatHandler."
         const val NO_AUTOMATIONS = "This server can't manage automations yet. Update MeatHandler."
+        const val NO_ROOMS = "This server can't list Home Assistant rooms yet. Update MeatHandler, or add rooms manually below."
     }
 
     suspend fun send(text: String, room: String? = null): VoiceReply = withContext(Dispatchers.IO) {
@@ -74,6 +75,12 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
         val j = JSONObject(post("/api/voice/refresh", "{}", notFound = "This server can't refresh devices yet. Update MeatHandler."))
         fun names(key: String) = j.optJSONArray(key)?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
         RefreshResult(j.optInt("devices"), names("added"), names("removed"))
+    }
+
+    /** Home Assistant's configured room (Area) names. */
+    suspend fun getRooms(): List<String> = withContext(Dispatchers.IO) {
+        val j = JSONObject(request("GET", "/api/voice/rooms", null, notFound = NO_ROOMS))
+        j.optJSONArray("rooms")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
     }
 
     /** The house facts file on the server: (text, max characters). */

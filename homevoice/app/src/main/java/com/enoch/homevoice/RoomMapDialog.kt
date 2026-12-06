@@ -35,7 +35,7 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
     var last by remember { mutableStateOf<Reading>(emptyMap()) }
     var throttled by remember { mutableIntStateOf(0) }
     var seconds by remember { mutableIntStateOf(0) }
-    var add by remember { mutableStateOf(false) }
+    var add by remember { mutableStateOf(room.samples.isNotEmpty()) }
     var message by remember { mutableStateOf("") }
     var ssid by remember { mutableStateOf<String?>(null) }
     var ranging by remember { mutableStateOf<Set<String>?>(null) }
@@ -85,9 +85,8 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "Tap Start, then walk slowly around ${room.name}: along the walls, into the corners, and where " +
-                        "you usually sit or stand. Hold the phone the way you normally do. Keep going until you have " +
-                        "15 or more readings, then tap Complete. Map every room you want recognized: a room without " +
-                        "a map can't compete with the ones that have one.",
+                        "you usually sit or stand. Hold the phone the way you normally do. ${WifiMap.SUGGESTED_SAMPLES} or more " +
+                        "readings covers the whole room best, then tap Complete.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -108,7 +107,7 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(add, { add = it })
                         Text(
-                            "Add to the ${room.samples.size} readings it has (otherwise they're replaced)",
+                            "Keep existing ${room.samples.size} scan${if (room.samples.size == 1) "" else "s"} and add to them (uncheck to replace)",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -116,7 +115,8 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
                 if (running || samples.isNotEmpty()) {
                     Text(
                         "${samples.size} reading${if (samples.size == 1) "" else "s"}" +
-                            (if (samples.size < WifiMap.MIN_SAMPLES) " of ${WifiMap.MIN_SAMPLES} needed" else if (samples.size < 15) " (15+ is better)" else "") +
+                            (if (samples.size < WifiMap.MIN_SAMPLES) " of ${WifiMap.MIN_SAMPLES} needed"
+                            else if (samples.size < WifiMap.SUGGESTED_SAMPLES) " (${WifiMap.SUGGESTED_SAMPLES}+ covers the whole room best)" else "") +
                             " · ${seconds}s" +
                             if (running) " · scanning…" else " · paused",
                         fontWeight = FontWeight.SemiBold,
