@@ -11,6 +11,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
@@ -21,40 +22,82 @@ import kotlin.math.sqrt
 typealias Reading = Map<String, Int>
 
 /**
- * Wi-Fi fingerprinting: a room's map is the readings taken in it, and a new
- * reading belongs to the room whose readings it is closest to. Pure, so it's
- * tested without a phone.
+ * Rolling signal profile (dBm) for one access point band in a room:
+ * [mean] is the typical signal strength, [spread] is how much it varies across
+ * the room (in dB), and [seen] is how many saved scans heard this band.
+ *
+ * Fixed-size per band (~40 bytes in JSON) regardless of how many scans are
+ * confirmed over time, and self-healing against occasional signal spikes.
+ */
+data class BandStats(
+    val mean: Double,
+    val spread: Double = DEFAULT_SPREAD,
+    val seen: Int = 1,
+) {
+    /** Incorporate a newly confirmed signal reading [dbm] into this band's stats. */
+    fun include(dbm: Int): BandStats {
+        val nextSeen = seen + 1
+        val window = nextSeen.coerceAtMost(25)
+        val nextMean = mean + (dbm - mean) / window
+        val dev = abs(dbm - nextMean)
+        // Widen briskly when the user confirms a new spot outside the current spread,
+        // and tighten gently back when scans stay close to the mean.
+        val nextSpread = if (dev > spread) {
+            spread + 0.6 * (dev - spread)
+        } else {
+            spread + (dev - spread) / window
+        }
+        return BandStats(
+            mean = nextMean,
+            spread = nextSpread.coerceIn(MIN_SPREAD, MAX_SPREAD),
+            seen = nextSeen,
+        )
+    }
+
+    companion object {
+        const val DEFAULT_SPREAD = 4.0
+        const val MIN_SPREAD = 3.0
+        const val MAX_SPREAD = 14.0
+    }
+}
+
+/**
+ * Wi-Fi room matching using compact per-band [BandStats] (mean + spread).
+ * Pure, so it can be unit-tested without a phone.
  */
 object WifiMap {
     /** Stands in for "can't hear it": a little below what phones still report. */
     const val FLOOR = -95
-    /** Readings kept per room. */
-    const val MAX_SAMPLES = 120
     /** Minimum readings needed when saving a walk-around map. */
     const val MIN_SAMPLES = 3
     /** Suggested readings for a thorough full-room walk-around map. */
     const val SUGGESTED_SAMPLES = 12
-    /** Up to this many nearby readings in a room are averaged. */
-    const val K = 3
-    /** Only neighbors within this many dB of a room's closest reading are averaged with it. */
-    const val NEIGHBOR_SLACK = 3.5
-    /** Farther than this (RMS dB) from every room means "not in a mapped room". */
+    /** Farther than this (RMS dB) from every room means no automatic match (closest is still offered). */
     const val MAX_DISTANCE = 9.0
     /** No room's tolerance is tighter than this (dB): readings in one spot vary this much. */
     const val MIN_TOLERANCE = 3.5
-    /** The best room has to beat the next one by this much (dB). */
+    /** The best room has to beat the next one by this much (dB) for an automatic match. */
     const val MIN_MARGIN = 1.5
-    /** Readings in another room closer than this (dB) to a confirmed spot are treated as stray overlap. */
-    const val CONFLICT_DISTANCE = 4.5
-    /** Cached scans older than this (ms) won't be saved into a room's map automatically. */
-    const val MAX_LEARN_AGE_MS = 20_000L
+    /** Pull toward a band's mean when inside its spread, so overlapping rooms still separate. */
+    private const val CENTER_WEIGHT = 0.35
+    /** Another room within this distance (dB) of a confirmed spot has its overlapping spread tightened. */
+    const val CONFLICT_DISTANCE = 3.5
 
     data class Score(val room: String, val distance: Double)
 
-    /** The room (null if unsure), every mapped room's score, and a short reason. */
-    data class Match(val room: String?, val scores: List<Score>, val how: String)
+    /**
+     * [room] is the confident match (null when unsure). [closest] is always the
+     * nearest mapped room whenever at least one mapped room was compared, so the
+     * UI can offer "Closest: Office — confirm & save scan".
+     */
+    data class Match(
+        val room: String?,
+        val closest: Score?,
+        val scores: List<Score>,
+        val how: String,
+    )
 
-    /** Outcome of telling the app which room a scan actually belongs to. */
+    /** Outcome of confirming or correcting which room a scan belongs to. */
     data class Correction(
         val rooms: List<Room>,
         val whyWrong: String,
@@ -62,10 +105,23 @@ object WifiMap {
         val savedScan: Boolean,
     )
 
-    /**
-     * Root-mean-square difference in dBm over the access points either
-     * reading hears; one the other can't hear counts as [FLOOR].
-     */
+    /** Merge one confirmed [reading] into [room]'s per-band stats. */
+    fun merge(room: Room, reading: Reading): Room {
+        if (reading.isEmpty()) return room
+        val updated = room.bands.toMutableMap()
+        for ((id, dbm) in reading) {
+            updated[id] = updated[id]?.include(dbm) ?: BandStats(dbm.toDouble(), BandStats.DEFAULT_SPREAD, 1)
+        }
+        return room.copy(bands = updated, scans = room.scans + 1)
+    }
+
+    /** Fold multiple [readings] into [room] (replacing existing stats when [keepExisting] is false). */
+    fun mergeAll(room: Room, readings: List<Reading>, keepExisting: Boolean = true): Room {
+        val start = if (keepExisting) room else Room(room.name)
+        return readings.fold(start, ::merge)
+    }
+
+    /** Root-mean-square difference in dBm between two individual readings. */
     fun distance(a: Reading, b: Reading): Double {
         var sum = 0.0
         var n = 0
@@ -78,68 +134,95 @@ object WifiMap {
     }
 
     /**
-     * Distance from [r] to [samples]: averages up to [K] closest samples that
-     * are in the same neighborhood (within [NEIGHBOR_SLACK] of the closest), so
-     * a single spot-scan in one corner isn't dragged off by scans on the far
-     * side of the room.
+     * Distance (RMS dB) from [r] to [room]'s rolling [BandStats]: readings
+     * within `mean ± spread` pay only a gentle center offset, while readings
+     * outside `spread` pay the full excess distance in dB.
      */
-    fun roomDistance(samples: List<Reading>, r: Reading): Double {
-        if (samples.isEmpty()) return Double.MAX_VALUE
-        val sorted = samples.map { distance(r, it) }.sorted()
-        val best = sorted[0]
-        return sorted.take(K).filter { it <= best + NEIGHBOR_SLACK }.average()
+    fun roomDistance(room: Room, r: Reading): Double {
+        if (!room.isMapped) return Double.MAX_VALUE
+        val ids = room.bands.keys + r.keys
+        if (ids.isEmpty()) return Double.MAX_VALUE
+        var sum = 0.0
+        for (id in ids) {
+            val b = room.bands[id]
+            val v = r[id]
+            val diffSq = when {
+                b != null && v != null -> {
+                    val diff = abs(v - b.mean)
+                    val excess = (diff - b.spread).coerceAtLeast(0.0)
+                    val within = CENTER_WEIGHT * diff
+                    excess * excess + within * within
+                }
+                b == null && v != null -> {
+                    val excess = (v - FLOOR).coerceAtLeast(0).toDouble()
+                    excess * excess
+                }
+                b != null -> {
+                    // If this room itself missed this band in over half its scans,
+                    // not hearing it (FLOOR) is normal here.
+                    if (room.scans >= 4 && b.seen * 2 < room.scans) {
+                        val within = CENTER_WEIGHT * abs(FLOOR - b.mean) * (b.seen.toDouble() / room.scans)
+                        within * within
+                    } else {
+                        val diff = abs(FLOOR - b.mean)
+                        val excess = (diff - b.spread).coerceAtLeast(0.0)
+                        val within = CENTER_WEIGHT * diff
+                        excess * excess + within * within
+                    }
+                }
+                else -> 0.0
+            }
+            sum += diffSq
+        }
+        return sqrt(sum / ids.size)
     }
 
     /**
-     * How far a reading may be from a room's readings and still count as that
-     * room (RMS dB). Learned from the map itself: how far each reading is
-     * from its nearest neighbors in the same room (leave one out), taking the
-     * 90th percentile, with some slack. Fewer than 4 readings: [MAX_DISTANCE].
+     * Allowed distance (dB) for an automatic match on [room]. A room with only
+     * 1-2 scans gets [MAX_DISTANCE] until more spots are confirmed; a room with
+     * many scans settles to a threshold proportional to its learned spread.
      */
-    fun tolerance(samples: List<Reading>): Double {
-        if (samples.size < 4) return MAX_DISTANCE
-        val own = samples.indices.map { i ->
-            val near = samples.indices.asSequence().filter { it != i }.map { distance(samples[i], samples[it]) }.sorted().toList()
-            val best = near[0]
-            near.take(K).filter { it <= best + NEIGHBOR_SLACK }.average()
-        }.sorted()
-        val p90 = own[((own.size - 1) * 0.9).toInt()]
-        return (p90 * 1.5 + 1.0).coerceIn(MIN_TOLERANCE, MAX_DISTANCE)
+    fun tolerance(room: Room): Double {
+        if (room.scans <= 2 || room.bands.isEmpty()) return MAX_DISTANCE
+        val avgSpread = room.bands.values.map { it.spread }.average()
+        val settled = (CENTER_WEIGHT * avgSpread + 2.5).coerceIn(MIN_TOLERANCE, MAX_DISTANCE)
+        if (room.scans >= 10) return settled
+        val t = (room.scans - 2) / 8.0
+        return MAX_DISTANCE + (settled - MAX_DISTANCE) * t
     }
 
     /**
-     * Match [reading] against [rooms]. When [trustedNetwork] is true, [reading]
-     * has already been filtered to the home Wi-Fi SSID, so strong unmapped
-     * home mesh nodes still count against rooms that never heard them. When
-     * false, only BSSIDs present in some room's map are compared so a
-     * neighbor's router coming and going changes nothing.
+     * Match [reading] against [rooms]. When no room is within strict tolerance
+     * or margin, [Match.room] is null while [Match.closest] still reports the
+     * nearest candidate so the user can confirm it in one tap.
      */
     fun match(rooms: List<Room>, reading: Reading, trustedNetwork: Boolean = false): Match {
-        val mapped = rooms.filter { it.samples.isNotEmpty() }
-        if (mapped.isEmpty()) return Match(null, emptyList(), "no mapped rooms")
-        val known = mapped.flatMap { r -> r.samples.flatMap { it.keys } }.toSet()
+        val mapped = rooms.filter { it.isMapped }
+        if (mapped.isEmpty()) return Match(null, null, emptyList(), "no mapped rooms")
+        val known = mapped.flatMap { it.bands.keys }.toSet()
         val r = if (trustedNetwork) reading else reading.filterKeys { it in known }
-        if (r.isEmpty()) return Match(null, emptyList(), "no mapped Wi-Fi in range")
+        if (r.isEmpty()) return Match(null, null, emptyList(), "no mapped Wi-Fi in range")
         val scores = mapped.map { room ->
-            Score(room.name, roomDistance(room.samples, r))
+            Score(room.name, roomDistance(room, r))
         }.sortedBy { it.distance }
         val best = scores[0]
         val next = scores.getOrNull(1)
         val db = "%.1f".format(best.distance)
-        val allowed = tolerance(mapped.first { it.name == best.room }.samples)
+        val allowed = tolerance(mapped.first { it.name == best.room })
         return when {
             best.distance > allowed ->
-                Match(null, scores, "Wi-Fi map: nearest is ${best.room}, $db dB off (allows ${"%.1f".format(allowed)})")
+                Match(null, best, scores, "closest is ${best.room} ($db dB, allows ${"%.1f".format(allowed)})")
             next != null && next.distance - best.distance < MIN_MARGIN ->
-                Match(null, scores, "Wi-Fi map: between ${best.room} and ${next.room}")
-            else -> Match(best.room, scores, "Wi-Fi map, $db dB")
+                Match(null, best, scores, "closest is ${best.room} ($db dB, near ${next.room} ${"%.1f".format(next.distance)})")
+            else -> Match(best.room, best, scores, "Wi-Fi, $db dB")
         }
     }
 
     /**
-     * Diagnose why [guessedRoom] was chosen instead of [actualRoom] for
-     * [reading], and update [rooms] with [reading] when the scan is fresh
-     * enough (unless [forceSave] is true).
+     * User confirmed or selected [actualRoom] for [reading]: explain why
+     * [guessedRoom] had matched (or why no exact match was found) if applicable,
+     * fold [reading] into [actualRoom]'s rolling stats, and gently tighten any
+     * other room whose spread overlapped this spot.
      */
     fun correct(
         rooms: List<Room>,
@@ -149,7 +232,6 @@ object WifiMap {
         scanFresh: Boolean = true,
         scanAgeMs: Long = 0L,
         trustedNetwork: Boolean = true,
-        forceSave: Boolean = false,
     ): Correction {
         val baseRooms = if (rooms.any { it.name == actualRoom }) rooms else rooms + Room(actualRoom)
         val before = match(baseRooms, reading, trustedNetwork)
@@ -161,72 +243,65 @@ object WifiMap {
         if (reading.isEmpty()) {
             return Correction(
                 rooms = baseRooms,
-                whyWrong = "No home Wi-Fi signals were captured in this scan (check Wi-Fi connection and location permission).",
-                actionTaken = "Set current room to $actualRoom without changing Wi-Fi maps.",
+                whyWrong = if (guessedRoom != actualRoom) "No home Wi-Fi signals were captured in this scan." else "",
+                actionTaken = "Selected $actualRoom (no Wi-Fi scan to save).",
                 savedScan = false,
             )
         }
 
-        val stale = !forceSave && !scanFresh && scanAgeMs > MAX_LEARN_AGE_MS
-        if (stale) {
-            val secs = scanAgeMs / 1000
-            val why = if (guessedRoom != null && guessedRoom != actualRoom) {
-                "Android returned a cached Wi-Fi scan from ${secs}s ago (scan throttling is on), likely from before you moved into $actualRoom — that older scan matched $guessedRoom."
-            } else {
-                "Android returned a cached Wi-Fi scan from ${secs}s ago because Wi-Fi scan throttling is on."
-            }
-            return Correction(
-                rooms = baseRooms,
-                whyWrong = why,
-                actionTaken = "Set current room to $actualRoom. Skipped saving the ${secs}s-old scan so an older room's signal doesn't pollute $actualRoom.",
-                savedScan = false,
-            )
+        val whyWrong = if (guessedRoom == actualRoom) {
+            ""
+        } else {
+            explainMismatch(actual, guessed, actualDb, guessedDb, before, reading, scanFresh, scanAgeMs)
         }
 
-        val whyWrong = explainMismatch(actual, guessed, actualDb, guessedDb, before, reading)
-
-        // Add this scan to actualRoom, and trim stray overlapping scans from other rooms
-        // when those other rooms still have plenty of non-overlapping scans of their own.
-        var prunedRoom: String? = null
-        var prunedCount = 0
-        var heavyOverlapRoom: String? = null
+        var tightenedRoom: String? = null
         val updated = baseRooms.map { r ->
-            if (r.name == actualRoom) {
-                r.copy(samples = (r.samples + reading).takeLast(MAX_SAMPLES))
-            } else if (r.samples.isNotEmpty()) {
-                val (overlapping, distinct) = r.samples.partition { distance(reading, it) <= CONFLICT_DISTANCE }
-                when {
-                    overlapping.isNotEmpty() && distinct.size >= MIN_SAMPLES -> {
-                        if (overlapping.size > prunedCount) {
-                            prunedRoom = r.name
-                            prunedCount = overlapping.size
-                        }
-                        r.copy(samples = distinct)
-                    }
-                    overlapping.isNotEmpty() -> {
-                        if (heavyOverlapRoom == null) heavyOverlapRoom = r.name
-                        r
-                    }
-                    else -> r
+            when {
+                r.name == actualRoom -> merge(r, reading)
+                r.isMapped && roomDistance(r, reading) <= CONFLICT_DISTANCE -> {
+                    val (tightened, changed) = tightenOverlap(r, reading)
+                    if (changed && tightenedRoom == null) tightenedRoom = r.name
+                    tightened
                 }
-            } else {
-                r
+                else -> r
             }
         }
 
-        val totalNow = updated.first { it.name == actualRoom }.samples.size
+        val updatedRoom = updated.first { it.name == actualRoom }
+        val ageNote = if (!scanFresh && scanAgeMs >= 5_000L && scanAgeMs < Long.MAX_VALUE) {
+            " (from ${scanAgeMs / 1000}s-old scan)"
+        } else {
+            ""
+        }
         val actionTaken = buildString {
-            append("Saved this Wi-Fi scan to $actualRoom ($totalNow scan${if (totalNow == 1) "" else "s"} total)")
-            if (prunedRoom != null && prunedCount > 0) {
-                append(" and removed $prunedCount overlapping scan${if (prunedCount == 1) "" else "s"} from $prunedRoom")
-            }
+            append("Saved scan to $actualRoom$ageNote (${updatedRoom.scans} scan${if (updatedRoom.scans == 1) "" else "s"} · ${updatedRoom.bands.size} band${if (updatedRoom.bands.size == 1) "" else "s"})")
+            if (tightenedRoom != null) append(" and tightened $tightenedRoom's overlapping spread")
             append(".")
-            if (heavyOverlapRoom != null) {
-                append(" Note: $heavyOverlapRoom's saved scans strongly overlap this spot — consider re-mapping $heavyOverlapRoom from inside that room.")
-            }
         }
 
         return Correction(rooms = updated, whyWrong = whyWrong, actionTaken = actionTaken, savedScan = true)
+    }
+
+    /**
+     * When another room's spread stretched far from its own mean and covered
+     * [reading], pull that band's spread back inside the gap.
+     */
+    private fun tightenOverlap(room: Room, reading: Reading): Pair<Room, Boolean> {
+        var changed = false
+        val adjusted = room.bands.mapValues { (id, b) ->
+            val v = reading[id] ?: return@mapValues b
+            val diff = abs(v - b.mean)
+            if (diff > BandStats.MIN_SPREAD + 2.0 && b.spread >= diff - 1.5) {
+                val tighter = (diff - 2.5).coerceIn(BandStats.MIN_SPREAD, b.spread)
+                if (tighter < b.spread - 0.1) {
+                    changed = true
+                    return@mapValues b.copy(spread = tighter)
+                }
+            }
+            b
+        }
+        return room.copy(bands = adjusted) to changed
     }
 
     private fun explainMismatch(
@@ -236,54 +311,54 @@ object WifiMap {
         guessedDb: Double?,
         before: Match,
         reading: Reading,
+        scanFresh: Boolean,
+        scanAgeMs: Long,
     ): String {
-        if (guessed?.name == actual.name) {
-            return "Already matched ${actual.name}" + (actualDb?.let { " (${"%.1f".format(it)} dB)." } ?: ".")
+        val stalePrefix = if (!scanFresh && scanAgeMs > 15_000L && scanAgeMs < Long.MAX_VALUE) {
+            "Android reused a ${scanAgeMs / 1000}s-old throttled scan. "
+        } else {
+            ""
         }
-        if (actual.samples.isEmpty()) {
-            return if (guessed != null && guessedDb != null) {
-                "${actual.name} had no saved Wi-Fi scans yet, so ${guessed.name} (${"%.1f".format(guessedDb)} dB) won unopposed."
+        if (!actual.isMapped) {
+            return stalePrefix + if (guessed != null && guessedDb != null) {
+                "${actual.name} had no Wi-Fi profile yet, so ${guessed.name} (${"%.1f".format(guessedDb)} dB) matched instead."
             } else {
-                "${actual.name} had no saved Wi-Fi scans yet."
+                "${actual.name} had no Wi-Fi profile saved yet."
             }
         }
-        val actualKnown = actual.samples.flatMap { it.keys }.toSet()
-        val missingStrong = reading.filter { (id, dbm) -> id !in actualKnown && dbm >= -75 }
+        val missingStrong = reading.filter { (id, dbm) -> id !in actual.bands && dbm >= -75 }
         if (missingStrong.isNotEmpty()) {
             val strongest = missingStrong.maxBy { it.value }
             val vs = if (guessed != null && guessedDb != null) " while ${guessed.name} was ${"%.1f".format(guessedDb)} dB" else ""
-            return "${actual.name}'s map was missing ${missingStrong.size} Wi-Fi band${if (missingStrong.size == 1) "" else "s"} heard here " +
-                "(…${strongest.key.takeLast(8)} at ${strongest.value} dBm), pushing ${actual.name} to ${"%.1f".format(actualDb ?: 0.0)} dB$vs."
+            return stalePrefix + "${actual.name}'s profile didn't include ${missingStrong.size} Wi-Fi band${if (missingStrong.size == 1) "" else "s"} heard here " +
+                "(…${strongest.key.takeLast(8)} at ${strongest.value} dBm), putting ${actual.name} at ${"%.1f".format(actualDb ?: 0.0)} dB$vs."
         }
         if (guessed != null && guessedDb != null && actualDb != null) {
-            val overlap = guessed.samples.count { distance(reading, it) <= CONFLICT_DISTANCE }
-            return if (overlap > 0) {
-                "${guessed.name} had $overlap saved scan${if (overlap == 1) "" else "s"} very close to this spot " +
-                    "(${"%.1f".format(guessedDb)} dB vs ${actual.name}'s ${"%.1f".format(actualDb)} dB) — likely recorded near a shared doorway or wall."
-            } else {
-                "This spot in ${actual.name} was ${"%.1f".format(actualDb)} dB from its previous scans, farther than ${guessed.name} (${"%.1f".format(guessedDb)} dB)."
-            }
+            return stalePrefix + "Signals here were closer to ${guessed.name} (${"%.1f".format(guessedDb)} dB) than ${actual.name} (${"%.1f".format(actualDb)} dB)."
         }
-        val tol = tolerance(actual.samples)
+        val tol = tolerance(actual)
         val runnerUp = before.scores.firstOrNull { it.room != actual.name }
-        return when {
+        return stalePrefix + when {
             actualDb != null && actualDb > tol ->
-                "This spot was ${"%.1f".format(actualDb)} dB from ${actual.name}'s previous scans (its map allowed up to ${"%.1f".format(tol)} dB)."
+                "This spot was ${"%.1f".format(actualDb)} dB from ${actual.name} (its profile allowed up to ${"%.1f".format(tol)} dB) — confirming widens ${actual.name} to cover here."
             actualDb != null && runnerUp != null && abs(runnerUp.distance - actualDb) < MIN_MARGIN ->
-                "${actual.name} (${"%.1f".format(actualDb)} dB) and ${runnerUp.room} (${"%.1f".format(runnerUp.distance)} dB) were within ${MIN_MARGIN} dB, too close to call."
+                "${actual.name} (${"%.1f".format(actualDb)} dB) and ${runnerUp.room} (${"%.1f".format(runnerUp.distance)} dB) were within ${MIN_MARGIN} dB."
             else ->
-                "Signal here didn't match ${actual.name}'s previous scans closely enough."
+                "Signals here were outside ${actual.name}'s previous spread."
         }
     }
 
-    /** Weakest to strongest signal per access point, strongest first, for showing a map. */
-    fun ranges(samples: List<Reading>): List<Pair<String, IntRange>> =
-        samples.flatMap { it.entries }
-            .groupBy({ it.key }, { it.value })
-            .map { (id, levels) -> id to (levels.min()..levels.max()) }
-            .sortedByDescending { it.second.last }
+    /** Stored band stats sorted strongest first, formatted for UI inspection. */
+    fun bandsSorted(room: Room): List<Pair<String, BandStats>> =
+        room.bands.entries
+            .map { it.key to it.value }
+            .sortedByDescending { it.second.mean }
 
-    /** "Office 3.2, Kitchen 9.8 dB" */
+    /** Format one band's stats, e.g. "-56 dBm ± 4 dB". */
+    fun formatBand(b: BandStats): String =
+        "${b.mean.roundToInt()} dBm ± ${"%.1f".format(b.spread)} dB"
+
+    /** "Office 1.2, Kitchen 9.8 dB" */
     fun describe(scores: List<Score>): String =
         if (scores.isEmpty()) "" else scores.joinToString(", ") { "${it.room} ${"%.1f".format(it.distance)}" } + " dB"
 }
@@ -329,7 +404,6 @@ class WifiScanner(context: Context) {
         reuseMs: Long = 0,
     ): Scan {
         if (reuseMs > 0) {
-            // A scan this recent (ours, the system's or another app's) will do.
             val last = results(ssid, only, alsoInclude)
             if (last.reading.isNotEmpty() && last.ageMs <= reuseMs) return last
         }

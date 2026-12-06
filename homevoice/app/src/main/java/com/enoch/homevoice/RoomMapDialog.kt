@@ -35,7 +35,7 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
     var last by remember { mutableStateOf<Reading>(emptyMap()) }
     var throttled by remember { mutableIntStateOf(0) }
     var seconds by remember { mutableIntStateOf(0) }
-    var add by remember { mutableStateOf(room.samples.isNotEmpty()) }
+    var add by remember { mutableStateOf(room.isMapped) }
     var message by remember { mutableStateOf("") }
     var ssid by remember { mutableStateOf<String?>(null) }
     var ranging by remember { mutableStateOf<Set<String>?>(null) }
@@ -103,11 +103,11 @@ fun RoomMapDialog(vm: VoiceViewModel, room: Room, onDone: (String) -> Unit) {
                         Text("Open Developer options")
                     }
                 }
-                if (room.samples.isNotEmpty() && !running && samples.isEmpty()) {
+                if (room.isMapped && !running && samples.isEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(add, { add = it })
                         Text(
-                            "Keep existing ${room.samples.size} scan${if (room.samples.size == 1) "" else "s"} and add to them (uncheck to replace)",
+                            "Merge into existing profile (${room.scans} scan${if (room.scans == 1) "" else "s"} — uncheck to replace)",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }

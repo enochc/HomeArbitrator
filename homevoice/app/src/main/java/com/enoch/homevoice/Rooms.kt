@@ -13,23 +13,29 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.round
 
 /**
- * A Home Assistant room the phone can recognize by its Wi-Fi signal fingerprint
- * ([samples]: signal strength per access point band).
+ * A Home Assistant room recognized by its compact Wi-Fi signal stats ([bands]:
+ * rolling mean and spread in dBm per access point band across [scans] scans).
  */
 data class Room(
     val name: String,
-    val samples: List<Reading> = emptyList(),
-)
+    val bands: Map<String, BandStats> = emptyMap(),
+    val scans: Int = 0,
+) {
+    val isMapped: Boolean get() = bands.isNotEmpty() && scans > 0
+}
 
 /**
- * Where the phone thinks it is, how it decided, and the scan details so the
- * Room Check dialog can show distances and learn when corrected.
+ * Where the phone thinks it is, the closest candidate when no room matched
+ * within strict tolerance, and the scan details so the user can confirm or
+ * pick another room to save the scan.
  */
 data class RoomGuess(
     val room: String?,
     val how: String,
+    val closest: WifiMap.Score? = null,
     val detail: String = "",
     val scores: List<WifiMap.Score> = emptyList(),
     val reading: Reading = emptyMap(),
@@ -38,7 +44,11 @@ data class RoomGuess(
     val trustedNetwork: Boolean = false,
 )
 
-/** Rooms are kept as JSON in the app's preferences. */
+/**
+ * Rooms are kept as compact JSON in the app's preferences: one [BandStats] per
+ * access point band per room. Legacy `samples` arrays are migrated automatically
+ * on load.
+ */
 class RoomStore(context: Context) {
     private val prefs = context.getSharedPreferences("homevoice", Context.MODE_PRIVATE)
 
@@ -46,15 +56,29 @@ class RoomStore(context: Context) {
         val a = JSONArray(prefs.getString("rooms", "[]"))
         List(a.length()) { i ->
             val o = a.getJSONObject(i)
-            Room(
-                name = o.getString("name"),
-                samples = o.optJSONArray("samples")?.let { s ->
+            val name = o.getString("name")
+            val bandsObj = o.optJSONObject("bands")
+            if (bandsObj != null) {
+                val bands = bandsObj.keys().asSequence().associateWith { k ->
+                    val b = bandsObj.getJSONObject(k)
+                    BandStats(
+                        mean = b.getDouble("mean"),
+                        spread = b.optDouble("spread", BandStats.DEFAULT_SPREAD),
+                        seen = b.optInt("seen", 1),
+                    )
+                }
+                val scans = o.optInt("scans", bands.values.maxOfOrNull { it.seen } ?: 0)
+                Room(name = name, bands = bands, scans = if (bands.isEmpty()) 0 else scans.coerceAtLeast(1))
+            } else {
+                // Migrate legacy raw scan lists into compact rolling stats.
+                val legacySamples = o.optJSONArray("samples")?.let { s ->
                     List(s.length()) { j ->
                         val r = s.getJSONObject(j)
                         r.keys().asSequence().associateWith { r.getInt(it) }
                     }
-                }.orEmpty(),
-            )
+                }.orEmpty()
+                WifiMap.mergeAll(Room(name), legacySamples)
+            }
         }
     }.getOrDefault(emptyList())
 
@@ -63,7 +87,18 @@ class RoomStore(context: Context) {
         rooms.forEach { r ->
             a.put(JSONObject().apply {
                 put("name", r.name)
-                if (r.samples.isNotEmpty()) put("samples", JSONArray(r.samples.map { JSONObject(it) }))
+                if (r.isMapped) {
+                    put("scans", r.scans)
+                    put("bands", JSONObject().apply {
+                        r.bands.forEach { (id, b) ->
+                            put(id, JSONObject().apply {
+                                put("mean", round(b.mean * 10.0) / 10.0)
+                                put("spread", round(b.spread * 10.0) / 10.0)
+                                put("seen", b.seen)
+                            })
+                        }
+                    })
+                }
             })
         }
         prefs.edit().putString("rooms", a.toString()).apply()
@@ -72,8 +107,8 @@ class RoomStore(context: Context) {
 
 /**
  * Recognizes the current room by comparing a Wi-Fi scan against each room's
- * saved signal fingerprint. Needs location permission (Android hides Wi-Fi
- * scan results and SSID without it). Nothing here uses the network.
+ * rolling signal stats. Needs location permission (Android hides Wi-Fi scan
+ * results and SSID without it). Nothing here uses the network.
  */
 class RoomLocator(private val context: Context) {
     val scanner = WifiScanner(context)
@@ -118,19 +153,17 @@ class RoomLocator(private val context: Context) {
         return ssid.removeSurrounding("\"").takeIf { it.isNotEmpty() && it != "<unknown ssid>" }
     }
 
-    /** Scan Wi-Fi and match against [rooms]. */
+    /** Read-only Wi-Fi scan and room match (with closest candidate when unsure). */
     suspend fun detect(rooms: List<Room>, fresh: Boolean = false): RoomGuess {
         if (rooms.isEmpty() && !fresh) return RoomGuess(null, "no rooms set up")
         if (!hasPermission()) return RoomGuess(null, "location permission needed")
 
         val ssid = currentSsid()
-        val known = rooms.flatMap { r -> r.samples.flatMap { it.keys } }.toSet()
+        val known = rooms.flatMap { it.bands.keys }.toSet()
         if (ssid == null && known.isEmpty()) {
             return RoomGuess(null, if (rooms.isEmpty()) "no rooms set up" else "not on Wi-Fi")
         }
 
-        // Scan the home Wi-Fi SSID (plus any previously mapped BSSIDs) so strong
-        // unmapped home mesh nodes are seen too, while neighbor routers are ignored.
         val scan = scanner.scan(
             ssid = ssid,
             only = if (ssid == null) known else null,
@@ -149,7 +182,7 @@ class RoomLocator(private val context: Context) {
                 trustedNetwork = trusted,
             )
         }
-        if (rooms.none { it.samples.isNotEmpty() }) {
+        if (rooms.none { it.isMapped }) {
             return RoomGuess(
                 room = null,
                 how = "no rooms mapped yet",
@@ -174,29 +207,17 @@ class RoomLocator(private val context: Context) {
         val m = WifiMap.match(rooms, scan.reading, trustedNetwork = trusted)
         val detail = WifiMap.describe(m.scores)
         val ageSuffix = if (scan.fresh) "" else ", ${scan.ageMs / 1000}s old scan"
-        return if (m.room != null) {
-            RoomGuess(
-                room = m.room,
-                how = m.how + ageSuffix,
-                detail = detail,
-                scores = m.scores,
-                reading = scan.reading,
-                fresh = scan.fresh,
-                ageMs = scan.ageMs,
-                trustedNetwork = trusted,
-            )
-        } else {
-            RoomGuess(
-                room = null,
-                how = m.how + ageSuffix,
-                detail = detail,
-                scores = m.scores,
-                reading = scan.reading,
-                fresh = scan.fresh,
-                ageMs = scan.ageMs,
-                trustedNetwork = trusted,
-            )
-        }
+        return RoomGuess(
+            room = m.room,
+            how = m.how + ageSuffix,
+            closest = m.closest,
+            detail = detail,
+            scores = m.scores,
+            reading = scan.reading,
+            fresh = scan.fresh,
+            ageMs = scan.ageMs,
+            trustedNetwork = trusted,
+        )
     }
 
     companion object {

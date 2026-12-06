@@ -69,9 +69,18 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
     /** The last room detection or manual selection, shown on screen. */
     var roomGuess by mutableStateOf<RoomGuess?>(null)
         private set
-    /** Short-lived room override when the user manually picks a room. */
+    /** Short-lived room override when the user confirms or picks a room. */
     private var manualRoom: String? = null
     private var manualRoomUntil: Long = 0L
+    /** Snapshot before the current scan was saved to any room, so switching rooms on one scan moves it cleanly. */
+    private var roomsBeforeCurrentScan: List<Room>? = null
+    private var originalGuessForCurrentScan: String? = null
+    /** Which room the current scan in [roomGuess] has already been saved to, if any. */
+    var scanSavedToRoom by mutableStateOf<String?>(null)
+        private set
+    /** Diagnostic note from the latest MeatHandler BLE presence check, shown in RoomsDialog. */
+    var bleStatus by mutableStateOf("")
+        private set
     /** Detection started when listening starts, so it's ready when the words are. */
     private var pendingGuess: Deferred<RoomGuess>? = null
 
@@ -221,8 +230,51 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Resolve the current room: MeatHandler BLE presence first (from the Pi
+     * scanners), falling back to local phone Wi-Fi only if BLE has no room.
+     */
+    private suspend fun resolveRoom(freshWifi: Boolean = false): RoomGuess {
+        if (token.isNotBlank()) {
+            val bleResult = runCatching { VoiceApi(serverUrl, token).getPresence() }
+            val ble = bleResult.getOrNull()
+            if (ble != null) {
+                if (ble.room != null) {
+                    val active = ble.scanners.firstOrNull { it.room == ble.room }
+                    val how = if (active != null) "BLE, ${active.rssi.toInt()} dBm" else "BLE"
+                    val detail = ble.scanners
+                        .filter { it.fresh }
+                        .joinToString(", ") { "${it.room} ${it.rssi.toInt()} dBm" }
+                    bleStatus = if (detail.isNotEmpty()) "BLE active: $detail" else "BLE active: ${ble.room}"
+                    return RoomGuess(
+                        room = ble.room,
+                        how = how,
+                        detail = bleStatus,
+                        fresh = true,
+                        ageMs = (active?.ageSec ?: 0L) * 1000L,
+                    )
+                }
+                bleStatus = if (ble.scanners.isEmpty()) {
+                    "BLE: no Pi scanner reports received by MeatHandler yet (using Wi-Fi fallback)."
+                } else {
+                    val last = ble.scanners.minBy { it.ageSec }
+                    "BLE: last seen in ${last.room} ${last.ageSec}s ago (${last.rssi.toInt()} dBm) — using Wi-Fi fallback."
+                }
+            } else {
+                val err = bleResult.exceptionOrNull()?.message ?: "unreachable"
+                bleStatus = "BLE unavailable ($err) — using Wi-Fi fallback."
+            }
+        } else {
+            bleStatus = ""
+        }
+        return locator.detect(rooms, freshWifi)
+    }
+
     private fun detectRoomAsync(): Deferred<RoomGuess> = viewModelScope.async {
-        val detected = locator.detect(rooms)
+        val detected = resolveRoom(freshWifi = false)
+        if (detected.how.startsWith("BLE") && detected.room != null) {
+            return@async detected
+        }
         val picked = manualRoom?.takeIf { System.currentTimeMillis() < manualRoomUntil && rooms.any { r -> r.name == it } }
         if (picked != null && detected.room != picked) {
             detected.copy(room = picked, how = "selected")
@@ -244,10 +296,10 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     /**
-     * Run room detection now, for the Rooms screen and the Room Check dialog.
-     * [fresh] asks for a new Wi-Fi scan instead of reusing one from the last
-     * few seconds (Android may still refuse it when throttling) and clears any
-     * manual override so the live Wi-Fi match is shown.
+     * Run a read-only room scan now. [fresh] asks Android for a new Wi-Fi scan
+     * instead of reusing one from the last few seconds and clears any manual
+     * override so the live Wi-Fi match (or closest candidate) is shown.
+     * Nothing modifies saved room profiles until [confirmOrSelectRoom] is called.
      */
     fun checkRoom(fresh: Boolean = false) {
         if (checkingRoom) return
@@ -260,7 +312,11 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val started = System.currentTimeMillis()
             try {
-                roomGuess = locator.detect(rooms, fresh)
+                val g = resolveRoom(freshWifi = fresh)
+                roomsBeforeCurrentScan = null
+                originalGuessForCurrentScan = g.room
+                scanSavedToRoom = null
+                roomGuess = g
             } finally {
                 // Keep the spinner up long enough to see, even when the answer is instant.
                 val left = 600 - (System.currentTimeMillis() - started)
@@ -285,6 +341,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         if (n.isEmpty()) return "Give the room a name."
         if (rooms.any { it.name.equals(n, ignoreCase = true) }) return "$n is already set up."
         saveRooms((rooms + Room(n)).sortedBy { it.name.lowercase() })
+        roomsBeforeCurrentScan = roomsBeforeCurrentScan?.let { (it + Room(n)).sortedBy { r -> r.name.lowercase() } }
         return "Added $n."
     }
 
@@ -293,30 +350,41 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
             manualRoom = null
             manualRoomUntil = 0L
         }
+        if (scanSavedToRoom == name) scanSavedToRoom = null
+        roomsBeforeCurrentScan = roomsBeforeCurrentScan?.filterNot { it.name == name }
         saveRooms(rooms.filterNot { it.name == name })
         if (roomGuess?.room == name) roomGuess = roomGuess?.copy(room = null, how = "removed")
     }
 
     /**
-     * User selected [name] in the Room Check dialog: explain why the previous
-     * detection missed (if it did), update [name]'s Wi-Fi map from the latest
-     * scan when recent enough (or when [forceSave] is true), and make [name]
-     * the active room right away.
+     * User confirmed the matched/closest room or selected a different room [name]:
+     * saves the current scan into [name]'s rolling signal stats (moving it cleanly
+     * if they had picked another room on this same scan), explains why the scan
+     * didn't match [name] when applicable, and makes [name] the active room.
      */
-    fun selectRoomFromCheck(name: String, forceSave: Boolean = false): WifiMap.Correction {
+    fun confirmOrSelectRoom(name: String): WifiMap.Correction {
         val n = name.trim()
         val prev = roomGuess
+        if (scanSavedToRoom == n) {
+            return WifiMap.Correction(
+                rooms = rooms,
+                whyWrong = "",
+                actionTaken = "Already saved this scan to $n.",
+                savedScan = true,
+            )
+        }
+        val base = roomsBeforeCurrentScan ?: rooms.also { roomsBeforeCurrentScan = it }
         val correction = WifiMap.correct(
-            rooms = rooms,
+            rooms = base,
             actualRoom = n,
-            guessedRoom = prev?.room,
+            guessedRoom = originalGuessForCurrentScan,
             reading = prev?.reading.orEmpty(),
             scanFresh = prev?.fresh == true,
             scanAgeMs = prev?.ageMs ?: Long.MAX_VALUE,
             trustedNetwork = prev?.trustedNetwork == true,
-            forceSave = forceSave,
         )
         saveRooms(correction.rooms.sortedBy { it.name.lowercase() })
+        if (correction.savedScan) scanSavedToRoom = n
         manualRoom = n
         manualRoomUntil = System.currentTimeMillis() + MANUAL_ROOM_HOLD_MS
         val rematched = prev?.takeIf { it.reading.isNotEmpty() }?.let {
@@ -324,7 +392,8 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         }
         roomGuess = RoomGuess(
             room = n,
-            how = if (rematched?.room == n) rematched.how else "selected",
+            how = if (rematched?.room == n) rematched.how else "confirmed",
+            closest = rematched?.closest ?: prev?.closest,
             detail = rematched?.let { WifiMap.describe(it.scores) } ?: prev?.detail.orEmpty(),
             scores = rematched?.scores ?: prev?.scores.orEmpty(),
             reading = prev?.reading.orEmpty(),
@@ -336,50 +405,14 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         return correction
     }
 
-    /** Clear the active room when not in any mapped room. */
+    /** Clear the active room (and undo any save made from the current scan). */
     fun clearCurrentRoom() {
+        roomsBeforeCurrentScan?.let { saveRooms(it) }
+        scanSavedToRoom = null
         manualRoom = null
         manualRoomUntil = 0L
         roomGuess = roomGuess?.copy(room = null, how = "cleared") ?: RoomGuess(null, "cleared")
         roomCheckedAt = System.currentTimeMillis()
-    }
-
-    /** Take one live Wi-Fi scan right now and add it to [name]'s map. */
-    suspend fun scanSpotForRoom(name: String): String {
-        if (!locator.hasPermission()) return "Allow precise location first."
-        val ssid = locator.currentSsid() ?: return "Connect to your home Wi-Fi first."
-        val known = rooms.flatMap { r -> r.samples.flatMap { it.keys } }.toSet()
-        val scan = locator.scanner.scan(ssid = ssid, alsoInclude = known, waitMs = 5_000, reuseMs = 0)
-        if (scan.reading.isEmpty()) return "Couldn't read any Wi-Fi signals for $ssid."
-        if (!scan.fresh && scan.ageMs > WifiMap.MAX_LEARN_AGE_MS) {
-            return "Android throttled the Wi-Fi scan (cached scan is ${scan.ageMs / 1000}s old). Wait a few seconds or turn off Wi-Fi scan throttling in Developer options."
-        }
-        val prevGuess = WifiMap.match(rooms, scan.reading, trustedNetwork = true).room
-        val c = WifiMap.correct(
-            rooms = rooms,
-            actualRoom = name,
-            guessedRoom = prevGuess,
-            reading = scan.reading,
-            scanFresh = scan.fresh,
-            scanAgeMs = scan.ageMs,
-            trustedNetwork = true,
-        )
-        saveRooms(c.rooms.sortedBy { it.name.lowercase() })
-        manualRoom = name
-        manualRoomUntil = System.currentTimeMillis() + MANUAL_ROOM_HOLD_MS
-        val m = WifiMap.match(rooms, scan.reading, trustedNetwork = true)
-        roomGuess = RoomGuess(
-            room = m.room ?: name,
-            how = if (m.room == name) m.how else "selected",
-            detail = WifiMap.describe(m.scores),
-            scores = m.scores,
-            reading = scan.reading,
-            fresh = scan.fresh,
-            ageMs = scan.ageMs,
-            trustedNetwork = true,
-        )
-        roomCheckedAt = System.currentTimeMillis()
-        return c.actionTaken
     }
 
     /** Import any Home Assistant Area names not already in [rooms]. */
@@ -390,25 +423,29 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         val existing = rooms.map { it.name.lowercase() }.toSet()
         val added = haRooms.filter { it.lowercase() !in existing }
         if (added.isEmpty()) return "All ${haRooms.size} Home Assistant rooms are already listed."
-        saveRooms((rooms + added.map { Room(it) }).sortedBy { it.name.lowercase() })
+        val newEntries = added.map { Room(it) }
+        saveRooms((rooms + newEntries).sortedBy { it.name.lowercase() })
+        roomsBeforeCurrentScan = roomsBeforeCurrentScan?.let { (it + newEntries).sortedBy { r -> r.name.lowercase() } }
         return "Imported ${added.size} room${if (added.size == 1) "" else "s"} from Home Assistant: ${added.joinToString(", ")}."
     }
 
     /**
-     * Save a Wi-Fi map for [name]: replace its readings, or add to them when
-     * [add]. Keeps the newest [WifiMap.MAX_SAMPLES].
+     * Save a walk-around Wi-Fi profile for [name]: fold [samples] into its
+     * existing stats when [add] is true, or replace its stats when false.
      */
     fun saveMap(name: String, samples: List<Reading>, add: Boolean): String {
         if (samples.size < WifiMap.MIN_SAMPLES) return "Need at least ${WifiMap.MIN_SAMPLES} readings."
         saveRooms(rooms.map { r ->
-            if (r.name != name) r
-            else r.copy(samples = ((if (add) r.samples else emptyList()) + samples).takeLast(WifiMap.MAX_SAMPLES))
+            if (r.name != name) r else WifiMap.mergeAll(r, samples, keepExisting = add)
         })
         checkRoom(fresh = true)
-        return "Saved $name's Wi-Fi map (${samples.size} readings)."
+        return "Updated $name's Wi-Fi profile (${samples.size} walk readings)."
     }
 
-    fun clearMap(name: String) = saveRooms(rooms.map { if (it.name == name) it.copy(samples = emptyList()) else it })
+    fun clearMap(name: String) {
+        roomsBeforeCurrentScan = roomsBeforeCurrentScan?.map { if (it.name == name) Room(name) else it }
+        saveRooms(rooms.map { if (it.name == name) Room(name) else it })
+    }
 
     private fun saveRooms(list: List<Room>) {
         rooms = list

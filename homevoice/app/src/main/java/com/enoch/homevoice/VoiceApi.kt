@@ -36,6 +36,12 @@ data class AutomationStatus(
 /** What `POST /api/voice/refresh` found. */
 data class RefreshResult(val devices: Int, val added: List<String>, val removed: List<String>)
 
+/** One Pi BLE scanner's latest report from `GET /api/voice/presence`. */
+data class BleScannerState(val room: String, val rssi: Double, val ageSec: Long, val fresh: Boolean)
+
+/** Live BLE room presence from MeatHandler (`GET /api/voice/presence`). */
+data class PresenceStatus(val room: String?, val scanners: List<BleScannerState>)
+
 /**
  * Talks to meathandler-server. The phone turns speech into text, and the
  * server runs it through the phrase matcher or the LLM on the EVK, then
@@ -83,6 +89,29 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
         j.optJSONArray("rooms")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
     }
 
+    /** Live BLE room presence from MeatHandler's Pi scanners (short timeout so commands never stall). */
+    suspend fun getPresence(): PresenceStatus = withContext(Dispatchers.IO) {
+        val j = JSONObject(request("GET", "/api/voice/presence", null, notFound = "Presence endpoint not on server yet (run meathandler-deploy.sh).", timeoutMs = 5_000))
+        val room = j.optString("room").takeIf { it.isNotEmpty() && it != "null" }
+        val scannersObj = j.optJSONObject("scanners")
+        val scanners = buildList {
+            if (scannersObj != null) {
+                scannersObj.keys().forEach { name ->
+                    val s = scannersObj.optJSONObject(name) ?: return@forEach
+                    add(
+                        BleScannerState(
+                            room = name,
+                            rssi = s.optDouble("rssi", -99.0),
+                            ageSec = s.optLong("age_s", 999L),
+                            fresh = s.optBoolean("fresh", false),
+                        )
+                    )
+                }
+            }
+        }.sortedByDescending { it.rssi }
+        PresenceStatus(room = room, scanners = scanners)
+    }
+
     /** The house facts file on the server: (text, max characters). */
     suspend fun getFacts(): Pair<String, Int> = withContext(Dispatchers.IO) {
         val j = JSONObject(request("GET", "/api/voice/facts", null, notFound = UPDATE_SERVER))
@@ -120,13 +149,13 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
 
     private fun post(path: String, json: String, notFound: String): String = request("POST", path, json, notFound)
 
-    private fun request(method: String, path: String, json: String?, notFound: String): String {
+    private fun request(method: String, path: String, json: String?, notFound: String, timeoutMs: Int? = null): String {
         val conn = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
-            conn.connectTimeout = 10_000
+            conn.connectTimeout = timeoutMs ?: 10_000
             // The small model on the EVK can take a while on a cold prompt.
-            conn.readTimeout = 100_000
+            conn.readTimeout = timeoutMs ?: 100_000
             conn.setRequestProperty("Authorization", "Bearer $token")
             if (json != null) {
                 conn.doOutput = true
