@@ -5,6 +5,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 /** What MeatHandler's POST /api/voice sends back. */
 data class VoiceReply(
@@ -40,7 +41,11 @@ data class RefreshResult(val devices: Int, val added: List<String>, val removed:
 data class BleScannerState(val room: String, val rssi: Double, val ageSec: Long, val fresh: Boolean)
 
 /** Live BLE room presence from MeatHandler (`GET /api/voice/presence`). */
-data class PresenceStatus(val room: String?, val scanners: List<BleScannerState>)
+data class PresenceStatus(
+    val room: String?,
+    val scanners: List<BleScannerState>,
+    val occupants: Map<String, String> = emptyMap(),
+)
 
 /**
  * Talks to meathandler-server. The phone turns speech into text, and the
@@ -54,9 +59,16 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
         const val NO_ROOMS = "This server can't list Home Assistant rooms yet. Update MeatHandler, or add rooms manually below."
     }
 
-    suspend fun send(text: String, room: String? = null): VoiceReply = withContext(Dispatchers.IO) {
+    suspend fun send(
+        text: String,
+        room: String? = null,
+        beacon: String? = null,
+        person: String? = null,
+    ): VoiceReply = withContext(Dispatchers.IO) {
         val req = JSONObject().put("text", text)
         if (room != null) req.put("room", room)
+        if (!beacon.isNullOrBlank()) req.put("beacon", beacon)
+        if (!person.isNullOrBlank()) req.put("person", person)
         val body = post("/api/voice", req.toString(), notFound = "Voice is off on the server (404). Set MH_VOICE_TOKEN there.")
         val j = JSONObject(body)
         VoiceReply(
@@ -89,9 +101,14 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
         j.optJSONArray("rooms")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
     }
 
-    /** Live BLE room presence from MeatHandler's Pi scanners (short timeout so commands never stall). */
-    suspend fun getPresence(): PresenceStatus = withContext(Dispatchers.IO) {
-        val j = JSONObject(request("GET", "/api/voice/presence", null, notFound = "Presence endpoint not on server yet (run meathandler-deploy.sh).", timeoutMs = 5_000))
+    /** Live BLE room presence for [beacon] from MeatHandler's Pi scanners. */
+    suspend fun getPresence(beacon: String? = null, person: String? = null): PresenceStatus = withContext(Dispatchers.IO) {
+        val params = buildList {
+            if (!beacon.isNullOrBlank()) add("beacon=" + URLEncoder.encode(beacon, "UTF-8"))
+            if (!person.isNullOrBlank()) add("person=" + URLEncoder.encode(person, "UTF-8"))
+        }.joinToString("&")
+        val path = "/api/voice/presence" + if (params.isNotEmpty()) "?$params" else ""
+        val j = JSONObject(request("GET", path, null, notFound = "Presence endpoint not on server yet (run meathandler-deploy.sh).", timeoutMs = 5_000))
         val room = j.optString("room").takeIf { it.isNotEmpty() && it != "null" }
         val scannersObj = j.optJSONObject("scanners")
         val scanners = buildList {
@@ -109,7 +126,26 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
                 }
             }
         }.sortedByDescending { it.rssi }
-        PresenceStatus(room = room, scanners = scanners)
+        val occObj = j.optJSONObject("occupants")
+        val occupants = buildMap {
+            occObj?.keys()?.forEach { k ->
+                val v = occObj.optString(k)
+                if (v.isNotEmpty()) put(k, v)
+            }
+        }
+        PresenceStatus(room = room, scanners = scanners, occupants = occupants)
+    }
+
+    /** Register this phone's [beacon] ID and [person] name with MeatHandler. */
+    suspend fun registerBeacon(beacon: String, person: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("beacon", beacon).put("person", person).toString()
+        request("POST", "/api/voice/presence/register", body, notFound = "Presence not on server yet.", timeoutMs = 4_000)
+    }
+
+    /** Notify MeatHandler that this phone left home Wi-Fi so its room clears to "away". */
+    suspend fun reportAway(beacon: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("beacon", beacon).toString()
+        request("POST", "/api/voice/presence/away", body, notFound = "Presence not on server yet.", timeoutMs = 5_000)
     }
 
     /** The house facts file on the server: (text, max characters). */

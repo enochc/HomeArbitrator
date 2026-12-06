@@ -121,7 +121,7 @@ fun RoomsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
 
                                 if (vm.bleStatus.isNotEmpty() && g?.how?.startsWith("BLE") != true) {
                                     Text(
-                                        vm.bleStatus,
+                                        "${vm.bleStatus} (Beacon: ${BleBeacon.statusText})",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.tertiary,
                                     )

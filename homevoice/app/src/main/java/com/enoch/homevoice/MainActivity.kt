@@ -2,6 +2,7 @@ package com.enoch.homevoice
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.text.format.DateFormat
 import androidx.activity.ComponentActivity
@@ -48,6 +49,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.util.Date
 import kotlin.math.roundToInt
 
@@ -81,6 +85,9 @@ private fun VoiceScreen(vm: VoiceViewModel, autoListen: Boolean) {
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) vm.startListening(context)
     }
+    val blePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.onBlePermission()
+    }
     fun listen() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             vm.startListening(context)
@@ -91,6 +98,11 @@ private fun VoiceScreen(vm: VoiceViewModel, autoListen: Boolean) {
 
     // Opening the app is the "wake word" for now: start listening right away.
     LaunchedEffect(Unit) {
+        if (vm.bleBeaconEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !BleBeacon.hasPermission(context)) {
+            blePermission.launch(Manifest.permission.BLUETOOTH_ADVERTISE)
+        } else {
+            BleBeacon.sync(context)
+        }
         if (autoListen && vm.listenOnOpen && vm.token.isNotBlank()) listen()
     }
     LaunchedEffect(vm.token) {
@@ -366,8 +378,13 @@ private fun ExchangeCard(e: Exchange, onRefresh: (() -> Unit)?) {
 
 @Composable
 private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     var url by remember { mutableStateOf(vm.serverUrl) }
     var token by remember { mutableStateOf(vm.token) }
+    var person by remember { mutableStateOf(vm.personName) }
+    var bleBeacon by remember { mutableStateOf(vm.bleBeaconEnabled) }
+    var homeSsid by remember { mutableStateOf(vm.homeSsid) }
+    var hasBgLoc by remember { mutableStateOf(BleBeacon.hasBackgroundLocation(context)) }
     var speak by remember { mutableStateOf(vm.speakReplies) }
     var listenOnOpen by remember { mutableStateOf(vm.listenOnOpen) }
     var volume by remember { mutableFloatStateOf(vm.replyVolume.toFloat()) }
@@ -376,10 +393,39 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
     var showRooms by remember { mutableStateOf(false) }
     var showFacts by remember { mutableStateOf(false) }
     var showHomeAway by remember { mutableStateOf(false) }
+    val blePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.onBlePermission()
+    }
+    val bgLocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        hasBgLoc = BleBeacon.hasBackgroundLocation(context)
+        vm.onBlePermission()
+    }
+    val fineLocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        val fine = result[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        if (fine) {
+            vm.onLocationPermission()
+            if (homeSsid.isBlank()) vm.locator.currentSsid()?.let { homeSsid = it }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !BleBeacon.hasBackgroundLocation(context)) {
+                bgLocLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            }
+        }
+        hasBgLoc = BleBeacon.hasBackgroundLocation(context)
+        vm.onBlePermission()
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val nowBg = BleBeacon.hasBackgroundLocation(context)
+            if (nowBg != hasBgLoc) {
+                hasBgLoc = nowBg
+                vm.onBlePermission()
+            }
+        }
+    }
     // Every change is saved as it's made, so there's nothing to confirm or
     // cancel: Close (or back, or tapping outside) just closes.
-    LaunchedEffect(url, token, speak, listenOnOpen, volume, voice) {
-        vm.saveSettings(url, token, speak, listenOnOpen, volume.roundToInt(), voice)
+    LaunchedEffect(url, token, speak, listenOnOpen, volume, voice, person, bleBeacon, homeSsid) {
+        vm.saveSettings(url, token, speak, listenOnOpen, volume.roundToInt(), voice, person, bleBeacon, homeSsid)
     }
     if (showHomeAway) {
         HomeAwayDialog(vm) { showHomeAway = false }
@@ -408,6 +454,70 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                 )
+                OutlinedTextField(
+                    person, { person = it },
+                    label = { Text("Your name (e.g. Enoch)") },
+                    singleLine = true,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Room presence beacon")
+                            Text(
+                                BleBeacon.statusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(bleBeacon, { on ->
+                            bleBeacon = on
+                            if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !BleBeacon.hasPermission(context)) {
+                                blePermLauncher.launch(Manifest.permission.BLUETOOTH_ADVERTISE)
+                            }
+                        })
+                    }
+                    if (bleBeacon) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = homeSsid,
+                                onValueChange = { homeSsid = it },
+                                label = { Text("Home Wi-Fi SSID") },
+                                placeholder = { Text("Any Wi-Fi") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                if (!BleBeacon.hasFineLocation(context)) {
+                                    fineLocLauncher.launch(
+                                        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                                    )
+                                } else {
+                                    vm.locator.currentSsid()?.let { homeSsid = it }
+                                }
+                            }) { Text("Use current") }
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !BleBeacon.hasPermission(context)) {
+                            TextButton(
+                                onClick = { blePermLauncher.launch(Manifest.permission.BLUETOOTH_ADVERTISE) },
+                                contentPadding = PaddingValues(0.dp),
+                            ) { Text("Allow Nearby devices permission") }
+                        }
+                        if (homeSsid.isNotBlank() && !hasBgLoc) {
+                            TextButton(
+                                onClick = {
+                                    if (!BleBeacon.hasFineLocation(context)) {
+                                        fineLocLauncher.launch(
+                                            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                                        )
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        bgLocLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                                    }
+                                },
+                                contentPadding = PaddingValues(0.dp),
+                            ) { Text("Allow Location \"All the time\" (required to verify SSID in background)") }
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Speak replies", Modifier.weight(1f))
                     Switch(speak, { speak = it })

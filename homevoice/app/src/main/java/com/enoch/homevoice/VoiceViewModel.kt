@@ -61,6 +61,17 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
     /** Chosen text-to-speech voice, or "" for the engine's default. */
     var voiceName by mutableStateOf(prefs.getString("voice", "") ?: "")
         private set
+    /** Optional person name for per-person Home Assistant sensors (e.g. "Enoch"). */
+    var personName by mutableStateOf(prefs.getString("person_name", "") ?: "")
+        private set
+    /** Broadcast this phone's BLE room presence beacon while connected to Wi-Fi. */
+    var bleBeaconEnabled by mutableStateOf(prefs.getBoolean("ble_beacon", true))
+        private set
+    /** Home Wi-Fi SSID(s) where BLE room presence is allowed to broadcast (blank = any Wi-Fi). */
+    var homeSsid by mutableStateOf(prefs.getString("home_ssid", "") ?: "")
+        private set
+    /** Auto-generated unique ID for this phone's BLE beacon (e.g. "7a3f-19b2"). */
+    val beaconId: String = BleBeacon.id(app)
     private val roomStore = RoomStore(app)
     val locator = RoomLocator(app)
     /** Rooms linked to Home Assistant, recognized by Wi-Fi signal fingerprint. */
@@ -108,6 +119,12 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         locator.start()
+        BleBeacon.sync(app)
+        if (token.isNotBlank() && personName.isNotBlank()) {
+            viewModelScope.launch {
+                runCatching { VoiceApi(serverUrl, token).registerBeacon(beaconId, personName) }
+            }
+        }
         tts = TextToSpeech(app) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) viewModelScope.launch(Dispatchers.Main) { loadVoices() }
@@ -121,13 +138,29 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun saveSettings(url: String, token: String, speak: Boolean, listenOnOpen: Boolean, volume: Int, voice: String) {
+    fun saveSettings(
+        url: String,
+        token: String,
+        speak: Boolean,
+        listenOnOpen: Boolean,
+        volume: Int,
+        voice: String,
+        person: String = personName,
+        bleBeacon: Boolean = bleBeaconEnabled,
+        ssid: String = homeSsid,
+    ) {
         serverUrl = url.trim().ifEmpty { DEFAULT_URL }
         this.token = token.trim()
         speakReplies = speak
         this.listenOnOpen = listenOnOpen
         replyVolume = volume.coerceIn(0, 100)
         voiceName = voice
+        val prevPerson = personName
+        personName = person.trim()
+        val prevBeacon = bleBeaconEnabled
+        bleBeaconEnabled = bleBeacon
+        val prevSsid = homeSsid
+        homeSsid = ssid.trim()
         applyVoice()
         prefs.edit()
             .putString("url", serverUrl)
@@ -136,7 +169,23 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
             .putBoolean("listen_on_open", listenOnOpen)
             .putInt("reply_volume", replyVolume)
             .putString("voice", voiceName)
+            .putString("person_name", personName)
+            .putBoolean("ble_beacon", bleBeaconEnabled)
+            .putString("home_ssid", homeSsid)
             .apply()
+        if (prevBeacon != bleBeaconEnabled || prevSsid != homeSsid) {
+            BleBeacon.sync(getApplication())
+        }
+        if (prevPerson != personName && this.token.isNotBlank()) {
+            viewModelScope.launch {
+                runCatching { VoiceApi(serverUrl, this@VoiceViewModel.token).registerBeacon(beaconId, personName) }
+            }
+        }
+    }
+
+    /** Nearby devices permission was granted: start the BLE room beacon service. */
+    fun onBlePermission() {
+        BleBeacon.sync(getApplication())
     }
 
     /** Say a sample line with the chosen voice and volume. */
@@ -205,7 +254,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
                 // fix can take longer. Don't hold the command up for long.
                 val guess = withTimeoutOrNull(4_500) { guessJob.await() } ?: RoomGuess(null, "room check too slow")
                 roomGuess = guess
-                val r = VoiceApi(serverUrl, token).send(t, guess.room)
+                val r = VoiceApi(serverUrl, token).send(t, guess.room, beaconId, personName)
                 val detail = buildString {
                     append(r.source.ifEmpty { "?" })
                     if (r.action.isNotEmpty()) append(" · ").append(r.action)
@@ -236,7 +285,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun resolveRoom(freshWifi: Boolean = false): RoomGuess {
         if (token.isNotBlank()) {
-            val bleResult = runCatching { VoiceApi(serverUrl, token).getPresence() }
+            val bleResult = runCatching { VoiceApi(serverUrl, token).getPresence(beaconId, personName) }
             val ble = bleResult.getOrNull()
             if (ble != null) {
                 if (ble.room != null) {
@@ -255,7 +304,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 bleStatus = if (ble.scanners.isEmpty()) {
-                    "BLE: no Pi scanner reports received by MeatHandler yet (using Wi-Fi fallback)."
+                    "BLE: waiting for Pi scanner to hear this phone ($beaconId) — using Wi-Fi fallback."
                 } else {
                     val last = ble.scanners.minBy { it.ageSec }
                     "BLE: last seen in ${last.room} ${last.ageSec}s ago (${last.rssi.toInt()} dBm) — using Wi-Fi fallback."

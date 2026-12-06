@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Lightweight BLE iBeacon room scanner for Raspberry Pi (Zero W / Zero 2 W / MeatHandler Pi).
+"""Zero-UUID BLE room scanner for Raspberry Pi (Zero W / Zero 2 W / MeatHandler Pi).
 
-Listens for your phone's Home Assistant Companion App BLE Transmitter (iBeacon
-UUID) — or an optional fixed MAC address — and POSTs smoothed RSSI reports to
-MeatHandler (/api/voice/presence). Uses BlueZ DuplicateData + short scan cycles
-so BlueZ keeps reporting even when the phone sits motionless on a desk.
+Automatically detects every phone running the HomeVoice app (which broadcasts
+the shared HOMEVOICE_UUID with a unique per-phone major/minor ID) and forwards
+each phone's smoothed RSSI to MeatHandler (/api/voice/presence). No BEACON_UUID
+env var is needed on any Pi, and new family members work automatically.
 """
 
 import argparse
 import asyncio
 import json
 import os
+import struct
 import sys
 import time
 import urllib.error
@@ -25,30 +26,34 @@ except ImportError:
     BlueZScannerArgs = None  # type: ignore
 
 APPLE_COMPANY_ID = 0x004C
+# Shared proximity UUID advertised by every HomeVoice Android app install.
+HOMEVOICE_UUID = "484f4d45-564f-4943-4500-000000000001"
 
 
 def scanner_kwargs(callback) -> dict:
     kw: dict = {"detection_callback": callback}
     if BlueZScannerArgs is not None:
-        # Setting RSSI + DuplicateData tells BlueZ not to swallow repeated
-        # advertisements from a stationary iBeacon.
         kw["bluez"] = BlueZScannerArgs(
             filters={"Transport": "le", "DuplicateData": True, "RSSI": -100}
         )
     return kw
 
 
-def parse_ibeacon_uuid(manufacturer_data: dict[int, bytes]) -> Optional[str]:
-    """Return canonical lowercase UUID if manufacturer_data holds an Apple iBeacon."""
+def parse_ibeacon(manufacturer_data: dict[int, bytes]) -> Optional[tuple[str, int, int]]:
+    """Return (uuid, major, minor) if manufacturer_data holds an Apple iBeacon."""
     raw = manufacturer_data.get(APPLE_COMPANY_ID)
     if not raw or len(raw) < 23 or raw[0] != 0x02 or raw[1] != 0x15:
         return None
     h = raw[2:18].hex()
-    return f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
+    uuid = f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
+    major, minor = struct.unpack(">HH", raw[18:22])
+    return uuid, major, minor
 
 
-def post_presence(url: str, token: str, room: str, rssi: float, offset: float) -> str:
-    payload = json.dumps({"room": room, "rssi": round(rssi, 1), "offset": offset}).encode()
+def post_presence(url: str, token: str, room: str, beacon: str, rssi: float, offset: float) -> str:
+    payload = json.dumps(
+        {"room": room, "beacon": beacon, "rssi": round(rssi, 1), "offset": offset}
+    ).encode()
     req = urllib.request.Request(
         url,
         data=payload,
@@ -64,12 +69,15 @@ def post_presence(url: str, token: str, room: str, rssi: float, offset: float) -
 
 async def discover(seconds: int) -> None:
     print(f"Scanning for iBeacons for {seconds}s...", flush=True)
-    seen: dict[str, tuple[int, str]] = {}
+    seen: dict[str, tuple[int, str, bool]] = {}
 
     def on_detect(device, adv) -> None:
-        uuid = parse_ibeacon_uuid(adv.manufacturer_data or {})
-        if uuid and adv.rssi is not None:
-            seen[uuid] = (adv.rssi, device.address)
+        parsed = parse_ibeacon(adv.manufacturer_data or {})
+        if parsed and adv.rssi is not None:
+            uuid, major, minor = parsed
+            is_hv = uuid == HOMEVOICE_UUID
+            key = f"{major:04x}-{minor:04x}" if is_hv else f"{uuid} ({major}:{minor})"
+            seen[key] = (adv.rssi, device.address, is_hv)
 
     try:
         async with BleakScanner(**scanner_kwargs(on_detect)):
@@ -79,37 +87,41 @@ async def discover(seconds: int) -> None:
             await asyncio.sleep(seconds)
 
     if not seen:
-        print("No iBeacons heard. Check Home Assistant app -> BLE Transmitter is On.", flush=True)
+        print("No iBeacons heard. Open HomeVoice on your phone (on home Wi-Fi) with Room presence on.", flush=True)
         return
-    for uuid, (rssi, addr) in sorted(seen.items(), key=lambda kv: kv[1][0], reverse=True):
-        print(f"  UUID={uuid}  RSSI={rssi} dBm  addr={addr}", flush=True)
+    for key, (rssi, addr, is_hv) in sorted(seen.items(), key=lambda kv: kv[1][0], reverse=True):
+        tag = "[HomeVoice phone]" if is_hv else "[Other iBeacon]"
+        print(f"  {tag} beacon={key}  RSSI={rssi} dBm  addr={addr}", flush=True)
 
 
 async def run_scanner(
     room: str,
     url: str,
     token: str,
-    target_uuids: set[str],
-    target_macs: set[str],
+    extra_uuids: set[str],
+    extra_macs: set[str],
     offset: float,
     post_interval: float,
     cycle_secs: float,
 ) -> None:
     endpoint = url.rstrip("/") + "/api/voice/presence"
     loop = asyncio.get_running_loop()
-    last_post = 0.0
-    smoothed: Optional[float] = None
-    logged_first_ok = False
+    last_post: dict[str, float] = {}
+    smoothed: dict[str, float] = {}
+    announced_beacons: set[str] = set()
     last_err_log = 0.0
     use_bluez_filters = BlueZScannerArgs is not None
 
-    def send_report(rssi_val: float) -> None:
-        nonlocal logged_first_ok, last_err_log
+    def send_report(beacon_id: str, rssi_val: float) -> None:
+        nonlocal last_err_log
         try:
-            reply = post_presence(endpoint, token, room, rssi_val, offset)
-            if not logged_first_ok:
-                print(f"First presence report accepted: room={room!r} rssi={rssi_val:.1f} -> {reply}", flush=True)
-                logged_first_ok = True
+            reply = post_presence(endpoint, token, room, beacon_id, rssi_val, offset)
+            if beacon_id not in announced_beacons:
+                announced_beacons.add(beacon_id)
+                print(
+                    f"Presence report accepted: room={room!r} beacon={beacon_id!r} rssi={rssi_val:.1f} -> {reply}",
+                    flush=True,
+                )
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             now = time.monotonic()
             if now - last_err_log >= 60.0:
@@ -117,37 +129,42 @@ async def run_scanner(
                 last_err_log = now
 
     def on_detect(device, adv) -> None:
-        nonlocal last_post, smoothed
-        uuid = parse_ibeacon_uuid(adv.manufacturer_data or {})
-        matched = (uuid in target_uuids) or (device.address.lower() in target_macs)
-        if not matched or adv.rssi is None:
+        if adv.rssi is None:
             return
-        now = time.monotonic()
-        smoothed = float(adv.rssi) if smoothed is None else (smoothed * 0.5 + adv.rssi * 0.5)
-        if now - last_post >= post_interval:
-            last_post = now
-            val = smoothed
-            smoothed = None
-            loop.run_in_executor(None, send_report, val)
+        beacon_id: Optional[str] = None
+        parsed = parse_ibeacon(adv.manufacturer_data or {})
+        if parsed is not None:
+            uuid, major, minor = parsed
+            if uuid == HOMEVOICE_UUID:
+                beacon_id = f"{major:04x}-{minor:04x}"
+            elif uuid in extra_uuids:
+                beacon_id = uuid[:8]
+        if beacon_id is None and device.address.lower() in extra_macs:
+            beacon_id = device.address.lower()
+        if beacon_id is None:
+            return
 
-    print(
-        f"homevoice-ble starting: room={room!r} uuids={sorted(target_uuids)} macs={sorted(target_macs)} -> {endpoint}",
-        flush=True,
-    )
+        now = time.monotonic()
+        prev = smoothed.get(beacon_id)
+        smoothed[beacon_id] = float(adv.rssi) if prev is None else (prev * 0.5 + adv.rssi * 0.5)
+        if now - last_post.get(beacon_id, 0.0) >= post_interval:
+            last_post[beacon_id] = now
+            val = smoothed.pop(beacon_id)
+            loop.run_in_executor(None, send_report, beacon_id, val)
+
+    print(f"homevoice-ble starting: room={room!r} (auto-detecting all HomeVoice phones) -> {endpoint}", flush=True)
 
     while True:
         try:
             kw = scanner_kwargs(on_detect) if use_bluez_filters else {"detection_callback": on_detect}
-            # Cycling discovery every cycle_secs guarantees fresh advertisements even on
-            # BlueZ builds that ignore DuplicateData when the phone doesn't move, and
-            # automatically recovers if BlueZ ever stalls.
             async with BleakScanner(**kw):
                 await asyncio.sleep(cycle_secs)
-            if smoothed is not None and (time.monotonic() - last_post) >= post_interval:
-                last_post = time.monotonic()
-                val = smoothed
-                smoothed = None
-                loop.run_in_executor(None, send_report, val)
+            now = time.monotonic()
+            for b_id, val in list(smoothed.items()):
+                if now - last_post.get(b_id, 0.0) >= post_interval:
+                    last_post[b_id] = now
+                    smoothed.pop(b_id, None)
+                    loop.run_in_executor(None, send_report, b_id, val)
         except Exception as exc:
             if use_bluez_filters:
                 print(f"BlueZ filter unsupported ({exc}); falling back to standard scan cycles", file=sys.stderr, flush=True)
@@ -159,7 +176,7 @@ async def run_scanner(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="HomeVoice Pi BLE room scanner")
-    parser.add_argument("--discover", type=int, metavar="SECS", help="List nearby iBeacon UUIDs and exit")
+    parser.add_argument("--discover", type=int, metavar="SECS", help="List nearby iBeacons and exit")
     args = parser.parse_args()
 
     if args.discover:
@@ -169,20 +186,21 @@ def main() -> None:
     room = os.environ.get("ROOM", "").strip()
     url = os.environ.get("MEATHANDLER_URL", "http://10.43.1.57:8080").strip()
     token = os.environ.get("MH_VOICE_TOKEN", "").strip()
-    uuids = {u.strip().lower() for u in os.environ.get("BEACON_UUID", "").split(",") if u.strip()}
-    macs = {m.strip().lower() for m in os.environ.get("BEACON_MAC", "").split(",") if m.strip()}
+    extra_uuids = {
+        u.strip().lower()
+        for u in os.environ.get("BEACON_UUID", "").split(",")
+        if u.strip() and u.strip().upper() != "YOUR-UUID-HERE"
+    }
+    extra_macs = {m.strip().lower() for m in os.environ.get("BEACON_MAC", "").split(",") if m.strip()}
     offset = float(os.environ.get("RSSI_OFFSET", "0"))
     interval = float(os.environ.get("POST_INTERVAL", "1.0"))
     cycle_secs = float(os.environ.get("SCAN_CYCLE_SECS", "8.0"))
 
-    if not room or not token or (not uuids and not macs):
-        print(
-            "Required env vars: ROOM, MH_VOICE_TOKEN, and BEACON_UUID (or BEACON_MAC).",
-            file=sys.stderr,
-        )
+    if not room or not token:
+        print("Required env vars: ROOM and MH_VOICE_TOKEN.", file=sys.stderr)
         sys.exit(2)
 
-    asyncio.run(run_scanner(room, url, token, uuids, macs, offset, interval, cycle_secs))
+    asyncio.run(run_scanner(room, url, token, extra_uuids, extra_macs, offset, interval, cycle_secs))
 
 
 if __name__ == "__main__":

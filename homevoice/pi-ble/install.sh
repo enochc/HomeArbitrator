@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Install the HomeVoice BLE room scanner on a Raspberry Pi (Pi Zero W/2W or
-# the MeatHandler Pi in the Office).
+# the MeatHandler Pi in the Office). No phone UUIDs needed — every HomeVoice
+# phone install is detected automatically.
+#
+# Usage on the MeatHandler Pi (Office):
+#   sudo ./install.sh --office
 #
 # Usage on a Pi Zero (enables RAM-only logging to protect the SD card):
-#   sudo ROOM="Family Room" BEACON_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" \
-#        MH_VOICE_TOKEN="..." ./install.sh
-#
-# Usage on the MeatHandler Pi (Office, leaves MeatHandler's own logging intact
-# and reads MH_VOICE_TOKEN from /etc/meathandler/env automatically):
-#   sudo BEACON_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" ./install.sh --office
+#   sudo ROOM="Family Room" MH_VOICE_TOKEN="..." ./install.sh
 set -euo pipefail
 
 SD_HARDEN=1
@@ -17,7 +16,7 @@ for arg in "$@"; do
   case "$arg" in
     --office) OFFICE=1; SD_HARDEN=0 ;;
     --no-sd-harden) SD_HARDEN=0 ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -36,10 +35,6 @@ fi
 
 : "${ROOM:?Set ROOM (e.g. ROOM=\"Family Room\")}"
 : "${MH_VOICE_TOKEN:?Set MH_VOICE_TOKEN}"
-if [ -z "${BEACON_UUID:-}" ] && [ -z "${BEACON_MAC:-}" ]; then
-  echo "Set BEACON_UUID (from Home Assistant app -> BLE Transmitter) or BEACON_MAC." >&2
-  exit 1
-fi
 : "${RSSI_OFFSET:=0}"
 : "${POST_INTERVAL:=1.0}"
 
@@ -62,8 +57,6 @@ cat >/etc/homevoice-ble.env <<EOF
 ROOM=$ROOM
 MEATHANDLER_URL=$MEATHANDLER_URL
 MH_VOICE_TOKEN=$MH_VOICE_TOKEN
-BEACON_UUID=${BEACON_UUID:-}
-BEACON_MAC=${BEACON_MAC:-}
 RSSI_OFFSET=$RSSI_OFFSET
 POST_INTERVAL=$POST_INTERVAL
 EOF
@@ -81,7 +74,6 @@ EnvironmentFile=/etc/homevoice-ble.env
 ExecStart=$PYTHON_BIN /usr/local/bin/homevoice-ble-scanner.py
 Restart=always
 RestartSec=5
-# Minimal logging; on Pi Zeros journald is volatile (RAM only).
 StandardOutput=journal
 StandardError=journal
 
@@ -109,7 +101,6 @@ EOF
 
   grep -qE '^tmpfs\s+/var/log\s' /etc/fstab || echo 'tmpfs /var/log tmpfs defaults,noatime,nosuid,size=32m 0 0' >>/etc/fstab
   grep -qE '^tmpfs\s+/tmp\s' /etc/fstab || echo 'tmpfs /tmp tmpfs defaults,noatime,nosuid,size=64m 0 0' >>/etc/fstab
-  # Clear any old persistent journal files on disk.
   rm -rf /var/log/journal
 fi
 

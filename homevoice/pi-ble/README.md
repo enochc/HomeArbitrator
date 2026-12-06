@@ -1,73 +1,43 @@
 # HomeVoice Pi BLE Room Scanners
 
-Turns your existing **MeatHandler Pi** (in the Office) and **Raspberry Pi Zero W / Zero 2 W** boards into low-maintenance Bluetooth room scanners that feed **Home Assistant** (`sensor.homevoice_room`) through MeatHandler — with **zero SD-card log writes** on the Pi Zeros.
+Turns your existing **MeatHandler Pi** (in the Office) and **Raspberry Pi Zero W / Zero 2 W** boards into zero-config Bluetooth room scanners.
 
-## 1. Enable BLE Transmitter on your phone
+- **No UUIDs to configure on any Pi:** Every HomeVoice Android install automatically broadcasts a shared HomeVoice beacon type with its own unique phone ID (only while connected to Wi-Fi). Sharing the app with a family member works immediately without touching the Pis.
+- **Multi-person tracking in Home Assistant:** Setting **Your name** in HomeVoice Settings (e.g. `Enoch`, `Sarah`) creates per-person sensors (`sensor.homevoice_room_enoch`, `sensor.homevoice_room_sarah`) alongside `sensor.homevoice_room`.
+- **Stays in the last room:** A person stays in the last room they entered (all night on a nightstand, through Doze, even across a MeatHandler restart) until another room's scanner hears them or they leave home. Leaving home comes from their Home Assistant `person.*` entity (matched by the name set in HomeVoice, e.g. `Enoch` → `person.enoch`), or from the phone being off home Wi-Fi for 90 s.
+- **SD-card safe:** On Pi Zeros, `install.sh` keeps logs in RAM (`Storage=volatile`, `tmpfs` `/var/log` & `/tmp`, swap off).
 
-1. Open the official **Home Assistant** Android app.
-2. Go to **Settings → Companion App → Manage Sensors → BLE Transmitter**.
-3. Turn it **On** (Balanced / Low power uses almost no battery).
-4. Copy the **UUID** shown there (format `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
-
-*(You can also run `python3 ble_scanner.py --discover 10` on any Pi to verify the UUID it hears from your phone.)*
-
-## 2. Deploy updated MeatHandler
-
-From the repo root on your Mac:
+## 1. Deploy MeatHandler
 
 ```bash
 scripts/meathandler-deploy.sh
 ```
 
-This adds `POST /api/voice/presence` and `GET /api/voice/presence`. Whenever the strongest room changes (with a 4 dB hysteresis margin and 2 s hold so doorways don't flicker), MeatHandler updates **`sensor.homevoice_room`** in Home Assistant.
-
-## 3. Install the Office scanner on your MeatHandler Pi
+## 2. Install on your MeatHandler Pi (Office)
 
 ```bash
 scp -r homevoice/pi-ble enoch@MeatHandler.local:~/pi-ble
-ssh -t enoch@MeatHandler.local 'cd ~/pi-ble && chmod +x install.sh && sudo BEACON_UUID="YOUR-UUID-HERE" ./install.sh --office'
+ssh -t enoch@MeatHandler.local 'cd ~/pi-ble && chmod +x install.sh && sudo ./install.sh --office'
 ```
 
-`--office` sets `ROOM=Office`, posts locally to `http://127.0.0.1:8080`, reads `MH_VOICE_TOKEN` from `/etc/meathandler/env`, and leaves MeatHandler's own logging/database untouched.
-
-## 4. Install on each Pi Zero (SD-card safe)
+## 3. Install on each Pi Zero
 
 ```bash
 scp -r homevoice/pi-ble pi@pizero-family.local:~/pi-ble
-ssh -t pi@pizero-family.local 'cd ~/pi-ble && chmod +x install.sh && sudo ROOM="Family Room" BEACON_UUID="YOUR-UUID-HERE" MH_VOICE_TOKEN="YOUR-TOKEN" ./install.sh'
+ssh -t pi@pizero-family.local 'cd ~/pi-ble && chmod +x install.sh && sudo ROOM="Family Room" MH_VOICE_TOKEN="YOUR-TOKEN" ./install.sh'
 ```
 
-On Pi Zeros, `install.sh` automatically protects the SD card by:
-- Switching `systemd-journald` to **RAM-only** (`Storage=volatile`, max 16 MB) and removing `/var/log/journal`
-- Disabling `rsyslog` and swap (`dphys-swapfile`)
-- Mounting `/var/log` and `/tmp` in RAM (`tmpfs`)
-
-After verifying it works and rebooting once, you can lock the entire root filesystem read-only with:
+After confirming a Pi Zero works and rebooting once, you can lock its entire root filesystem read-only with:
 
 ```bash
 sudo raspi-config nonint enable_overlayfs && sudo reboot
 ```
 
-## 5. Verify & automate in Home Assistant
+## 4. Enable on each phone
 
-Check live scanner RSSIs from MeatHandler:
-
-```bash
-curl -H "Authorization: Bearer $MH_VOICE_TOKEN" http://10.43.1.57:8080/api/voice/presence
-```
-
-Example Home Assistant automation (Settings → Automations → Create Automation → Edit in YAML):
-
-```yaml
-alias: Office lights on when entering Office
-trigger:
-  - platform: state
-    entity_id: sensor.homevoice_room
-    to: Office
-action:
-  - service: light.turn_on
-    target:
-      entity_id: light.office_lights
-```
-
-To trigger Alexa music on room entry (with *Alexa Media Player* installed in Home Assistant), add a `media_player.play_media` action targeting your room's Echo device.
+1. Install HomeVoice on your phone (or a family member's phone).
+2. Open **Settings**, optionally enter **Your name** (`Enoch`), and make sure **Room presence beacon** is switched **On** (granting *Nearby devices* when prompted).
+3. Verify on any Pi with `/usr/local/bin/homevoice-ble-scanner.py --discover 8` or check MeatHandler:
+   ```bash
+   curl -H "Authorization: Bearer $MH_VOICE_TOKEN" http://10.43.1.57:8080/api/voice/presence
+   ```

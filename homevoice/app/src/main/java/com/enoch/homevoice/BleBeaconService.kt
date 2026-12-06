@@ -1,0 +1,427 @@
+package com.enoch.homevoice
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.IBinder
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.security.SecureRandom
+
+/**
+ * Per-phone BLE beacon identity and service controller.
+ *
+ * Every HomeVoice install advertises the shared [HOMEVOICE_UUID] with its own
+ * random `(major, minor)` pair so Raspberry Pi scanners around the house
+ * recognize every family member's phone with zero UUID setup on the Pis.
+ */
+object BleBeacon {
+    const val APPLE_COMPANY_ID = 0x004C
+
+    /** `484f4d45-564f-4943-4500-000000000001` ("HOMEVOICE" + version 1). */
+    val HOMEVOICE_UUID_BYTES = byteArrayOf(
+        0x48, 0x4F, 0x4D, 0x45,
+        0x56, 0x4F,
+        0x49, 0x43,
+        0x45, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    )
+
+    /** Live human-readable status shown in Settings and the Rooms dialog. */
+    var statusText by mutableStateOf("Off")
+        internal set
+
+    fun hasPermission(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+    fun hasFineLocation(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** Android 10+ hides the Wi-Fi SSID in the background without background location. */
+    fun hasBackgroundLocation(context: Context): Boolean =
+        hasFineLocation(context) && (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+            )
+
+    /** Stable `(major, minor)` pair generated once per app install. */
+    fun majorMinor(context: Context): Pair<Int, Int> {
+        val prefs = context.getSharedPreferences("homevoice", Context.MODE_PRIVATE)
+        var major = prefs.getInt("beacon_major", 0)
+        var minor = prefs.getInt("beacon_minor", 0)
+        if (major !in 1..0xFFFF || minor !in 1..0xFFFF) {
+            val rnd = SecureRandom()
+            major = rnd.nextInt(0xFFFE) + 1
+            minor = rnd.nextInt(0xFFFE) + 1
+            prefs.edit().putInt("beacon_major", major).putInt("beacon_minor", minor).apply()
+        }
+        return major to minor
+    }
+
+    /** Canonical `"major-minor"` hex ID sent to MeatHandler (e.g. `"7a3f-19b2"`). */
+    fun id(context: Context): String {
+        val (major, minor) = majorMinor(context)
+        return "%04x-%04x".format(major, minor)
+    }
+
+    fun buildPayload(major: Int, minor: Int): ByteArray {
+        val out = ByteArray(23)
+        out[0] = 0x02
+        out[1] = 0x15
+        System.arraycopy(HOMEVOICE_UUID_BYTES, 0, out, 2, 16)
+        out[18] = ((major ushr 8) and 0xFF).toByte()
+        out[19] = (major and 0xFF).toByte()
+        out[20] = ((minor ushr 8) and 0xFF).toByte()
+        out[21] = (minor and 0xFF).toByte()
+        out[22] = (-59).toByte() // calibrated 1m RSSI
+        return out
+    }
+
+    /** Start, refresh, or stop the foreground advertiser to match saved settings and permissions. */
+    fun sync(context: Context) {
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences("homevoice", Context.MODE_PRIVATE)
+        val enabled = prefs.getBoolean("ble_beacon", true)
+        if (!enabled) {
+            app.stopService(Intent(app, BleBeaconService::class.java))
+            statusText = "Off"
+            return
+        }
+        if (!hasPermission(app)) {
+            app.stopService(Intent(app, BleBeaconService::class.java))
+            statusText = "Needs Nearby devices permission"
+            return
+        }
+        val intent = Intent(app, BleBeaconService::class.java)
+        runCatching { ContextCompat.startForegroundService(app, intent) }
+            .onFailure { statusText = "Couldn't start beacon (${it.javaClass.simpleName})" }
+    }
+}
+
+/**
+ * Silent foreground service that broadcasts this phone's HomeVoice iBeacon
+ * while connected to the configured Home Wi-Fi SSID (or any Wi-Fi if left
+ * blank), pausing automatically whenever on another network or away.
+ */
+class BleBeaconService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var advertiser: BluetoothLeAdvertiser? = null
+    private var advertising = false
+    private var wasOnHomeWifi = false
+    private var awayJob: Job? = null
+    private var onWifi = false
+    private var lastWifiInfo: WifiInfo? = null
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+    private var btReceiverRegistered = false
+
+    private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            advertising = true
+            val ssidNote = currentSsid()?.let { " on $it" }.orEmpty()
+            BleBeacon.statusText = "Broadcasting$ssidNote (${BleBeacon.id(this@BleBeaconService)})"
+        }
+
+        override fun onStartFailure(errorCode: Int) {
+            advertising = false
+            BleBeacon.statusText = "BLE advertise error ($errorCode)"
+        }
+    }
+
+    private val btReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == BluetoothAdapter.ACTION_STATE_CHANGED) updateAdvertising()
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        registerWifiWatch()
+        ContextCompat.registerReceiver(
+            this,
+            btReceiver,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        btReceiverRegistered = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!BleBeacon.hasPermission(this)) {
+            BleBeacon.statusText = "Needs Nearby devices permission"
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        } else {
+            0
+        }
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fgType)
+        }.onFailure {
+            BleBeacon.statusText = "Foreground start blocked"
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // Re-register callback if permissions changed so Android 12+ delivers WifiInfo SSID.
+        registerWifiWatch()
+        updateAdvertising()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        awayJob?.cancel()
+        scope.cancel()
+        stopAdvertising()
+        unregisterWifiWatch()
+        if (btReceiverRegistered) {
+            runCatching { unregisterReceiver(btReceiver) }
+            btReceiverRegistered = false
+        }
+        super.onDestroy()
+    }
+
+    private fun unregisterWifiWatch() {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        wifiCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        wifiCallback = null
+    }
+
+    private fun registerWifiWatch() {
+        unregisterWifiWatch()
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        onWifi = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        lastWifiInfo = activeCaps?.transportInfo as? WifiInfo
+
+        val cb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BleBeacon.hasFineLocation(this)) {
+            object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onAvailable(network: Network) {
+                    onWifi = true
+                    updateAdvertising()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    (caps.transportInfo as? WifiInfo)?.let { lastWifiInfo = it }
+                    updateAdvertising()
+                }
+
+                override fun onLost(network: Network) = handleLost(cm)
+            }
+        } else {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    onWifi = true
+                    updateAdvertising()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    (caps.transportInfo as? WifiInfo)?.let { lastWifiInfo = it }
+                    updateAdvertising()
+                }
+
+                override fun onLost(network: Network) = handleLost(cm)
+            }
+        }
+        val req = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
+        runCatching { cm.registerNetworkCallback(req, cb) }.onSuccess { wifiCallback = cb }
+    }
+
+    private fun handleLost(cm: ConnectivityManager) {
+        val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        onWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        lastWifiInfo = caps?.transportInfo as? WifiInfo
+        updateAdvertising()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentSsid(): String? {
+        if (!BleBeacon.hasFineLocation(this)) return null
+        val wifi = applicationContext.getSystemService(WifiManager::class.java)
+        val raw = (lastWifiInfo ?: wifi?.connectionInfo)?.ssid ?: return null
+        return raw.removeSurrounding("\"").takeIf { it.isNotEmpty() && it != "<unknown ssid>" }
+    }
+
+    private fun configuredHomeSsids(): List<String> {
+        val prefs = getSharedPreferences("homevoice", Context.MODE_PRIVATE)
+        val raw = prefs.getString("home_ssid", "").orEmpty()
+        return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun updateAdvertising() {
+        if (!BleBeacon.hasPermission(this)) {
+            stopAdvertising()
+            BleBeacon.statusText = "Needs Nearby devices permission"
+            return
+        }
+        if (!onWifi) {
+            stopAdvertising()
+            scheduleAwayReportIfNeeded()
+            BleBeacon.statusText = "Paused (not on Wi-Fi)"
+            return
+        }
+        val wantedSsids = configuredHomeSsids()
+        if (wantedSsids.isNotEmpty()) {
+            val ssid = currentSsid()
+            if (ssid == null) {
+                stopAdvertising()
+                BleBeacon.statusText = if (!BleBeacon.hasBackgroundLocation(this)) {
+                    "Paused (allow Location 'All the time' to check Wi-Fi SSID)"
+                } else {
+                    "Paused (Wi-Fi SSID unavailable — check phone Location is on)"
+                }
+                return
+            }
+            if (wantedSsids.none { it.equals(ssid, ignoreCase = true) }) {
+                stopAdvertising()
+                scheduleAwayReportIfNeeded()
+                BleBeacon.statusText = "Paused (on '$ssid', not home Wi-Fi)"
+                return
+            }
+        }
+        // Back on home Wi-Fi: cancel any pending away notification.
+        wasOnHomeWifi = true
+        awayJob?.cancel()
+        awayJob = null
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+        if (adapter == null || !adapter.isEnabled) {
+            stopAdvertising()
+            BleBeacon.statusText = "Paused (Bluetooth is off)"
+            return
+        }
+        if (advertising) {
+            val ssidNote = currentSsid()?.let { " on $it" }.orEmpty()
+            BleBeacon.statusText = "Broadcasting$ssidNote (${BleBeacon.id(this)})"
+            return
+        }
+        val adv = adapter.bluetoothLeAdvertiser
+        if (adv == null) {
+            BleBeacon.statusText = "Phone doesn't support BLE advertising"
+            return
+        }
+        val (major, minor) = BleBeacon.majorMinor(this)
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+            .setConnectable(false)
+            .setTimeout(0)
+            .build()
+        val data = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .setIncludeTxPowerLevel(false)
+            .addManufacturerData(BleBeacon.APPLE_COMPANY_ID, BleBeacon.buildPayload(major, minor))
+            .build()
+        advertiser = adv
+        runCatching { adv.startAdvertising(settings, data, advertiseCallback) }
+            .onFailure { BleBeacon.statusText = "BLE error: ${it.message}" }
+    }
+
+    /**
+     * When the phone leaves home Wi-Fi continuously for 90s (ignoring brief
+     * mesh handoffs), tell MeatHandler this phone is now away.
+     */
+    private fun scheduleAwayReportIfNeeded() {
+        if (!wasOnHomeWifi || awayJob?.isActive == true) return
+        awayJob = scope.launch {
+            delay(90_000L)
+            wasOnHomeWifi = false
+            val prefs = getSharedPreferences("homevoice", Context.MODE_PRIVATE)
+            val url = prefs.getString("url", VoiceViewModel.DEFAULT_URL) ?: VoiceViewModel.DEFAULT_URL
+            val token = prefs.getString("token", "").orEmpty()
+            if (token.isNotBlank()) {
+                runCatching { VoiceApi(url, token).reportAway(BleBeacon.id(this@BleBeaconService)) }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopAdvertising() {
+        if (advertising) {
+            runCatching { advertiser?.stopAdvertising(advertiseCallback) }
+        }
+        advertising = false
+    }
+
+    private fun buildNotification(): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val ch = NotificationChannel(CHANNEL_ID, "Room presence", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "Broadcasts low-power room presence beacon while on home Wi-Fi"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(ch)
+        }
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_mic)
+            .setContentTitle("HomeVoice room presence")
+            .setContentText("Active while connected to home Wi-Fi")
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(openIntent)
+            .build()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "presence"
+        private const val NOTIFICATION_ID = 4201
+    }
+}
+
+/** Restarts room presence advertising after a phone reboot when enabled. */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            BleBeacon.sync(context)
+        }
+    }
+}
