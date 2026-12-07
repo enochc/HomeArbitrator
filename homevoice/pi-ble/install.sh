@@ -93,6 +93,15 @@ RuntimeMaxUse=16M
 EOF
   systemctl restart systemd-journald || true
   rm -rf /var/log/journal
+  # Wi-Fi power saving makes the Zero's shared Wi-Fi/Bluetooth chip stall
+  # (brcmfmac "resumed on timeout"), which can take Bluetooth down with it.
+  echo "== Turning off Wi-Fi power saving"
+  if command -v nmcli >/dev/null; then
+    nmcli -t -f NAME,TYPE connection show | awk -F: '$2=="802-11-wireless"{print $1}' | while read -r c; do
+      nmcli connection modify "$c" 802-11-wireless.powersave 2 || true
+    done
+  fi
+  command -v iw >/dev/null && iw dev wlan0 set power_save off 2>/dev/null || true
   # Undo the RAM /var/log and /tmp mounts an earlier version of this script added.
   sed -i -e '\#^tmpfs /var/log #d' -e '\#^tmpfs /tmp #d' /etc/fstab
 fi

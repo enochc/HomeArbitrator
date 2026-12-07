@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import struct
+import subprocess
 import sys
 import time
 import urllib.error
@@ -28,6 +29,28 @@ except ImportError:
 APPLE_COMPANY_ID = 0x004C
 # Shared proximity UUID advertised by every HomeVoice Android app install.
 HOMEVOICE_UUID = "484f4d45-564f-4943-4500-000000000001"
+# Restart the scan if BlueZ delivers no advertisements at all for this long.
+SILENT_RESTART_SECS = 120.0
+
+
+def reset_adapter() -> None:
+    """Power the Bluetooth adapter off and on (needs root, as the service runs).
+
+    On Pi Zeros the shared Wi-Fi/Bluetooth chip can stall so the adapter says
+    it is scanning but delivers nothing; a power cycle brings it back.
+    """
+    for cmd in (["btmgmt", "power", "off"], ["btmgmt", "power", "on"]):
+        try:
+            subprocess.run(cmd, timeout=10, capture_output=True, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            # No btmgmt: fall back to bluetoothctl.
+            state = cmd[-1]
+            try:
+                subprocess.run(["bluetoothctl", "power", state], timeout=10, capture_output=True, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        time.sleep(1.0)
+    print("Reset the Bluetooth adapter (power off/on)", file=sys.stderr, flush=True)
 
 
 def scanner_kwargs(callback) -> dict:
@@ -117,12 +140,20 @@ async def run_scanner(
     smoothed: dict[str, float] = {}
     announced_beacons: set[str] = set()
     last_err_log = 0.0
+    # Per-minute summary counters: beacon -> [packets heard, reports sent, best rssi]
+    heard: dict[str, list] = {}
+    sent_ok: dict[str, int] = {}
+    failed = 0
+    last_summary = time.monotonic()
     use_bluez_filters = BlueZScannerArgs is not None
+    # Time of the last advertisement from any device, for the silent-radio watchdog.
+    last_adv = [time.monotonic()]
 
     def send_report(beacon_id: str, rssi_val: float) -> None:
-        nonlocal last_err_log
+        nonlocal last_err_log, failed
         try:
             reply = post_presence(endpoint, token, room, beacon_id, rssi_val, offset)
+            sent_ok[beacon_id] = sent_ok.get(beacon_id, 0) + 1
             if beacon_id not in announced_beacons:
                 announced_beacons.add(beacon_id)
                 print(
@@ -130,12 +161,14 @@ async def run_scanner(
                     flush=True,
                 )
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            failed += 1
             now = time.monotonic()
             if now - last_err_log >= 60.0:
                 print(f"POST {endpoint} failed: {exc}", file=sys.stderr, flush=True)
                 last_err_log = now
 
     def on_detect(device, adv) -> None:
+        last_adv[0] = time.monotonic()
         if adv.rssi is None:
             return
         beacon_id: Optional[str] = None
@@ -152,6 +185,9 @@ async def run_scanner(
             return
 
         now = time.monotonic()
+        h = heard.setdefault(beacon_id, [0, -999])
+        h[0] += 1
+        h[1] = max(h[1], adv.rssi)
         prev = smoothed.get(beacon_id)
         smoothed[beacon_id] = float(adv.rssi) if prev is None else (prev * 0.5 + adv.rssi * 0.5)
         if now - last_post.get(beacon_id, 0.0) >= post_interval:
@@ -161,25 +197,74 @@ async def run_scanner(
 
     print(f"homevoice-ble starting: room={room!r} (auto-detecting all HomeVoice phones) -> {endpoint}", flush=True)
 
+    def flush_and_summarize() -> None:
+        nonlocal failed, last_summary
+        now = time.monotonic()
+        # Send any reading that was held back by POST_INTERVAL.
+        for b_id, val in list(smoothed.items()):
+            if now - last_post.get(b_id, 0.0) >= post_interval:
+                last_post[b_id] = now
+                smoothed.pop(b_id, None)
+                loop.run_in_executor(None, send_report, b_id, val)
+        if now - last_summary >= 60.0:
+            if heard:
+                parts = [
+                    f"{b} heard {n}x (best {best} dBm), {sent_ok.get(b, 0)} sent"
+                    for b, (n, best) in sorted(heard.items())
+                ]
+                print("last minute: " + "; ".join(parts) + (f"; {failed} failed" if failed else ""), flush=True)
+            else:
+                print("last minute: no HomeVoice phones heard" + (f"; {failed} failed" if failed else ""), flush=True)
+            heard.clear()
+            sent_ok.clear()
+            failed = 0
+            last_summary = now
+
+    # One long scan instead of stopping and starting every few seconds: BlueZ
+    # answers a restart that comes too soon with "Operation already in
+    # progress", and a start or stop can hang. Restart only if the radio goes
+    # silent, and give up to systemd (Restart=always) after repeated failures.
+    failures = 0
     while True:
+        kw = scanner_kwargs(on_detect) if use_bluez_filters else {"detection_callback": on_detect}
+        scanner = None
+        silent = False
         try:
-            kw = scanner_kwargs(on_detect) if use_bluez_filters else {"detection_callback": on_detect}
-            async with BleakScanner(**kw):
-                await asyncio.sleep(cycle_secs)
-            now = time.monotonic()
-            for b_id, val in list(smoothed.items()):
-                if now - last_post.get(b_id, 0.0) >= post_interval:
-                    last_post[b_id] = now
-                    smoothed.pop(b_id, None)
-                    loop.run_in_executor(None, send_report, b_id, val)
+            scanner = BleakScanner(**kw)
+            await asyncio.wait_for(scanner.start(), timeout=20.0)
+            failures = 0
+            last_adv[0] = time.monotonic()
+            while True:
+                await asyncio.sleep(1.0)
+                flush_and_summarize()
+                if time.monotonic() - last_adv[0] > SILENT_RESTART_SECS:
+                    print(f"No Bluetooth advertisements for {SILENT_RESTART_SECS:.0f}s; resetting the adapter", file=sys.stderr, flush=True)
+                    silent = True
+                    break
+        except asyncio.TimeoutError:
+            failures += 1
+            print(f"Starting the Bluetooth scan timed out (x{failures})", file=sys.stderr, flush=True)
         except Exception as exc:
-            if use_bluez_filters:
-                print(f"BlueZ filter unsupported ({exc}); falling back to standard scan cycles", file=sys.stderr, flush=True)
+            failures += 1
+            if "InProgress" in str(exc):
+                print(f"Bluetooth busy (another scan running?), retrying (x{failures})", file=sys.stderr, flush=True)
+            elif use_bluez_filters:
+                print(f"BlueZ filter unsupported ({exc}); using a plain scan", file=sys.stderr, flush=True)
                 use_bluez_filters = False
             else:
-                print(f"BLE scanner error: {exc}; retrying in 5s", file=sys.stderr, flush=True)
-                await asyncio.sleep(5.0)
-
+                print(f"BLE scanner error: {exc} (x{failures})", file=sys.stderr, flush=True)
+        finally:
+            if scanner is not None:
+                try:
+                    await asyncio.wait_for(scanner.stop(), timeout=10.0)
+                except Exception:
+                    pass
+        if silent or failures in (3, 5):
+            await loop.run_in_executor(None, reset_adapter)
+        if failures >= 5:
+            print("Bluetooth scan failed 5 times in a row; exiting so systemd restarts the scanner", file=sys.stderr, flush=True)
+            sys.exit(1)
+        await asyncio.sleep(3.0)
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="HomeVoice Pi BLE room scanner")

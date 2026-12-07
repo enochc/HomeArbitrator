@@ -1,6 +1,8 @@
 package com.enoch.homevoice
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -108,7 +110,60 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
             if (!person.isNullOrBlank()) add("person=" + URLEncoder.encode(person, "UTF-8"))
         }.joinToString("&")
         val path = "/api/voice/presence" + if (params.isNotEmpty()) "?$params" else ""
-        val j = JSONObject(request("GET", path, null, notFound = "Presence endpoint not on server yet (run meathandler-deploy.sh).", timeoutMs = 5_000))
+        parsePresence(JSONObject(request("GET", path, null, notFound = "Presence endpoint not on server yet (run meathandler-deploy.sh).", timeoutMs = 5_000)))
+    }
+
+    /**
+     * Live presence while the app is on screen: holds `GET /api/voice/presence/events`
+     * open and calls [onEvent] (on the main thread) with each snapshot MeatHandler
+     * sends: one at once and one on every room change; with [live] (the Rooms
+     * view) also one every 10 s for current signal readings. Returns
+     * when the server closes the stream; throws on errors. Cancelling the calling
+     * coroutine closes the connection.
+     */
+    suspend fun streamPresence(beacon: String, person: String?, live: Boolean, onEvent: (PresenceStatus) -> Unit) = coroutineScope {
+        val params = buildList {
+            add("beacon=" + URLEncoder.encode(beacon, "UTF-8"))
+            if (live) add("live=1")
+            if (!person.isNullOrBlank()) add("person=" + URLEncoder.encode(person, "UTF-8"))
+        }.joinToString("&")
+        val conn = URL(baseUrl.trimEnd('/') + "/api/voice/presence/events?" + params).openConnection() as HttpURLConnection
+        conn.connectTimeout = 10_000
+        // The server sends at least a keep-alive every 25 s; 40 s of silence means the link is gone.
+        conn.readTimeout = 40_000
+        conn.setRequestProperty("Authorization", "Bearer $token")
+        conn.setRequestProperty("Accept", "text/event-stream")
+        val reader = async(Dispatchers.IO) {
+            val code = conn.responseCode
+            when {
+                code == 401 -> error("Server refused the token (401). Check Settings.")
+                code == 404 -> error("Live presence not on server yet (run meathandler-deploy.sh).")
+                code !in 200..299 -> error("Server said $code")
+            }
+            conn.inputStream.bufferedReader().use { input ->
+                val data = StringBuilder()
+                while (true) {
+                    val line = input.readLine() ?: break
+                    when {
+                        line.startsWith("data:") -> data.append(line.removePrefix("data:").trimStart())
+                        line.isEmpty() && data.isNotEmpty() -> {
+                            val status = runCatching { parsePresence(JSONObject(data.toString())) }.getOrNull()
+                            data.clear()
+                            if (status != null) withContext(Dispatchers.Main) { onEvent(status) }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            reader.await()
+        } finally {
+            // Unblocks the read when the app leaves the screen.
+            conn.disconnect()
+        }
+    }
+
+    private fun parsePresence(j: JSONObject): PresenceStatus {
         val room = j.optString("room").takeIf { it.isNotEmpty() && it != "null" }
         val scannersObj = j.optJSONObject("scanners")
         val scanners = buildList {
@@ -133,7 +188,7 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
                 if (v.isNotEmpty()) put(k, v)
             }
         }
-        PresenceStatus(room = room, scanners = scanners, occupants = occupants)
+        return PresenceStatus(room = room, scanners = scanners, occupants = occupants)
     }
 
     /** Register this phone's [beacon] ID and [person] name with MeatHandler. */

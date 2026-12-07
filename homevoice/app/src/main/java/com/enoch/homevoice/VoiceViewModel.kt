@@ -19,6 +19,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Deferred
@@ -99,7 +101,6 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Every Pi scanner's latest reading of this phone, from the last presence check (strongest first). */
     var bleScanners by mutableStateOf<List<BleScannerState>>(emptyList())
-        private set
         private set
     /** Detection started when listening starts, so it's ready when the words are. */
     private var pendingGuess: Deferred<RoomGuess>? = null
@@ -302,21 +303,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
             val ble = bleResult.getOrNull()
             bleScanners = ble?.scanners.orEmpty()
             if (ble != null) {
-                if (ble.room != null) {
-                    val active = ble.scanners.firstOrNull { it.room == ble.room }
-                    val how = if (active != null) "BLE, ${active.rssi.toInt()} dBm" else "BLE"
-                    val detail = ble.scanners
-                        .filter { it.fresh }
-                        .joinToString(", ") { "${it.room} ${it.rssi.toInt()} dBm" }
-                    bleStatus = if (detail.isNotEmpty()) "BLE active: $detail" else "BLE active: ${ble.room}"
-                    return RoomGuess(
-                        room = ble.room,
-                        how = how,
-                        detail = bleStatus,
-                        fresh = true,
-                        ageMs = (active?.ageSec ?: 0L) * 1000L,
-                    )
-                }
+                bleGuess(ble)?.let { return it }
                 bleStatus = if (ble.scanners.isEmpty()) {
                     "BLE: waiting for Pi scanner to hear this phone ($beaconId) — using Wi-Fi fallback."
                 } else {
@@ -332,6 +319,62 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
             bleScanners = emptyList()
         }
         return locator.detect(rooms, freshWifi)
+    }
+
+    /** The room from a BLE presence snapshot (also sets [bleStatus]), or null if BLE has no room. */
+    private fun bleGuess(ble: PresenceStatus): RoomGuess? {
+        val room = ble.room ?: return null
+        val active = ble.scanners.firstOrNull { it.room == room }
+        val how = if (active != null) "BLE, ${active.rssi.toInt()} dBm" else "BLE"
+        val detail = ble.scanners
+            .filter { it.fresh }
+            .joinToString(", ") { "${it.room} ${it.rssi.toInt()} dBm" }
+        bleStatus = if (detail.isNotEmpty()) "BLE active: $detail" else "BLE active: $room"
+        return RoomGuess(
+            room = room,
+            how = how,
+            detail = bleStatus,
+            fresh = true,
+            ageMs = (active?.ageSec ?: 0L) * 1000L,
+        )
+    }
+
+    /** True while the user's own room pick (from the Rooms dialog) should win. */
+    private fun manualRoomActive(): Boolean =
+        manualRoom != null && System.currentTimeMillis() < manualRoomUntil
+
+    /**
+     * Live room updates while the app is on screen. Call from a coroutine tied to
+     * the screen being resumed: it keeps MeatHandler's presence stream open,
+     * reconnects after drops, and returns only when cancelled (app backgrounded).
+     */
+    suspend fun watchPresence() {
+        // Reconnect whenever the Rooms view opens or closes, to switch 10 s readings on or off.
+        snapshotFlow { liveReadings }.collectLatest { live -> streamPresenceLoop(live) }
+    }
+
+    /** True while the Rooms view is open: MeatHandler then also sends readings every 10 s. */
+    var liveReadings by mutableStateOf(false)
+
+    private suspend fun streamPresenceLoop(live: Boolean) {
+        var backoffMs = 2_000L
+        while (true) {
+            if (token.isBlank()) return
+            val api = VoiceApi(serverUrl, token)
+            val result = runCatching {
+                api.streamPresence(beaconId, personName, live) { ble ->
+                    backoffMs = 2_000L
+                    bleScanners = ble.scanners
+                    // Don't overwrite a scan in progress or a room the user just picked.
+                    if (checkingRoom || manualRoomActive()) return@streamPresence
+                    // BLE wins over the Wi-Fi guess, same as resolveRoom; no BLE room keeps the current line.
+                    bleGuess(ble)?.let { roomGuess = it }
+                }
+            }
+            result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+            delay(backoffMs)
+            backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
+        }
     }
 
     private fun detectRoomAsync(): Deferred<RoomGuess> = viewModelScope.async {

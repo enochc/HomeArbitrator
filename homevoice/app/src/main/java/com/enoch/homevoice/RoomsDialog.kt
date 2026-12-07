@@ -62,6 +62,11 @@ fun RoomsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
     LaunchedEffect(Unit) {
         if (allowed || vm.token.isNotBlank()) vm.checkRoom(fresh = true)
     }
+    // Current signal readings every 10 s only while this view is open.
+    DisposableEffect(Unit) {
+        vm.liveReadings = true
+        onDispose { vm.liveReadings = false }
+    }
 
     fun selectAndSave(name: String) {
         message = ""

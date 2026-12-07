@@ -105,8 +105,16 @@ private fun VoiceScreen(vm: VoiceViewModel, autoListen: Boolean) {
         }
         if (autoListen && vm.listenOnOpen && vm.token.isNotBlank()) listen()
     }
-    LaunchedEffect(vm.token) {
-        if (vm.token.isNotBlank()) vm.checkRoom()
+    // Every time the app opens or comes back to the screen: a fresh room pull,
+    // then live updates from MeatHandler until it leaves the screen. Nothing
+    // runs while the app is closed or in the background.
+    val screenLifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(screenLifecycle, vm.token) {
+        if (vm.token.isBlank()) return@LaunchedEffect
+        screenLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            vm.checkRoom()
+            vm.watchPresence()
+        }
     }
 
     Column(
