@@ -27,6 +27,7 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -145,6 +146,10 @@ class BleBeaconService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var advertiser: BluetoothLeAdvertiser? = null
     private var advertising = false
+    /** startAdvertising was called and its callback hasn't answered yet. */
+    private var starting = false
+    /** Power mode the current broadcast was started with (true = medium/balanced). */
+    private var advertisingFast = false
     private var wasOnHomeWifi = false
     private var awayJob: Job? = null
     private var onWifi = false
@@ -155,12 +160,20 @@ class BleBeaconService : Service() {
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
             advertising = true
+            starting = false
+            Log.i(TAG, "broadcasting ${BleBeacon.id(this@BleBeaconService)} (${if (advertisingFast) "medium" else "low"} power)")
             val ssidNote = currentSsid()?.let { " on $it" }.orEmpty()
             BleBeacon.statusText = "Broadcasting$ssidNote (${BleBeacon.id(this@BleBeaconService)})"
         }
 
         override fun onStartFailure(errorCode: Int) {
+            starting = false
+            if (errorCode == AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) {
+                advertising = true
+                return
+            }
             advertising = false
+            Log.w(TAG, "advertise failed: $errorCode")
             BleBeacon.statusText = "BLE advertise error ($errorCode)"
         }
     }
@@ -203,6 +216,11 @@ class BleBeaconService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // Settings changed the power mode: restart the broadcast with the new mode.
+        if ((advertising || starting) && advertisingFast != wantFast()) {
+            Log.i(TAG, "power mode changed; restarting broadcast")
+            stopAdvertising()
+        }
         // Re-register callback if permissions changed so Android 12+ delivers WifiInfo SSID.
         registerWifiWatch()
         updateAdvertising()
@@ -232,7 +250,7 @@ class BleBeaconService : Service() {
         val cm = getSystemService(ConnectivityManager::class.java)
         val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
         onWifi = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        lastWifiInfo = activeCaps?.transportInfo as? WifiInfo
+        rememberWifiInfo(activeCaps?.transportInfo as? WifiInfo)
 
         val cb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BleBeacon.hasFineLocation(this)) {
             object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
@@ -243,7 +261,7 @@ class BleBeaconService : Service() {
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    (caps.transportInfo as? WifiInfo)?.let { lastWifiInfo = it }
+                    rememberWifiInfo(caps.transportInfo as? WifiInfo)
                     updateAdvertising()
                 }
 
@@ -258,7 +276,7 @@ class BleBeaconService : Service() {
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    (caps.transportInfo as? WifiInfo)?.let { lastWifiInfo = it }
+                    rememberWifiInfo(caps.transportInfo as? WifiInfo)
                     updateAdvertising()
                 }
 
@@ -272,17 +290,29 @@ class BleBeaconService : Service() {
     private fun handleLost(cm: ConnectivityManager) {
         val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
         onWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        lastWifiInfo = caps?.transportInfo as? WifiInfo
+        if (!onWifi) lastWifiInfo = null else rememberWifiInfo(caps?.transportInfo as? WifiInfo)
         updateAdvertising()
     }
+
+    /** Keep the last WifiInfo that carried a real SSID; Android redacts it in some callbacks. */
+    private fun rememberWifiInfo(info: WifiInfo?) {
+        if (info == null) return
+        if (ssidOf(info) != null || lastWifiInfo == null) lastWifiInfo = info
+    }
+
+    private fun ssidOf(info: WifiInfo?): String? =
+        info?.ssid?.removeSurrounding("\"")?.takeIf { it.isNotEmpty() && it != "<unknown ssid>" }
 
     @Suppress("DEPRECATION")
     private fun currentSsid(): String? {
         if (!BleBeacon.hasFineLocation(this)) return null
+        ssidOf(lastWifiInfo)?.let { return it }
         val wifi = applicationContext.getSystemService(WifiManager::class.java)
-        val raw = (lastWifiInfo ?: wifi?.connectionInfo)?.ssid ?: return null
-        return raw.removeSurrounding("\"").takeIf { it.isNotEmpty() && it != "<unknown ssid>" }
+        return ssidOf(wifi?.connectionInfo)
     }
+
+    private fun wantFast(): Boolean =
+        getSharedPreferences("homevoice", Context.MODE_PRIVATE).getBoolean("ble_fast", false)
 
     private fun configuredHomeSsids(): List<String> {
         val prefs = getSharedPreferences("homevoice", Context.MODE_PRIVATE)
@@ -298,6 +328,7 @@ class BleBeaconService : Service() {
             return
         }
         if (!onWifi) {
+            Log.i(TAG, "paused: not on Wi-Fi")
             stopAdvertising()
             scheduleAwayReportIfNeeded()
             BleBeacon.statusText = "Paused (not on Wi-Fi)"
@@ -306,7 +337,13 @@ class BleBeaconService : Service() {
         val wantedSsids = configuredHomeSsids()
         if (wantedSsids.isNotEmpty()) {
             val ssid = currentSsid()
+            if (ssid == null && advertising) {
+                // SSID briefly hidden (e.g. while the Wi-Fi callback re-registers): keep broadcasting.
+                Log.i(TAG, "SSID not readable right now; still broadcasting")
+                return
+            }
             if (ssid == null) {
+                Log.i(TAG, "paused: SSID not readable")
                 stopAdvertising()
                 BleBeacon.statusText = if (!BleBeacon.hasBackgroundLocation(this)) {
                     "Paused (allow Location 'All the time' to check Wi-Fi SSID)"
@@ -316,6 +353,7 @@ class BleBeaconService : Service() {
                 return
             }
             if (wantedSsids.none { it.equals(ssid, ignoreCase = true) }) {
+                Log.i(TAG, "paused: on '$ssid', not home Wi-Fi")
                 stopAdvertising()
                 scheduleAwayReportIfNeeded()
                 BleBeacon.statusText = "Paused (on '$ssid', not home Wi-Fi)"
@@ -332,6 +370,7 @@ class BleBeaconService : Service() {
             BleBeacon.statusText = "Paused (Bluetooth is off)"
             return
         }
+        if (starting) return
         if (advertising) {
             val ssidNote = currentSsid()?.let { " on $it" }.orEmpty()
             BleBeacon.statusText = "Broadcasting$ssidNote (${BleBeacon.id(this)})"
@@ -343,8 +382,14 @@ class BleBeaconService : Service() {
             return
         }
         val (major, minor) = BleBeacon.majorMinor(this)
+        val fast = wantFast()
+        advertisingFast = fast
+        // Low power: ~1 s interval. Fast: ~250 ms (Android "balanced"). TX power stays medium
+        // so room signal strengths are comparable in either mode.
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+            .setAdvertiseMode(
+                if (fast) AdvertiseSettings.ADVERTISE_MODE_BALANCED else AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
+            )
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
             .setConnectable(false)
             .setTimeout(0)
@@ -355,8 +400,12 @@ class BleBeaconService : Service() {
             .addManufacturerData(BleBeacon.APPLE_COMPANY_ID, BleBeacon.buildPayload(major, minor))
             .build()
         advertiser = adv
+        starting = true
         runCatching { adv.startAdvertising(settings, data, advertiseCallback) }
-            .onFailure { BleBeacon.statusText = "BLE error: ${it.message}" }
+            .onFailure {
+                starting = false
+                BleBeacon.statusText = "BLE error: ${it.message}"
+            }
     }
 
     /**
@@ -379,10 +428,11 @@ class BleBeaconService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun stopAdvertising() {
-        if (advertising) {
+        if (advertising || starting) {
             runCatching { advertiser?.stopAdvertising(advertiseCallback) }
         }
         advertising = false
+        starting = false
     }
 
     private fun buildNotification(): Notification {
@@ -414,6 +464,7 @@ class BleBeaconService : Service() {
     companion object {
         private const val CHANNEL_ID = "presence"
         private const val NOTIFICATION_ID = 4201
+        private const val TAG = "HomeVoiceBLE"
     }
 }
 

@@ -6,7 +6,7 @@
 # Usage on the MeatHandler Pi (Office):
 #   sudo ./install.sh --office
 #
-# Usage on a Pi Zero (enables RAM-only logging to protect the SD card):
+# Usage on a Pi Zero (keeps the system journal in RAM to spare the SD card):
 #   sudo ROOM="Family Room" MH_VOICE_TOKEN="..." ./install.sh
 set -euo pipefail
 
@@ -82,7 +82,9 @@ WantedBy=multi-user.target
 EOF
 
 if [ "$SD_HARDEN" = 1 ]; then
-  echo "== Configuring RAM-only logging and disabling swap to preserve SD card"
+  # Only the system journal goes to RAM. Swap stays on and /var/log, /tmp stay
+  # on disk: turning those off hung the desktop image on a 512 MB Pi Zero.
+  echo "== Keeping the system journal in RAM to reduce SD card writes"
   mkdir -p /etc/systemd/journald.conf.d
   cat >/etc/systemd/journald.conf.d/volatile.conf <<'EOF'
 [Journal]
@@ -90,33 +92,24 @@ Storage=volatile
 RuntimeMaxUse=16M
 EOF
   systemctl restart systemd-journald || true
-
-  if systemctl list-unit-files | grep -q '^rsyslog\.service'; then
-    systemctl disable --now rsyslog || true
-  fi
-  if systemctl list-unit-files | grep -q '^dphys-swapfile\.service'; then
-    systemctl disable --now dphys-swapfile || true
-  fi
-  swapoff -a || true
-
-  grep -qE '^tmpfs\s+/var/log\s' /etc/fstab || echo 'tmpfs /var/log tmpfs defaults,noatime,nosuid,size=32m 0 0' >>/etc/fstab
-  grep -qE '^tmpfs\s+/tmp\s' /etc/fstab || echo 'tmpfs /tmp tmpfs defaults,noatime,nosuid,size=64m 0 0' >>/etc/fstab
   rm -rf /var/log/journal
+  # Undo the RAM /var/log and /tmp mounts an earlier version of this script added.
+  sed -i -e '\#^tmpfs /var/log #d' -e '\#^tmpfs /tmp #d' /etc/fstab
 fi
 
 systemctl daemon-reload
 rfkill unblock bluetooth || true
 systemctl enable --now bluetooth || true
 bluetoothctl power on || true
-systemctl enable --now homevoice-ble.service
+systemctl enable homevoice-ble.service
+# restart (not just start) so a re-install always runs the new scanner code
+systemctl restart homevoice-ble.service
 
 echo
 echo "Installed homevoice-ble for room '$ROOM' -> $MEATHANDLER_URL"
 echo "Check status:  sudo journalctl -u homevoice-ble -n 20 --no-pager"
 if [ "$SD_HARDEN" = 1 ]; then
   echo
-  echo "SD card protection enabled (RAM-only journald, swap off, tmpfs /var/log & /tmp)."
-  echo "Reboot once to mount /var/log in RAM. For a 100% read-only root filesystem"
-  echo "after you confirm everything works, run:"
-  echo "  sudo raspi-config nonint enable_overlayfs && sudo reboot"
+  echo "Fewer SD card writes: the system journal is kept in RAM (lost on reboot)."
+  echo "Swap, /var/log and /tmp are unchanged and the SD card stays writable."
 fi

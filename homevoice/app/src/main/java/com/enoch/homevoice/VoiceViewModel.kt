@@ -67,6 +67,10 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
     /** Broadcast this phone's BLE room presence beacon while connected to Wi-Fi. */
     var bleBeaconEnabled by mutableStateOf(prefs.getBoolean("ble_beacon", true))
         private set
+    /** Broadcast 4x/second (faster room changes) instead of the 1x/second low-power default. */
+    var bleFastEnabled by mutableStateOf(prefs.getBoolean("ble_fast", false))
+        private set
+
     /** Home Wi-Fi SSID(s) where BLE room presence is allowed to broadcast (blank = any Wi-Fi). */
     var homeSsid by mutableStateOf(prefs.getString("home_ssid", "") ?: "")
         private set
@@ -91,6 +95,11 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         private set
     /** Diagnostic note from the latest MeatHandler BLE presence check, shown in RoomsDialog. */
     var bleStatus by mutableStateOf("")
+        private set
+
+    /** Every Pi scanner's latest reading of this phone, from the last presence check (strongest first). */
+    var bleScanners by mutableStateOf<List<BleScannerState>>(emptyList())
+        private set
         private set
     /** Detection started when listening starts, so it's ready when the words are. */
     private var pendingGuess: Deferred<RoomGuess>? = null
@@ -148,6 +157,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         person: String = personName,
         bleBeacon: Boolean = bleBeaconEnabled,
         ssid: String = homeSsid,
+        bleFast: Boolean = bleFastEnabled,
     ) {
         serverUrl = url.trim().ifEmpty { DEFAULT_URL }
         this.token = token.trim()
@@ -160,6 +170,8 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         val prevBeacon = bleBeaconEnabled
         bleBeaconEnabled = bleBeacon
         val prevSsid = homeSsid
+        val prevFast = bleFastEnabled
+        bleFastEnabled = bleFast
         homeSsid = ssid.trim()
         applyVoice()
         prefs.edit()
@@ -172,8 +184,9 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
             .putString("person_name", personName)
             .putBoolean("ble_beacon", bleBeaconEnabled)
             .putString("home_ssid", homeSsid)
+            .putBoolean("ble_fast", bleFastEnabled)
             .apply()
-        if (prevBeacon != bleBeaconEnabled || prevSsid != homeSsid) {
+        if (prevBeacon != bleBeaconEnabled || prevSsid != homeSsid || prevFast != bleFastEnabled) {
             BleBeacon.sync(getApplication())
         }
         if (prevPerson != personName && this.token.isNotBlank()) {
@@ -287,6 +300,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
         if (token.isNotBlank()) {
             val bleResult = runCatching { VoiceApi(serverUrl, token).getPresence(beaconId, personName) }
             val ble = bleResult.getOrNull()
+            bleScanners = ble?.scanners.orEmpty()
             if (ble != null) {
                 if (ble.room != null) {
                     val active = ble.scanners.firstOrNull { it.room == ble.room }
@@ -315,6 +329,7 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
             }
         } else {
             bleStatus = ""
+            bleScanners = emptyList()
         }
         return locator.detect(rooms, freshWifi)
     }

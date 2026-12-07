@@ -119,6 +119,8 @@ fun RoomsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
 
+                                BleScannerList(vm.bleScanners, matched = g?.room)
+
                                 if (vm.bleStatus.isNotEmpty() && g?.how?.startsWith("BLE") != true) {
                                     Text(
                                         "${vm.bleStatus} (Beacon: ${BleBeacon.statusText})",
@@ -399,6 +401,53 @@ fun RoomsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
                 correction = null
                 message = result
             }
+        }
+    }
+}
+
+/**
+ * Each Pi's latest reading of this phone, strongest first, so rooms can be
+ * compared while walking around. Readings older than 30 s are not used to
+ * pick the room and are shown dimmed.
+ */
+@Composable
+private fun BleScannerList(scanners: List<BleScannerState>, matched: String?) {
+    if (scanners.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            "Bluetooth scanners",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        scanners.forEach { s ->
+            val dim = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    s.room,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (s.room == matched) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (s.fresh) MaterialTheme.colorScheme.onSurface else dim,
+                )
+                Text(
+                    "${s.rssi.toInt()} dBm",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (s.room == matched) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (s.fresh) MaterialTheme.colorScheme.onSurface else dim,
+                )
+                Text(
+                    if (s.fresh) "  ${s.ageSec}s ago" else "  not heard for ${s.ageSec}s",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = dim,
+                )
+            }
+        }
+        if (scanners.size == 1) {
+            Text(
+                "Only ${scanners[0].room} has heard this phone since MeatHandler started.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

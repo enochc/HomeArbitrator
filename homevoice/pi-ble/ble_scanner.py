@@ -70,9 +70,14 @@ def post_presence(url: str, token: str, room: str, beacon: str, rssi: float, off
 async def discover(seconds: int) -> None:
     print(f"Scanning for iBeacons for {seconds}s...", flush=True)
     seen: dict[str, tuple[int, str, bool]] = {}
+    other_apple: dict[str, tuple[int, str]] = {}
 
     def on_detect(device, adv) -> None:
-        parsed = parse_ibeacon(adv.manufacturer_data or {})
+        md = adv.manufacturer_data or {}
+        parsed = parse_ibeacon(md)
+        if not parsed and APPLE_COMPANY_ID in md and adv.rssi is not None:
+            # Apple-format data that is not an iBeacon (iPhones, AirTags, or a malformed beacon).
+            other_apple[device.address] = (adv.rssi, md[APPLE_COMPANY_ID][:6].hex())
         if parsed and adv.rssi is not None:
             uuid, major, minor = parsed
             is_hv = uuid == HOMEVOICE_UUID
@@ -86,6 +91,8 @@ async def discover(seconds: int) -> None:
         async with BleakScanner(detection_callback=on_detect):
             await asyncio.sleep(seconds)
 
+    if other_apple:
+        print(f"  ({len(other_apple)} other Apple-format advertisers heard, not iBeacons)", flush=True)
     if not seen:
         print("No iBeacons heard. Open HomeVoice on your phone (on home Wi-Fi) with Room presence on.", flush=True)
         return

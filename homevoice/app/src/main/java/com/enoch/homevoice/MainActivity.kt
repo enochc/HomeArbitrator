@@ -384,6 +384,7 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
     var person by remember { mutableStateOf(vm.personName) }
     var bleBeacon by remember { mutableStateOf(vm.bleBeaconEnabled) }
     var homeSsid by remember { mutableStateOf(vm.homeSsid) }
+    var bleFast by remember { mutableStateOf(vm.bleFastEnabled) }
     var hasBgLoc by remember { mutableStateOf(BleBeacon.hasBackgroundLocation(context)) }
     var speak by remember { mutableStateOf(vm.speakReplies) }
     var listenOnOpen by remember { mutableStateOf(vm.listenOnOpen) }
@@ -424,8 +425,8 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
     }
     // Every change is saved as it's made, so there's nothing to confirm or
     // cancel: Close (or back, or tapping outside) just closes.
-    LaunchedEffect(url, token, speak, listenOnOpen, volume, voice, person, bleBeacon, homeSsid) {
-        vm.saveSettings(url, token, speak, listenOnOpen, volume.roundToInt(), voice, person, bleBeacon, homeSsid)
+    LaunchedEffect(url, token, speak, listenOnOpen, volume, voice, person, bleBeacon, homeSsid, bleFast) {
+        vm.saveSettings(url, token, speak, listenOnOpen, volume.roundToInt(), voice, person, bleBeacon, homeSsid, bleFast)
     }
     if (showHomeAway) {
         HomeAwayDialog(vm) { showHomeAway = false }
@@ -477,6 +478,17 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
                         })
                     }
                     if (bleBeacon) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Faster room changes")
+                                Text(
+                                    if (bleFast) "Medium power: 4 beacons a second" else "Low power: 1 beacon a second",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(bleFast, { bleFast = it })
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             OutlinedTextField(
                                 value = homeSsid,
