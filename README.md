@@ -199,6 +199,13 @@ scripts/arbitrator-deploy.sh --token phone # make a client token on the Pi
 scripts/arbitrator-deploy.sh --logs
 ```
 
+On the Pi it runs as the `arbitrator` user under
+[deploy/arbitrator.service](deploy/arbitrator.service), with the database in
+`/var/lib/arbitrator` and settings in `/etc/arbitrator/env`. The first install
+reuses MeatHandler's Home Assistant token (`MH_HA_TOKEN`) if there is one. It
+listens on the Pi's loopback only, so test it there:
+`ssh enoch@MeatHandler.local 'curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:8095/v1/home'`. Keep the single quotes: without them ssh drops the inner quotes and curl hangs.
+
 ### Switching voice over to Arbitrator
 
 1. Deploy this build and import MeatHandler's latest facts, rules and voice
@@ -213,13 +220,6 @@ scripts/arbitrator-deploy.sh --logs
 Arbitrator warms the LLM on its own (`ARB_LLM_WARM`). Until step 3,
 MeatHandler warms it too with its own prompt, so the first command after
 either one warms may be slow.
-
-On the Pi it runs as the `arbitrator` user under
-[deploy/arbitrator.service](deploy/arbitrator.service), with the database in
-`/var/lib/arbitrator` and settings in `/etc/arbitrator/env`. The first install
-reuses MeatHandler's Home Assistant token (`MH_HA_TOKEN`) if there is one. It
-listens on the Pi's loopback only, so test it there:
-`ssh enoch@MeatHandler.local 'curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:8095/v1/home'`. Keep the single quotes: without them ssh drops the inner quotes and curl hangs.
 
 ## The voice LLM
 
