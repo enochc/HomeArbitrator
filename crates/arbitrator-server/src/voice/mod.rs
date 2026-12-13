@@ -1,0 +1,699 @@
+//! Voice commands: `POST /v1/voice` with `{"text": "...", "room": "..."}`.
+//!
+//! The same pipeline MeatHandler ran, now built from Arbitrator's database, so
+//! the model sees the names, aliases and rooms people set in the app:
+//!
+//! 1. Memory ("remember that ..."), clock, sun and weather questions are
+//!    answered directly. The sun comes from `sun.sun` in the database (pushed
+//!    by Home Assistant), the forecast from Home Assistant's REST API.
+//! 2. Questions about a device's state ("is the porch light on") are answered
+//!    from the database (state.rs).
+//! 3. A phrase matcher handles plain "turn on/off <device>" commands.
+//! 4. Home Assistant's Assist gets the next try, when it is on.
+//! 5. Anything else goes to llama-server on the EVK, held to a grammar of the
+//!    real devices and their actions. Its spoken answers pass the answer gate
+//!    (the `answer_gate` rule) or become "I don't know".
+//! 6. Actions run through the device's connector, and every command is logged
+//!    to the `commands` table.
+//!
+//! The spoken `say` text is English, as MeatHandler's was; errors outside the
+//! pipeline are machine codes like every other route.
+//!
+//! A background thread keeps the LLM warm: whenever llama-server comes up or
+//! the prompt changes (devices, names, facts), it sends one throwaway request
+//! so the model has read the device list before the next real command.
+
+mod house;
+mod logic;
+mod state;
+mod weather;
+
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+use arbitrator_api::{codes, Home};
+use arbitrator_core::{home, house as db_house};
+use axum::{
+    extract::{rejection::JsonRejection, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::runtime::Handle;
+
+use self::{
+    house::{AnswerRules, MemoryCmd},
+    logic::{Entity, Intent, Outcome},
+};
+use crate::{error, internal, App};
+
+/// Domains the model may act on. Sensors, the sun and the weather are in the
+/// database for questions, not for commands.
+const DOMAINS: [&str; 10] =
+    ["light", "switch", "fan", "cover", "lock", "climate", "media_player", "scene", "script", "automation"];
+/// How often the warm-up thread checks that llama-server is up. Restarting it
+/// takes at least 6 s, so a restart can't slip between checks.
+const HEALTH_EVERY: Duration = Duration::from_secs(5);
+
+/// Voice settings, from `ARB_*` variables (see config.rs).
+#[derive(Debug, Clone, Default)]
+pub struct VoiceConfig {
+    /// llama-server, e.g. `http://10.43.1.211:8080`. Without it only the
+    /// matcher, Assist and the direct answers work.
+    pub llm_url: Option<String>,
+    /// Home Assistant's REST API for Assist, the forecast and the sun's
+    /// fallback.
+    pub ha: Option<HaRest>,
+    /// Try Assist before the model.
+    pub assist: bool,
+    /// The weather entity to use instead of the first one found.
+    pub weather_entity: Option<String>,
+    /// Keep the LLM warm in the background.
+    pub keep_warm: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct HaRest {
+    pub url: String,
+    pub token: String,
+}
+
+pub struct Voice {
+    cfg: VoiceConfig,
+    /// Bumped each time llama-server comes (back) up: its prompt cache is empty.
+    llm_epoch: AtomicU64,
+    /// (prompt fingerprint, epoch) the LLM's cache holds. Held while warming,
+    /// so two warm-ups never run at once.
+    warmed: Mutex<Option<(u64, u64)>>,
+}
+
+impl Voice {
+    pub fn new(cfg: VoiceConfig) -> Self {
+        Voice { cfg, llm_epoch: AtomicU64::new(0), warmed: Mutex::new(None) }
+    }
+}
+
+pub fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/v1/voice", post(handle))
+        .route("/v1/voice/refresh", post(refresh))
+        .route("/v1/voice/rooms", get(get_rooms))
+        .route("/v1/voice/facts", get(get_facts).put(put_facts))
+}
+
+// ---------- What the pipeline reads from the database ----------
+
+struct Snapshot {
+    home: Home,
+    entities: Vec<Entity>,
+    /// entity id -> connector id
+    sources: HashMap<String, String>,
+    facts: String,
+    rules: AnswerRules,
+}
+
+/// The controllable entities as voice sees them. A device with one such
+/// entity lends it the device's name; in a device with several, the one that
+/// matches the device's kind gets the device's name and the others keep their
+/// own. All of them carry the device's aliases and room.
+fn voice_entities(home: &Home) -> (Vec<Entity>, HashMap<String, String>) {
+    let rooms: HashMap<i64, &str> = home.rooms.iter().map(|r| (r.id, r.name.as_str())).collect();
+    let mut out = Vec::new();
+    let mut sources = HashMap::new();
+    for d in &home.devices {
+        let controls: Vec<_> = d.entities.iter().filter(|e| DOMAINS.contains(&e.domain.as_str())).collect();
+        let primary = controls.iter().position(|e| e.domain == d.kind).unwrap_or(0);
+        for (i, e) in controls.iter().enumerate() {
+            let name = if controls.len() == 1 || i == primary { d.name.clone() } else { e.name.clone() };
+            out.push(Entity {
+                id: e.id.clone(),
+                name,
+                room: d.room_id.and_then(|r| rooms.get(&r)).map(|s| s.to_string()),
+                aliases: d.aliases.clone(),
+            });
+            sources.insert(e.id.clone(), e.source.clone());
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out.dedup_by(|a, b| a.id == b.id);
+    (out, sources)
+}
+
+fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
+    let home = home::load_home(conn, false)?;
+    let (entities, sources) = voice_entities(&home);
+    let facts = db_house::get_facts(conn)?.join("\n");
+    let rules = match db_house::get_rule(conn, db_house::ANSWER_GATE)? {
+        Some(v) => serde_json::from_value(v).unwrap_or_else(|e| {
+            tracing::warn!("voice: the answer gate rule doesn't parse, using the default: {e}");
+            AnswerRules::default()
+        }),
+        None => AnswerRules::default(),
+    };
+    Ok(Snapshot { home, entities, sources, facts, rules })
+}
+
+impl App {
+    fn lock_db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+// ---------- Routes ----------
+
+#[derive(Deserialize)]
+struct VoiceRequest {
+    text: String,
+    /// The room the phone thinks it's in, if any.
+    #[serde(default)]
+    room: Option<String>,
+}
+
+async fn handle(State(app): State<Arc<App>>, body: Result<Json<VoiceRequest>, JsonRejection>) -> Response {
+    let Ok(Json(req)) = body else { return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST) };
+    let text = req.text.trim().to_string();
+    if text.is_empty() || text.len() > 500 {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    let room = req.room.map(|r| r.trim().to_string()).filter(|r| !r.is_empty() && r.len() <= 60);
+    let rt = Handle::current();
+    match tokio::task::spawn_blocking(move || run(&app, &rt, &text, room.as_deref())).await {
+        Ok(body) => Json(body).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `POST /v1/voice/refresh`: refresh every source, then warm the LLM if the
+/// device list changed, so the retry that usually follows is fast. Can take
+/// up to a minute when it warms.
+async fn refresh(State(app): State<Arc<App>>) -> Response {
+    let started = Instant::now();
+    let before = match app.db(|c| snapshot(c)).await {
+        Ok(s) => s.entities,
+        Err(e) => return internal(e),
+    };
+    let Some(report) = app.refresh().await else { return error(StatusCode::CONFLICT, codes::REFRESH_BUSY) };
+    if let Some(bad) = report.sources.iter().find(|s| !s.ok) {
+        return error(StatusCode::BAD_GATEWAY, bad.error.as_deref().unwrap_or(codes::INTERNAL));
+    }
+    let a = app.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let after = snapshot(&a.lock_db())?.entities;
+        let warmed = match ensure_warm(&a) {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!("voice: warm-up after refresh failed: {e:#}");
+                false
+            }
+        };
+        anyhow::Ok((after, warmed))
+    })
+    .await;
+    let (after, warmed) = match out {
+        Ok(Ok(x)) => x,
+        Ok(Err(e)) => return internal(e),
+        Err(e) => return internal(e),
+    };
+    let names = |a: &[Entity], b: &[Entity]| -> Vec<String> {
+        a.iter().filter(|e| !b.iter().any(|o| o.id == e.id)).map(|e| e.name.clone()).collect()
+    };
+    Json(json!({
+        "ok": true,
+        "devices": after.len(),
+        "added": names(&after, &before),
+        "removed": names(&before, &after),
+        "warmed": warmed,
+        "ms": started.elapsed().as_millis() as u64,
+    }))
+    .into_response()
+}
+
+/// `GET /v1/voice/rooms`: room names, for the phone's room picker.
+async fn get_rooms(State(app): State<Arc<App>>) -> Response {
+    match app.db(|c| home::load_home(c, false)).await {
+        Ok(h) => {
+            let mut rooms: Vec<String> = h.rooms.into_iter().map(|r| r.name).collect();
+            rooms.sort_by_key(|r| r.to_lowercase());
+            Json(json!({ "rooms": rooms })).into_response()
+        }
+        Err(e) => internal(e),
+    }
+}
+
+/// `GET /v1/voice/facts`: the facts as one text, a fact per line, as the
+/// phone's editor expects. `/v1/facts` has the same facts as a list.
+async fn get_facts(State(app): State<Arc<App>>) -> Response {
+    match app.db(|c| db_house::get_facts(c)).await {
+        Ok(f) => Json(json!({ "facts": f.join("\n"), "max_chars": db_house::MAX_FACTS_CHARS })).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct FactsText {
+    facts: String,
+}
+
+/// `PUT /v1/voice/facts` with `{"facts": "..."}`. The warm-up thread notices
+/// the change and has the model read the new facts.
+async fn put_facts(State(app): State<Arc<App>>, body: Result<Json<FactsText>, JsonRejection>) -> Response {
+    let Ok(Json(f)) = body else { return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST) };
+    let facts = db_house::facts_from_text(&f.facts);
+    let now = arbitrator_core::now();
+    match app.db(move |c| db_house::set_facts(c, &facts, now)).await {
+        Ok(true) => match app.db(|c| db_house::get_facts(c)).await {
+            Ok(f) => Json(json!({ "ok": true, "facts": f.join("\n") })).into_response(),
+            Err(e) => internal(e),
+        },
+        Ok(false) => error(StatusCode::PAYLOAD_TOO_LARGE, codes::FACTS_TOO_LONG),
+        Err(e) => internal(e),
+    }
+}
+
+// ---------- The pipeline ----------
+
+/// Run a command and log what came of it.
+fn run(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
+    let out = run_inner(app, rt, heard, room);
+    let local = chrono::Local::now();
+    let raw = out.to_string();
+    if let Err(e) = db_house::insert_command(&app.lock_db(), &out, local.timestamp(), &local.to_rfc3339(), &raw) {
+        tracing::warn!("voice: could not log the command: {e}");
+    }
+    out
+}
+
+/// A reply that didn't need a device or the model.
+fn direct_reply(heard: &str, source: &str, ok: bool, say: String, started: Instant) -> Value {
+    json!({
+        "heard": heard, "room": null, "ok": ok, "say": say, "can_refresh": false,
+        "source": source, "action": "answer", "entity_id": "", "value": null,
+        "ms": started.elapsed().as_millis() as u64,
+    })
+}
+
+fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
+    let started = Instant::now();
+    let v = &app.voice;
+    if let Some(cmd) = house::memory_command(heard) {
+        let (ok, say) = memory(app, &cmd);
+        return direct_reply(heard, "memory", ok, say, started);
+    }
+    if let Some(say) = house::clock_answer(heard, house::now()) {
+        return direct_reply(heard, "clock", true, say, started);
+    }
+    let snap = match snapshot(&app.lock_db()) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!("voice: could not read the database: {e}");
+            return direct_reply(heard, "error", false, "Sorry, something went wrong on my end.".into(), started);
+        }
+    };
+    if let Some(q) = house::sun_question(heard) {
+        // Never the model's guess: it doesn't know where the house is.
+        let (ok, say) = match sun_state(v, &snap.home) {
+            Ok(state) => match house::sun_answer(q, &state, &chrono::Local::now()) {
+                Some(say) => (true, say),
+                None => (false, "Home Assistant doesn't have the sun times.".to_string()),
+            },
+            Err(e) => {
+                tracing::warn!("voice: sun.sun: {e:#}");
+                (false, "I can't reach Home Assistant for the sun times right now.".to_string())
+            }
+        };
+        return direct_reply(heard, "sun", ok, say, started);
+    }
+    if let Some(q) = weather::question(heard).filter(|_| !logic::names_indoor_room(heard)) {
+        let (ok, say) = match weather_answer(v, q) {
+            Ok(say) => (true, say),
+            Err(e) => {
+                tracing::warn!("voice: weather: {e:#}");
+                (false, format!("I couldn't get the forecast from Home Assistant: {e}"))
+            }
+        };
+        return direct_reply(heard, "weather", ok, say, started);
+    }
+    if let Some(say) = state::state_answer(heard, &snap.home) {
+        return direct_reply(heard, "state", true, say, started);
+    }
+
+    let entities = &snap.entities;
+    let facts = &snap.facts;
+    // The matcher only sees what was said: "in the office" would make it pick
+    // the light called "Office" for "turn on the lamp". The model and the
+    // guards get the room.
+    let (text, room_used) = logic::with_room(heard, room, entities);
+    let text = text.as_str();
+    let matched = logic::match_phrase(heard, entities);
+    if matched.is_none() {
+        if let Some(a) = ask_assist(v, text) {
+            tracing::info!(text, kind = %a.kind, "voice: Home Assistant Assist handled it");
+            return json!({
+                "heard": heard, "room": room_used, "ok": a.ok, "say": a.say, "can_refresh": false,
+                "source": "assist", "action": a.kind, "entity_id": "", "value": null,
+                "ms": started.elapsed().as_millis() as u64,
+            });
+        }
+        // A question the model can't be trusted with: don't spend 4 s on a guess.
+        if logic::is_question(text) {
+            let (allowed, why) = snap.rules.decide(heard, facts);
+            if !allowed {
+                let mut out = direct_reply(heard, "policy", true, snap.rules.dont_know.clone(), started);
+                out["gate"] = json!(why);
+                return out;
+            }
+        }
+    }
+    let (intent, source) = match matched {
+        Some(i) => (Ok(i), "matcher"),
+        None => (ask_llm(v, text, entities, facts), "llm"),
+    };
+    let think_ms = started.elapsed().as_millis() as u64;
+    let mut intent = match intent {
+        Ok(i) => i,
+        Err(e) => {
+            tracing::warn!("voice: llm failed: {e:#}");
+            return json!({ "heard": heard, "room": room_used, "ok": false,
+                           "say": "Sorry, the assistant isn't answering right now.",
+                           "source": source, "error": "llm_unavailable", "ms": think_ms, "can_refresh": false });
+        }
+    };
+    if source == "llm" {
+        // That request read the current prompt, so the cache is warm now.
+        mark_warm(v, entities, facts);
+    }
+    let mut gate = Value::Null;
+    if intent.action == "answer" {
+        let (allowed, why) = snap.rules.decide(heard, facts);
+        if !allowed {
+            tracing::info!(text, said = %intent.say, gate = %why, "voice: dropped the model's answer");
+            intent.say = if logic::is_question(text) {
+                snap.rules.dont_know.clone()
+            } else {
+                "Sorry, I couldn't match that to a device.".into()
+            };
+        }
+        gate = json!(why);
+    }
+    let out = carry_out(app, rt, &intent, text, &snap);
+    tracing::info!(text, source, action = %intent.action, entity = %intent.entity_id, ok = out.ok, think_ms, "voice");
+    json!({
+        "heard": heard,
+        "room": room_used,
+        "ok": out.ok,
+        "say": out.say,
+        "can_refresh": out.can_refresh,
+        "source": source,
+        "action": intent.action,
+        "entity_id": intent.entity_id,
+        "value": intent.value,
+        "gate": gate,
+        "ms": started.elapsed().as_millis() as u64,
+    })
+}
+
+/// "Remember that ...", "forget ...", "what do you remember".
+fn memory(app: &App, cmd: &MemoryCmd) -> (bool, String) {
+    let mut conn = app.lock_db();
+    let current = match db_house::get_facts(&conn) {
+        Ok(f) => f.join("\n"),
+        Err(e) => return (false, format!("I couldn't read the house facts: {e}")),
+    };
+    let mut save = |new: &str| {
+        db_house::set_facts(&mut conn, &db_house::facts_from_text(new), arbitrator_core::now())
+            .map_err(|e| e.to_string())
+            .and_then(|ok| if ok { Ok(()) } else { Err("that's more than I can remember".to_string()) })
+    };
+    match cmd {
+        MemoryCmd::List => {
+            let lines: Vec<&str> = house::fact_lines(&current).collect();
+            match lines.len() {
+                0 => (true, "I don't have any house facts yet. Say \"remember that\" and a fact.".into()),
+                n => {
+                    let spoken: Vec<&str> = lines.iter().take(5).copied().collect();
+                    let more = if n > 5 { format!(" And {} more in the app.", n - 5) } else { String::new() };
+                    (true, format!("I remember: {}{more}", spoken.join(" ")))
+                }
+            }
+        }
+        MemoryCmd::Remember(fact) => match house::add_fact(&current, fact) {
+            Ok(new) => match save(&new) {
+                Ok(()) => (true, format!("Got it. I'll remember that {}", house::lower_first(fact))),
+                Err(e) => (false, format!("I couldn't save that: {e}")),
+            },
+            Err(why) => (false, why.to_string()),
+        },
+        MemoryCmd::Forget(what) => match house::remove_fact(&current, what) {
+            Some((new, removed)) => match save(&new) {
+                Ok(()) => (true, format!("Okay, I forgot that {}", house::lower_first(&removed))),
+                Err(e) => (false, format!("I couldn't save that: {e}")),
+            },
+            None => (false, "I don't remember anything like that.".into()),
+        },
+    }
+}
+
+fn carry_out(app: &App, rt: &Handle, i: &Intent, text: &str, snap: &Snapshot) -> Outcome {
+    if let Some(o) = logic::check(i, text, &snap.entities) {
+        return o;
+    }
+    // check() returned None: the entity exists and the action fits it.
+    let name = snap.entities.iter().find(|e| e.id == i.entity_id).map(|e| e.name.clone()).unwrap_or_default();
+    let Some(action) = logic::action_for(i) else { return logic::outcome(false, "Okay.", false) };
+    let connector = snap.sources.get(&i.entity_id).and_then(|s| app.connectors.iter().find(|c| c.id() == s));
+    let Some(connector) = connector else {
+        return logic::outcome(false, format!("I can't reach whatever controls {name} right now."), false);
+    };
+    match rt.block_on(connector.execute(&action)) {
+        Ok(_) => logic::outcome(true, logic::confirmation(i, &name), false),
+        Err(e) => {
+            tracing::warn!(entity = %i.entity_id, action = %i.action, "voice: action failed: {e}");
+            logic::outcome(false, format!("Home Assistant didn't accept that for {name}."), false)
+        }
+    }
+}
+
+// ---------- Home Assistant REST ----------
+
+/// Any Home Assistant REST call: (status, body). An error status is returned,
+/// not an Err, so callers can explain it.
+fn ha(v: &Voice, method: &str, path: &str, body: Option<&Value>) -> anyhow::Result<(u16, String)> {
+    let Some(h) = &v.cfg.ha else { anyhow::bail!("Home Assistant is not configured (ARB_HA_URL, ARB_HA_TOKEN)") };
+    let req = ureq::request(method, &format!("{}{path}", h.url.trim_end_matches('/')))
+        .timeout(Duration::from_secs(15))
+        .set("Authorization", &format!("Bearer {}", h.token));
+    let res = match body {
+        Some(b) => req.set("Content-Type", "application/json").send_string(&b.to_string()),
+        None => req.call(),
+    };
+    match res {
+        Ok(r) => Ok((r.status(), r.into_string()?)),
+        Err(ureq::Error::Status(code, r)) => Ok((code, r.into_string().unwrap_or_default())),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// sun.sun from the database (kept current by push), else from Home Assistant.
+fn sun_state(v: &Voice, home: &Home) -> anyhow::Result<Value> {
+    let stored = home.devices.iter().flat_map(|d| &d.entities).find(|e| e.id == "sun.sun").and_then(|e| e.state.as_ref());
+    if let Some(s) = stored {
+        return Ok(json!({ "state": s.value, "attributes": s.attributes }));
+    }
+    let (status, body) = ha(v, "GET", "/api/states/sun.sun", None)?;
+    anyhow::ensure!(status == 200, "Home Assistant said {status}");
+    Ok(serde_json::from_str(&body)?)
+}
+
+/// A weather answer from Home Assistant's weather entity and its forecast.
+fn weather_answer(v: &Voice, q: weather::Question) -> anyhow::Result<String> {
+    let (status, body) = ha(v, "GET", "/api/states", None)?;
+    anyhow::ensure!(status == 200, "Home Assistant said {status}");
+    let Some(state) = weather::pick_entity(&serde_json::from_str(&body)?, v.cfg.weather_entity.as_deref()) else {
+        anyhow::bail!("there's no weather entity (add the Met.no integration)");
+    };
+    let id = state["entity_id"].as_str().unwrap_or_default().to_string();
+    let forecast = |kind: &str| -> Vec<Value> {
+        let req = json!({ "entity_id": id, "type": kind });
+        match ha(v, "POST", "/api/services/weather/get_forecasts?return_response", Some(&req)) {
+            Ok((200, b)) => serde_json::from_str(&b).map(|r: Value| weather::forecast_list(&r, &id)).unwrap_or_default(),
+            Ok((s, b)) => {
+                tracing::warn!(status = s, kind, "voice: get_forecasts: {}", b.chars().take(200).collect::<String>());
+                Vec::new()
+            }
+            Err(e) => {
+                tracing::warn!(kind, "voice: get_forecasts: {e:#}");
+                Vec::new()
+            }
+        }
+    };
+    let daily = forecast("daily");
+    let hourly = if q.needs_hourly() { forecast("hourly") } else { Vec::new() };
+    Ok(weather::answer(q, &state, &daily, &hourly, &chrono::Local::now()))
+}
+
+/// Home Assistant's built-in Assist. None when it's off, unreachable, or
+/// didn't understand (then the model tries).
+fn ask_assist(v: &Voice, text: &str) -> Option<logic::AssistReply> {
+    if !v.cfg.assist || v.cfg.ha.is_none() {
+        return None;
+    }
+    let body = json!({ "text": text, "language": "en", "agent_id": "conversation.home_assistant" });
+    match ha(v, "POST", "/api/conversation/process", Some(&body)) {
+        Ok((200, reply)) => logic::parse_assist(&reply),
+        Ok((status, reply)) => {
+            tracing::warn!(status, "voice: Assist refused: {}", reply.chars().take(200).collect::<String>());
+            None
+        }
+        Err(e) => {
+            tracing::warn!("voice: Assist unreachable: {e:#}");
+            None
+        }
+    }
+}
+
+// ---------- The LLM ----------
+
+fn ask_llm(v: &Voice, text: &str, entities: &[Entity], facts: &str) -> anyhow::Result<Intent> {
+    let Some(url) = &v.cfg.llm_url else { anyhow::bail!("no LLM configured (ARB_LLM_URL)") };
+    let body = logic::llm_body(entities, facts, text, 48);
+    let reply = ureq::post(&format!("{url}/v1/chat/completions"))
+        .timeout(Duration::from_secs(90))
+        .set("Content-Type", "application/json")
+        .send_string(&body.to_string())?
+        .into_string()?;
+    let reply: Value = serde_json::from_str(&reply)?;
+    let content = reply
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("no message in llm reply"))?;
+    logic::parse_line(content).ok_or_else(|| anyhow::anyhow!("unreadable llm reply: {content:?}"))
+}
+
+fn llm_healthy(v: &Voice) -> bool {
+    v.cfg.llm_url.as_ref().is_some_and(|u| {
+        ureq::get(&format!("{u}/health")).timeout(Duration::from_secs(3)).call().is_ok()
+    })
+}
+
+/// Note that the LLM has read the prompt for these entities (a real command just did).
+fn mark_warm(v: &Voice, entities: &[Entity], facts: &str) {
+    if let Ok(mut w) = v.warmed.try_lock() {
+        *w = Some((logic::fingerprint(entities, facts), v.llm_epoch.load(Ordering::SeqCst)));
+    }
+}
+
+/// Make sure llama-server's cache holds the current prompt by sending a
+/// one-token request that reads it. Returns whether it had to warm.
+fn ensure_warm(app: &App) -> anyhow::Result<bool> {
+    let v = &app.voice;
+    let Some(url) = &v.cfg.llm_url else { return Ok(false) };
+    let snap = snapshot(&app.lock_db())?;
+    let want = (logic::fingerprint(&snap.entities, &snap.facts), v.llm_epoch.load(Ordering::SeqCst));
+    let mut warmed = v.warmed.lock().unwrap_or_else(|p| p.into_inner());
+    if *warmed == Some(want) {
+        return Ok(false);
+    }
+    let started = Instant::now();
+    // Same system prompt, examples and grammar as a real command; only the
+    // last few words differ, and those are read every time anyway.
+    ureq::post(&format!("{url}/v1/chat/completions"))
+        .timeout(Duration::from_secs(180))
+        .set("Content-Type", "application/json")
+        .send_string(&logic::llm_body(&snap.entities, &snap.facts, "turn on the lights", 1).to_string())?
+        .into_string()?;
+    *warmed = Some(want);
+    tracing::info!(devices = snap.entities.len(), secs = started.elapsed().as_secs(), "voice: LLM warmed");
+    Ok(true)
+}
+
+/// Start the warm-up thread, if an LLM is configured and warming is on.
+pub fn spawn_keep_warm(app: Arc<App>) {
+    if app.voice.cfg.llm_url.is_none() || !app.voice.cfg.keep_warm {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("voice-warm".into()).spawn(move || {
+        let mut was_up = false;
+        loop {
+            let v = &app.voice;
+            let up = llm_healthy(v);
+            if up && !was_up {
+                v.llm_epoch.fetch_add(1, Ordering::SeqCst);
+                tracing::info!("voice: LLM is up");
+            } else if !up && was_up {
+                tracing::warn!("voice: LLM stopped answering");
+            }
+            was_up = up;
+            if up {
+                if let Err(e) = ensure_warm(&app) {
+                    tracing::warn!("voice: warm-up failed: {e:#}");
+                }
+            }
+            std::thread::sleep(HEALTH_EVERY);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::error!("voice: could not start the warm-up thread: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arbitrator_api::{Device, Entity as ApiEntity, Room};
+
+    fn e(id: &str, name: &str) -> ApiEntity {
+        ApiEntity {
+            id: id.into(),
+            source: "ha_main".into(),
+            name: name.into(),
+            domain: id.split('.').next().unwrap().into(),
+            actions: vec![],
+            state: None,
+        }
+    }
+
+    #[test]
+    fn voice_entities_name_the_main_entity_after_the_device() {
+        let home = Home {
+            rooms: vec![Room { id: 1, name: "Bedroom".into(), floor: None, aliases: vec![] }],
+            devices: vec![
+                Device {
+                    id: 1,
+                    name: "Bedroom fan".into(),
+                    aliases: vec!["ceiling fan".into()],
+                    room_id: Some(1),
+                    kind: "fan".into(),
+                    hidden: false,
+                    entities: vec![e("light.bf", "Bedroom Fan Light"), e("fan.bf", "Bedroom Fan"), e("sensor.bf_power", "Power")],
+                },
+                Device {
+                    id: 2,
+                    name: "Sun".into(),
+                    aliases: vec![],
+                    room_id: None,
+                    kind: "sun".into(),
+                    hidden: false,
+                    entities: vec![e("sun.sun", "Sun")],
+                },
+            ],
+            synced_at: None,
+        };
+        let (list, sources) = voice_entities(&home);
+        let got: Vec<(&str, &str)> = list.iter().map(|e| (e.id.as_str(), e.name.as_str())).collect();
+        assert_eq!(got, [("fan.bf", "Bedroom fan"), ("light.bf", "Bedroom Fan Light")]);
+        assert_eq!(list[0].room.as_deref(), Some("Bedroom"));
+        assert_eq!(list[0].aliases, ["ceiling fan"]);
+        assert_eq!(sources["fan.bf"], "ha_main");
+        assert!(!sources.contains_key("sun.sun"));
+    }
+}

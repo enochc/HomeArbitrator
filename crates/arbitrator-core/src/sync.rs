@@ -77,6 +77,30 @@ pub fn apply_discovery(conn: &mut Connection, source: &str, found: &Discovery, n
     Ok(report)
 }
 
+/// Apply pushed state changes from `source` in one transaction. Changes for
+/// entities the database doesn't know (or that are absent) are ignored: new
+/// devices arrive through discovery. Returns how many states changed.
+pub fn apply_state_changes(conn: &mut Connection, source: &str, changes: &[(String, EntityState)], now: i64) -> Result<u32> {
+    let tx = conn.transaction()?;
+    let mut changed = 0;
+    for (external_id, state) in changes {
+        let id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM entities WHERE source_id = ?1 AND external_id = ?2 AND present = 1",
+                params![source, external_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = id {
+            if write_state(&tx, id, state, now)? {
+                changed += 1;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
 /// Drop events older than `days`. Returns how many went.
 pub fn trim_events(conn: &Connection, now: i64, days: i64) -> Result<usize> {
     conn.execute("DELETE FROM events WHERE at < ?1", [now - days * 86_400])
@@ -358,6 +382,24 @@ mod tests {
         d.entities[2].hidden = true;
         apply_discovery(&mut c, "ha_main", &d, 100).unwrap();
         assert_eq!(load_home(&c, false).unwrap().devices.len(), 1);
+    }
+
+    #[test]
+    fn pushed_changes_update_known_entities_only() {
+        let mut c = setup();
+        apply_discovery(&mut c, "ha_main", &discovery("on"), 100).unwrap();
+        let off = EntityState { value: "off".into(), attributes: Default::default(), changed: None };
+        let changes = vec![
+            ("light.a".to_string(), off.clone()),
+            ("light.a".to_string(), off.clone()),
+            ("light.unknown".to_string(), off.clone()),
+        ];
+        assert_eq!(apply_state_changes(&mut c, "ha_main", &changes, 200).unwrap(), 1);
+        let home = load_home(&c, false).unwrap();
+        let a = home.devices.iter().flat_map(|d| &d.entities).find(|e| e.id == "light.a").unwrap();
+        assert_eq!(a.state.as_ref().unwrap().value, "off");
+        let events: i64 = c.query_row("SELECT count(*) FROM events", [], |r| r.get(0)).unwrap();
+        assert_eq!(events, 1);
     }
 
     #[test]

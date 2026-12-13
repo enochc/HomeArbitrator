@@ -1,11 +1,14 @@
 //! The Arbitrator HTTP service. `main.rs` wires configuration to [`App`] and
 //! [`router`]; everything here is testable without a socket.
 //!
-//! Live state is refreshed on demand: once at start and on `POST /v1/refresh`.
-//! Nothing polls. Push from Home Assistant can be added later through
-//! `Connector::subscribe` without changing the routes.
+//! Live state: connectors that support push keep a subscription open and
+//! their changes are written as they arrive (push.rs). Discovery runs at start
+//! and on `POST /v1/refresh`, which is also how new devices arrive. Nothing
+//! polls. Clients still pull; nothing is pushed to the phone.
 
 pub mod config;
+pub mod push;
+pub mod voice;
 
 use std::sync::{Arc, Mutex};
 
@@ -28,11 +31,17 @@ pub struct App {
     connectors: Vec<Arc<dyn Connector>>,
     refreshing: tokio::sync::Mutex<()>,
     event_days: i64,
+    voice: voice::Voice,
 }
 
 impl App {
     /// Takes an opened, migrated connection and registers every connector as a source.
-    pub fn new(conn: Connection, connectors: Vec<Arc<dyn Connector>>, event_days: i64) -> anyhow::Result<Arc<Self>> {
+    pub fn new(
+        conn: Connection,
+        connectors: Vec<Arc<dyn Connector>>,
+        event_days: i64,
+        voice: voice::VoiceConfig,
+    ) -> anyhow::Result<Arc<Self>> {
         for c in &connectors {
             sync::ensure_source(&conn, c.id(), c.kind())?;
         }
@@ -41,6 +50,7 @@ impl App {
             connectors,
             refreshing: tokio::sync::Mutex::new(()),
             event_days,
+            voice: voice::Voice::new(voice),
         }))
     }
 
@@ -122,6 +132,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/devices/{id}", get(get_device).patch(patch_device))
         .route("/v1/rooms/{id}", patch(patch_room))
         .route("/v1/facts", get(get_facts).put(put_facts))
+        .merge(voice::routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
     Router::new().route("/v1/health", get(|| async { "ok" })).merge(authed).with_state(app)
 }

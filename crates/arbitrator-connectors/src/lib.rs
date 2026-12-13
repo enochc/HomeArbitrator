@@ -23,11 +23,26 @@ pub trait Connector: Send + Sync {
     async fn discover(&self) -> Result<Discovery, ConnectorError>;
     /// Carry out one action on one of this source's entities.
     async fn execute(&self, action: &Action) -> Result<Outcome, ConnectorError>;
-    /// Optional push updates. Sources without it are refreshed on demand.
-    /// Implementations that support it run until the connection drops.
-    async fn subscribe(&self, _tx: mpsc::Sender<StateChange>) -> Result<(), ConnectorError> {
-        Ok(())
+    /// Whether [`Connector::subscribe`] does anything. The server only keeps
+    /// a subscription running for connectors that say yes.
+    fn supports_push(&self) -> bool {
+        false
     }
+    /// Push updates. Sends [`Push::Subscribed`] once the subscription is in
+    /// place, then a [`Push::Change`] per state change, and runs until the
+    /// connection drops. Sources without push are refreshed on demand.
+    async fn subscribe(&self, _tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
+        Err(ConnectorError::Unsupported)
+    }
+}
+
+/// What a subscription sends to the server.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Push {
+    /// The subscription for this source is live. After a reconnect the server
+    /// refreshes, since changes made while it was down were missed.
+    Subscribed(String),
+    Change(StateChange),
 }
 
 #[derive(Debug)]

@@ -128,18 +128,21 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
                 url: ha.url.clone(),
                 token: ha.token.clone(),
                 domains: ha.domains.clone(),
+                push: ha.push,
             })));
         }
         None => tracing::warn!("ARB_HA_TOKEN not set, the Home Assistant connector is off"),
     }
 
-    let app = App::new(conn, connectors, cfg.event_days)?;
+    let app = App::new(conn, connectors, cfg.event_days, cfg.voice.clone())?;
     if cfg.sync_on_start {
         let app = app.clone();
         tokio::spawn(async move {
             app.refresh().await;
         });
     }
+    arbitrator_server::push::spawn(app.clone());
+    arbitrator_server::voice::spawn_keep_warm(app.clone());
 
     let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
     tracing::info!(listen = %cfg.listen, "serving");

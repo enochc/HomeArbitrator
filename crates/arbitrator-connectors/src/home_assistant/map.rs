@@ -7,28 +7,48 @@ use std::collections::HashMap;
 use arbitrator_core::{Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, Discovery, EntityState};
 use serde_json::{json, Map, Value};
 
-/// Domains brought in when none are configured: the ones a person can control.
-/// Matches what MeatHandler's voice path offers today.
-pub const DEFAULT_DOMAINS: [&str; 10] =
-    ["light", "switch", "fan", "cover", "lock", "climate", "media_player", "scene", "script", "automation"];
+/// Domains brought in when none are configured: the ones a person can
+/// control, plus what describes the house (sensors, the sun, the weather).
+pub const DEFAULT_DOMAINS: [&str; 14] = [
+    "light",
+    "switch",
+    "fan",
+    "cover",
+    "lock",
+    "climate",
+    "media_player",
+    "scene",
+    "script",
+    "automation",
+    "sensor",
+    "binary_sensor",
+    "sun",
+    "weather",
+];
 
 /// Attributes worth keeping. Home Assistant's full attribute dump is large and
 /// changes constantly (media positions, pictures); this is what a control or a
 /// state question needs.
-const KEEP_ATTRIBUTES: [&str; 15] = [
+const KEEP_ATTRIBUTES: [&str; 21] = [
     "brightness",
     "color_mode",
     "color_temp_kelvin",
     "current_position",
     "current_temperature",
     "device_class",
+    "elevation",
+    "humidity",
     "hvac_action",
     "is_volume_muted",
     "media_title",
+    "next_rising",
+    "next_setting",
     "percentage",
+    "state_class",
     "target_temp_high",
     "target_temp_low",
     "temperature",
+    "temperature_unit",
     "unit_of_measurement",
     "volume_level",
 ];
@@ -101,6 +121,35 @@ struct RegEntry<'a> {
     skip: bool,
 }
 
+/// One Home Assistant state object (from `get_states` or a `state_changed`
+/// event) as an [`EntityState`], keeping only [`KEEP_ATTRIBUTES`].
+pub fn entity_state(s: &Value) -> Option<EntityState> {
+    let mut attributes = Map::new();
+    if let Some(all) = s.get("attributes").and_then(Value::as_object) {
+        for key in KEEP_ATTRIBUTES {
+            if let Some(v) = all.get(key).filter(|v| !v.is_null()) {
+                attributes.insert(key.to_string(), v.clone());
+            }
+        }
+    }
+    str_of(s, "state").map(|v| EntityState {
+        value: v.to_string(),
+        attributes,
+        changed: str_of(s, "last_changed").map(str::to_string),
+    })
+}
+
+/// Whether an entity ID is in one of the wanted domains (the default set when
+/// `domains` is empty).
+pub fn wanted_domain(id: &str, domains: &[String]) -> bool {
+    let d = id.split('.').next().unwrap_or("");
+    if domains.is_empty() {
+        DEFAULT_DOMAINS.contains(&d)
+    } else {
+        domains.iter().any(|w| w == d)
+    }
+}
+
 /// Build a discovery from the raw results of `get_states` and the registry
 /// list commands.
 pub fn build_discovery(
@@ -158,14 +207,7 @@ pub fn build_discovery(
         })
         .collect();
 
-    let wanted = |id: &str| {
-        let d = id.split('.').next().unwrap_or("");
-        if domains.is_empty() {
-            DEFAULT_DOMAINS.contains(&d)
-        } else {
-            domains.iter().any(|w| w == d)
-        }
-    };
+    let wanted = |id: &str| wanted_domain(id, domains);
 
     struct Kept<'a> {
         id: &'a str,
@@ -212,19 +254,7 @@ pub fn build_discovery(
             .or_else(|| device_id.and_then(|d| dev.get(d)).and_then(|(_, a)| *a))
             .map(str::to_string);
 
-        let mut attributes = Map::new();
-        if let Some(all) = s.get("attributes").and_then(Value::as_object) {
-            for key in KEEP_ATTRIBUTES {
-                if let Some(v) = all.get(key).filter(|v| !v.is_null()) {
-                    attributes.insert(key.to_string(), v.clone());
-                }
-            }
-        }
-        let state = str_of(s, "state").map(|v| EntityState {
-            value: v.to_string(),
-            attributes,
-            changed: str_of(s, "last_changed").map(str::to_string),
-        });
+        let state = entity_state(s);
 
         out.entities.push(DiscoveredEntity {
             external_id: k.id.to_string(),
@@ -256,6 +286,7 @@ mod tests {
             { "entity_id": "switch.stat_b_away", "state": "off", "attributes": { "friendly_name": "Stat B Away" } },
             { "entity_id": "switch.stat_b_led", "state": "on", "attributes": { "friendly_name": "Stat B LED" } },
             { "entity_id": "sensor.outside", "state": "4", "attributes": {} },
+            { "entity_id": "update.core", "state": "off", "attributes": {} },
             { "entity_id": "switch.loose", "state": "off", "attributes": {} }
         ]);
         let areas = json!([
@@ -290,9 +321,9 @@ mod tests {
     }
 
     #[test]
-    fn keeps_controllable_domains_and_drops_config_entities() {
+    fn keeps_wanted_domains_and_drops_config_entities() {
         let ids: Vec<_> = sample().entities.iter().map(|e| e.external_id.clone()).collect();
-        assert_eq!(ids, ["climate.stat_b", "light.lamp_a", "switch.loose", "switch.stat_b_away"]);
+        assert_eq!(ids, ["climate.stat_b", "light.lamp_a", "sensor.outside", "switch.loose", "switch.stat_b_away"]);
     }
 
     #[test]
