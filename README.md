@@ -1,24 +1,104 @@
 # HomeArbitrator
 
-Home Arbitrator is a Rust service (axum, SQLite) that owns the home's
-database. It syncs from Home Assistant through connectors, feeds the voice
-LLM, and backs a Slint app for Android and desktop.
+Home Arbitrator is a Rust service (axum, SQLite) that owns the house's
+database: rooms, devices, state, and later facts, people and history. It fills
+that database from Home Assistant and future sources through connectors, and
+serves two clients: the voice LLM path and a Slint app for Android and
+desktop. The design and milestones are in [Home Arbitrator.md](Home%20Arbitrator.md).
+
+This repo also holds HomeVoice, the voice setup in use today, which the
+Arbitrator is gradually taking over from MeatHandler.
+
+## The services
+
+| Service | Runs on | Lives in | Status |
+| --- | --- | --- | --- |
+| **Home Arbitrator** (`arbitrator`) | MeatHandler Pi, 10.43.1.57, `127.0.0.1:8095` | `crates/` here | M1 done: Home Assistant sync and read-only API |
+| **Home Assistant** | 10.43.1.77 (port 80) | its own box | In use. Talks to Control4, Zigbee and Z-Wave |
+| **MeatHandler** | MeatHandler Pi, 10.43.1.57 | [meatpi](https://github.com/enochc/meatpi) `meathandler-server/` | In use. TLS front, today's voice route, car data |
+| **Voice LLM** (llama-server) | NXP EVK, 10.43.1.211:8080 | `homevoice/evk/`, `scripts/llm-build.sh` | In use |
+| **HomeVoice app** | Android phone | `homevoice/app/` | In use. Push-to-talk, widget, room detection |
+| **BLE room scanners** | MeatHandler Pi and Pi Zeros | `homevoice/pi-ble/` | In use. Post sightings to MeatHandler |
+| **Arbitrator app** (Slint) | Android and desktop | planned `crates/arbitrator-app` | Planned for M4 and M5 |
+
+### How they connect today
+
+```
+HomeVoice app --HTTPS :8443--> MeatHandler /api/voice ---> llama-server on the EVK (:8080)
+                                    |
+BLE scanners ---HTTP :8080--> /api/voice/presence
+                                    |
+                                    +---> Home Assistant (:80) ---> Control4, Zigbee, Z-Wave
+```
+
+1. The phone turns speech into text with Android's recognizer and posts it,
+   with the room it detected from Wi-Fi, to MeatHandler's `/api/voice` over
+   HTTPS on 8443 (the No-IP certificate for `meathandler.ddns.net`).
+2. MeatHandler answers clock, facts, weather and sun questions itself, matches
+   plain "turn on the porch light" phrases, then tries Home Assistant's Assist,
+   and only then asks the model on the EVK. The model replies with a single
+   action line held to a grammar built from Home Assistant's device list.
+3. MeatHandler turns the action into a Home Assistant service call and sends
+   back a short reply, which the phone speaks.
+4. The BLE scanners hear each phone's HomeVoice beacon and post room sightings
+   to MeatHandler, which publishes per-person room sensors to Home Assistant.
+5. MeatHandler also proxies Home Assistant on 8444 with TLS, so the Home
+   Assistant phone app works at home and away.
+
+### Where it is going
+
+```
+Slint app, HomeVoice --HTTPS :8443--> MeatHandler --/v1/*--> Arbitrator (127.0.0.1:8095)
+                                                                 |  SQLite: arbitrator.db
+                                                                 +--> Home Assistant (connector)
+                                                                 +--> llama-server on the EVK
+                                                                 +--> later: Bond, Z-Wave garage, BLE scanners
+```
+
+- **Arbitrator** keeps its own database and its own names for devices and
+  rooms. Home Assistant becomes one source that feeds it. Each connector
+  implements the `Connector` trait (`discover`, `execute`, optional
+  `subscribe`), so a new source does not touch the core.
+- **Sync** runs on demand: once at start and on `POST /v1/refresh`. The Home
+  Assistant connector opens one websocket per refresh, reads states and the
+  area, floor, device and entity registries, and closes it. Nothing polls.
+- **MeatHandler** keeps TLS and forwards `/v1/*` to Arbitrator on localhost,
+  so there is no new port forward and no second certificate. Not wired up
+  yet; it comes with M3, when `/api/voice` is forwarded to `/v1/voice` and the
+  current app keeps working unchanged.
+- **The voice pipeline** moves into Arbitrator in M3 and builds the model's
+  prompt and grammar from the database, using Arbitrator's short device names.
+- **The Slint app** replaces the HomeVoice screens in M4 (desktop) and M5
+  (Android, with a thin Kotlin shell for speech, Wi-Fi scans, BLE and the
+  widget).
+- **Car and WiCAN data** stay in MeatHandler.
+
+### Milestones
+
+- [x] M1: Core and sync. `curl /v1/home` returns rooms and devices with state.
+- [ ] M2: Naming and data import (rename devices, aliases, facts, rules, voice log)
+- [ ] M3: Voice moved (`/v1/voice`, MeatHandler forwards `/api/voice`)
+- [ ] M4: Desktop app
+- [ ] M5: Android app
+- [ ] M6: Second connector (Bond)
+- [ ] M7: Move to the NUC
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `crates/arbitrator-core` | Domain types, SQLite schema, migrations and queries. No network code. |
+| `crates/arbitrator-core` | Domain types, SQLite schema, migrations, sync and queries. No network code. |
 | `crates/arbitrator-api` | Request and response types shared by the server and its clients. |
 | `crates/arbitrator-connectors` | The `Connector` trait and the Home Assistant connector. |
 | `crates/arbitrator-server` | The `arbitrator` binary: HTTP API and connector runtime. |
 | `deploy/` | systemd unit and an example environment file for the Pi. |
-| `homevoice/` | HomeVoice, the current push-to-talk Android app and the EVK LLM app (Kotlin, Gradle). Moved here from the meatpi repo with its history. See [homevoice/README.md](homevoice/README.md). |
+| `scripts/llm-build.sh` | Builds llama.cpp (llama-server, llama-bench) for the EVK or this machine and fetches the model. See [The voice LLM](#the-voice-llm). |
+| `homevoice/` | HomeVoice: the Android app, the EVK LLM app and the BLE scanners (Kotlin, Gradle, Python). See [homevoice/README.md](homevoice/README.md). |
 
 The server side of voice (`voice.rs`, `house.rs`, `weather.rs`,
 `automations.rs`, and `presence.rs` for the BLE room scanners) still runs inside MeatHandler in the
 [meatpi](https://github.com/enochc/meatpi) repo and moves here as the
-Arbitrator service is built. Car and WiCAN code stays in meatpi.
+Arbitrator service is built.
 
 ## Running it
 
@@ -81,3 +161,32 @@ SQLite is bundled, so the binary needs nothing beyond glibc. Install it as
 an `arbitrator` system user, `/var/lib/arbitrator` for the database and
 `/etc/arbitrator/env` for settings. It uses about 6 MB resident on x86_64
 when idle.
+
+## The voice LLM
+
+The model is Qwen2.5-1.5B-Instruct in Q4_0, served by llama.cpp's
+`llama-server` on the NXP EVK at 10.43.1.211:8080. The EVK runs Android on
+Cortex-A53 cores without dotprod, so the build targets plain armv8-a and the
+model stays Q4_0 (K-quants are about 4x slower there). On the EVK the server
+runs inside the HomeVoice LLM app (`homevoice/evk`), which starts it at boot
+and restarts it if it exits.
+
+```bash
+scripts/llm-build.sh evk          # cross-build llama-server and llama-bench into homevoice/evk/bin/
+scripts/llm-build.sh all          # build, fetch the model, install the app on the EVK and start it
+homevoice/evk/llm-setup.sh status # is it answering
+```
+
+To work on the voice path without the EVK, build and run the same model on
+your own machine (same flags: 4 threads, 4096 context, port 8080):
+
+```bash
+scripts/llm-build.sh serve-host   # builds into build/llm/bin/, downloads the model, serves 127.0.0.1:8080
+scripts/llm-build.sh bench-host   # llama-bench with the same model
+```
+
+The llama.cpp version is pinned with `LLAMA_REF` (a release tag) so every
+build is the same; bump it on purpose. The `evk` build needs the Android NDK
+(Android Studio > SDK Manager > SDK Tools > NDK) and finds the newest one in
+the Android SDK, or use `ANDROID_NDK_HOME`. The model is cached in
+`~/.cache/homevoice/`. Binaries and models are never committed.

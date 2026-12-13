@@ -8,7 +8,7 @@
 #   evk/llm-setup.sh restart    # stop and start the server
 #   evk/llm-setup.sh stop       # stop until the next boot or start
 #   evk/llm-setup.sh start
-#   evk/llm-setup.sh build      # only build evk/bin/llama-server
+#   evk/llm-setup.sh build      # only build evk/bin/llama-server (and llama-bench)
 #
 # The HomeVoice LLM app (this folder's Android module) runs llama-server as a
 # foreground service. It starts at boot and restarts the server if it exits,
@@ -48,18 +48,10 @@ status() {
 start() { "${ADB[@]}" shell am start -n "$PKG/.StatusActivity" >/dev/null; wait_healthy; }
 
 build() {
+  # One build path for llama.cpp: scripts/llm-build.sh at the repo root, which
+  # pins the llama.cpp version and also builds llama-bench.
   [ -x "$HERE/bin/llama-server" ] && return 0
-  NDK="${ANDROID_NDK_HOME:-$(ls -d "$HOME"/Library/Android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)}"
-  [ -d "$NDK" ] || { echo "No NDK found. Install one in Android Studio (SDK Manager > SDK Tools > NDK)."; exit 1; }
-  [ -d "$SRC" ] || git clone --depth 1 https://github.com/ggml-org/llama.cpp "$SRC"
-  cmake -S "$SRC" -B "$SRC/build-android" \
-    -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
-    -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
-    -DLLAMA_CURL=OFF -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF
-  cmake --build "$SRC/build-android" --target llama-server -j
-  mkdir -p "$HERE/bin"
-  "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip -o "$HERE/bin/llama-server" "$SRC/build-android/bin/llama-server"
+  "$HERE/../../scripts/llm-build.sh" evk
 }
 
 install() {
