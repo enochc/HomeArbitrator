@@ -9,7 +9,10 @@ use std::path::Path;
 use rusqlite::{Connection, Result};
 
 /// Each entry moves the schema up one version. Index 0 is version 1.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_core.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_core.sql"),
+    include_str!("../migrations/0002_naming_and_import.sql"),
+];
 
 /// Open (or create) the database file and run any pending migrations.
 pub fn open(path: impl AsRef<Path>) -> Result<Connection> {
@@ -78,5 +81,26 @@ mod tests {
         let n: i64 = c.query_row("SELECT count(*) FROM sources", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_v1_database_with_data_upgrades() {
+        let c = Connection::open_in_memory().unwrap();
+        configure(&c).unwrap();
+        c.execute_batch(MIGRATIONS[0]).unwrap();
+        c.pragma_update(None, "user_version", 1).unwrap();
+        c.execute_batch(
+            "INSERT INTO sources (id, kind) VALUES ('ha_main', 'home_assistant');
+             INSERT INTO rooms (name, source_id, external_id) VALUES ('Office', 'ha_main', 'office');
+             INSERT INTO devices (name, kind, created_at) VALUES ('Lamp', 'light', 0);",
+        )
+        .unwrap();
+        migrate(&c).unwrap();
+        let v: i64 = c.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, latest_version());
+        let names: (String, String) = c
+            .query_row("SELECT r.source_name, d.source_name FROM rooms r, devices d", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(names, ("Office".into(), "Lamp".into()));
     }
 }

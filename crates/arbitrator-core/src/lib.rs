@@ -8,7 +8,9 @@
 
 pub mod clients;
 pub mod db;
+pub mod edit;
 pub mod home;
+pub mod house;
 pub mod model;
 pub mod sync;
 

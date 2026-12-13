@@ -10,8 +10,8 @@ fn json_list(s: &str) -> Vec<String> {
     serde_json::from_str(s).unwrap_or_default()
 }
 
-/// Rooms, visible devices and their current state.
-pub fn load_home(conn: &Connection) -> Result<Home> {
+/// Rooms, devices and their current state. Hidden devices only with `include_hidden`.
+pub fn load_home(conn: &Connection, include_hidden: bool) -> Result<Home> {
     let mut stmt = conn.prepare_cached("SELECT id, name, floor, aliases FROM rooms ORDER BY name COLLATE NOCASE, id")?;
     let rooms: Vec<Room> = stmt
         .query_map([], |r| {
@@ -19,22 +19,35 @@ pub fn load_home(conn: &Connection) -> Result<Home> {
         })?
         .collect::<Result<_>>()?;
 
-    // Devices that are visible and still have at least one present entity,
-    // ordered by room name (no room last), then device name.
+    let devices = load_devices(conn, None, include_hidden)?;
+    let synced_at: Option<i64> = conn.query_row("SELECT max(last_sync) FROM sources", [], |r| r.get(0))?;
+    Ok(Home { rooms, devices, synced_at })
+}
+
+/// One device, hidden or not, if it exists and its source still reports it.
+pub fn load_device(conn: &Connection, id: i64) -> Result<Option<Device>> {
+    Ok(load_devices(conn, Some(id), true)?.into_iter().next())
+}
+
+fn load_devices(conn: &Connection, only: Option<i64>, include_hidden: bool) -> Result<Vec<Device>> {
+    // Devices that still have at least one present entity, ordered by room
+    // name (no room last), then device name.
     let mut stmt = conn.prepare_cached(
-        "SELECT d.id, d.name, d.aliases, d.room_id, d.kind
+        "SELECT d.id, d.name, d.aliases, d.room_id, d.kind, d.hidden
          FROM devices d LEFT JOIN rooms r ON r.id = d.room_id
-         WHERE d.hidden = 0 AND EXISTS (SELECT 1 FROM entities e WHERE e.device_id = d.id AND e.present = 1)
+         WHERE (?1 OR d.hidden = 0) AND (?2 IS NULL OR d.id = ?2)
+           AND EXISTS (SELECT 1 FROM entities e WHERE e.device_id = d.id AND e.present = 1)
          ORDER BY r.name IS NULL, r.name COLLATE NOCASE, d.name COLLATE NOCASE, d.id",
     )?;
     let mut devices: Vec<Device> = stmt
-        .query_map([], |r| {
+        .query_map(rusqlite::params![include_hidden, only], |r| {
             Ok(Device {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 aliases: json_list(&r.get::<_, String>(2)?),
                 room_id: r.get(3)?,
                 kind: r.get(4)?,
+                hidden: r.get(5)?,
                 entities: Vec::new(),
             })
         })?
@@ -45,10 +58,10 @@ pub fn load_home(conn: &Connection) -> Result<Home> {
         "SELECT e.device_id, e.external_id, e.source_id, e.name, e.domain, e.actions,
                 s.value, s.attributes, s.changed
          FROM entities e LEFT JOIN state s ON s.entity_id = e.id
-         WHERE e.present = 1
+         WHERE e.present = 1 AND (?1 IS NULL OR e.device_id = ?1)
          ORDER BY e.device_id, e.external_id",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map([only], |r| {
         let value: Option<String> = r.get(6)?;
         let state = match value {
             Some(value) => {
@@ -82,7 +95,5 @@ pub fn load_home(conn: &Connection) -> Result<Home> {
             devices[i].entities.push(entity);
         }
     }
-
-    let synced_at: Option<i64> = conn.query_row("SELECT max(last_sync) FROM sources", [], |r| r.get(0))?;
-    Ok(Home { rooms, devices, synced_at })
+    Ok(devices)
 }

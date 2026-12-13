@@ -91,28 +91,30 @@ fn sync_rooms(
     let mut map = HashMap::new();
     for a in &found.areas {
         let aliases = serde_json::to_string(&a.aliases).unwrap_or_else(|_| "[]".into());
-        let existing: Option<(i64, bool)> = tx
+        let existing: Option<i64> = tx
             .query_row(
-                "SELECT id, name_set_by_user FROM rooms WHERE source_id = ?1 AND external_id = ?2",
+                "SELECT id FROM rooms WHERE source_id = ?1 AND external_id = ?2",
                 params![source, a.external_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .optional()?;
         let id = match existing {
-            Some((id, user_named)) => {
-                if user_named {
-                    tx.execute("UPDATE rooms SET floor = ?2 WHERE id = ?1", params![id, a.floor])?;
-                } else {
-                    tx.execute(
-                        "UPDATE rooms SET name = ?2, floor = ?3, aliases = ?4 WHERE id = ?1",
-                        params![id, a.name, a.floor, aliases],
-                    )?;
-                }
+            Some(id) => {
+                // Each field follows the source until a person sets it.
+                tx.execute(
+                    "UPDATE rooms SET
+                        source_name = ?2,
+                        name = CASE WHEN name_set_by_user THEN name ELSE ?2 END,
+                        floor = CASE WHEN floor_set_by_user THEN floor ELSE ?3 END,
+                        aliases = CASE WHEN aliases_set_by_user THEN aliases ELSE ?4 END
+                     WHERE id = ?1",
+                    params![id, a.name, a.floor, aliases],
+                )?;
                 id
             }
             None => {
                 tx.execute(
-                    "INSERT INTO rooms (name, floor, aliases, source_id, external_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO rooms (name, source_name, floor, aliases, source_id, external_id) VALUES (?1, ?1, ?2, ?3, ?4, ?5)",
                     params![a.name, a.floor, aliases, source, a.external_id],
                 )?;
                 report.rooms_added += 1;
@@ -155,6 +157,10 @@ fn upsert_entity(
             params![id, e.name, e.domain, actions, ext_device],
         )?;
         tx.execute(
+            "UPDATE devices SET source_name = ?2 WHERE id = ?1 AND source_name IS NOT ?2",
+            params![device_id, device_name],
+        )?;
+        tx.execute(
             "UPDATE devices SET name = ?2 WHERE id = ?1 AND name_set_by_user = 0 AND name <> ?2",
             params![device_id, device_name],
         )?;
@@ -180,7 +186,7 @@ fn upsert_entity(
         Some(d) => d,
         None => {
             tx.execute(
-                "INSERT INTO devices (name, room_id, kind, hidden, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO devices (name, source_name, room_id, kind, hidden, created_at) VALUES (?1, ?1, ?2, ?3, ?4, ?5)",
                 params![device_name, room, e.domain, e.hidden, now],
             )?;
             report.devices_added += 1;
@@ -285,7 +291,7 @@ mod tests {
         assert_eq!((r.rooms_added, r.devices_added, r.entities_added), (1, 2, 3));
         assert_eq!(r.states_changed, 0, "first sighting is not a change");
 
-        let home = load_home(&c).unwrap();
+        let home = load_home(&c, false).unwrap();
         assert_eq!(home.rooms[0].name, "Office");
         assert_eq!(home.synced_at, Some(100));
         assert_eq!(home.devices.len(), 2);
@@ -322,14 +328,14 @@ mod tests {
         d.entities.retain(|e| e.external_id != "climate.b");
         let r = apply_discovery(&mut c, "ha_main", &d, 200).unwrap();
         assert_eq!(r.entities_removed, 1);
-        assert_eq!(load_home(&c).unwrap().devices.len(), 1);
+        assert_eq!(load_home(&c, false).unwrap().devices.len(), 1);
 
         let before: i64 = c.query_row("SELECT device_id FROM entities WHERE external_id='climate.b'", [], |r| r.get(0)).unwrap();
         let r = apply_discovery(&mut c, "ha_main", &discovery("on"), 300).unwrap();
         assert_eq!((r.entities_added, r.devices_added), (0, 0));
         let after: i64 = c.query_row("SELECT device_id FROM entities WHERE external_id='climate.b'", [], |r| r.get(0)).unwrap();
         assert_eq!(before, after);
-        assert_eq!(load_home(&c).unwrap().devices.len(), 2);
+        assert_eq!(load_home(&c, false).unwrap().devices.len(), 2);
     }
 
     #[test]
@@ -339,7 +345,7 @@ mod tests {
         c.execute("UPDATE devices SET name = 'Reading lamp', name_set_by_user = 1, room_id = NULL, room_set_by_user = 1 WHERE name = 'Desk'", []).unwrap();
         c.execute("UPDATE rooms SET name = 'Study', name_set_by_user = 1", []).unwrap();
         apply_discovery(&mut c, "ha_main", &discovery("on"), 200).unwrap();
-        let home = load_home(&c).unwrap();
+        let home = load_home(&c, false).unwrap();
         assert_eq!(home.rooms[0].name, "Study");
         let lamp = home.devices.iter().find(|d| d.name == "Reading lamp").expect("rename kept");
         assert_eq!(lamp.room_id, None);
@@ -351,7 +357,7 @@ mod tests {
         let mut d = discovery("on");
         d.entities[2].hidden = true;
         apply_discovery(&mut c, "ha_main", &d, 100).unwrap();
-        assert_eq!(load_home(&c).unwrap().devices.len(), 1);
+        assert_eq!(load_home(&c, false).unwrap().devices.len(), 1);
     }
 
     #[test]
@@ -360,5 +366,96 @@ mod tests {
         apply_discovery(&mut c, "ha_main", &discovery("on"), 0).unwrap();
         apply_discovery(&mut c, "ha_main", &discovery("off"), 10).unwrap();
         assert_eq!(trim_events(&c, 10 + 31 * 86_400, DEFAULT_EVENT_DAYS).unwrap(), 1);
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+    use crate::db::open_in_memory;
+    use crate::edit::{patch_device, patch_room, EditError};
+    use crate::home::{load_device, load_home};
+    use crate::model::{DiscoveredArea, DiscoveredDevice};
+    use arbitrator_api::{DevicePatch, RoomPatch};
+
+    fn discovery(device_name: &str, area_aliases: &[&str]) -> Discovery {
+        Discovery {
+            areas: vec![DiscoveredArea {
+                external_id: "office".into(),
+                name: "Office".into(),
+                floor: Some("Main".into()),
+                aliases: area_aliases.iter().map(|s| s.to_string()).collect(),
+            }],
+            entities: vec![DiscoveredEntity {
+                external_id: "light.hue".into(),
+                name: device_name.into(),
+                domain: "light".into(),
+                device: Some(DiscoveredDevice { external_id: "d".into(), name: device_name.into(), area: Some("office".into()) }),
+                area: None,
+                actions: vec![],
+                hidden: false,
+                state: None,
+            }],
+        }
+    }
+
+    fn setup() -> (Connection, i64, i64) {
+        let mut c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        apply_discovery(&mut c, "ha_main", &discovery("Philips Hue Light (OS 3.3.0+) Hue lamp", &[]), 1).unwrap();
+        let home = load_home(&c, false).unwrap();
+        (c, home.devices[0].id, home.rooms[0].id)
+    }
+
+    #[test]
+    fn rename_survives_sync_and_null_goes_back_to_the_source_name() {
+        let (mut c, dev, _) = setup();
+        let p = DevicePatch { name: Some(Some("  hue   lamp ".into())), aliases: Some(vec!["Lamp".into(), "lamp".into(), " ".into()]), ..Default::default() };
+        let d = patch_device(&mut c, dev, &p).unwrap();
+        assert_eq!(d.name, "hue lamp");
+        assert_eq!(d.aliases, ["Lamp"]);
+
+        apply_discovery(&mut c, "ha_main", &discovery("Hue lamp v2", &[]), 2).unwrap();
+        assert_eq!(load_device(&c, dev).unwrap().unwrap().name, "hue lamp");
+
+        let d = patch_device(&mut c, dev, &DevicePatch { name: Some(None), ..Default::default() }).unwrap();
+        assert_eq!(d.name, "Hue lamp v2", "back to the latest source name");
+        apply_discovery(&mut c, "ha_main", &discovery("Hue lamp v3", &[]), 3).unwrap();
+        assert_eq!(load_device(&c, dev).unwrap().unwrap().name, "Hue lamp v3", "sync names it again");
+    }
+
+    #[test]
+    fn room_moves_hiding_and_bad_input() {
+        let (mut c, dev, room) = setup();
+        let d = patch_device(&mut c, dev, &DevicePatch { room_id: Some(None), hidden: Some(true), ..Default::default() }).unwrap();
+        assert_eq!((d.room_id, d.hidden), (None, true));
+        assert!(load_home(&c, false).unwrap().devices.is_empty());
+        assert_eq!(load_home(&c, true).unwrap().devices.len(), 1);
+        apply_discovery(&mut c, "ha_main", &discovery("Hue", &[]), 2).unwrap();
+        assert_eq!(load_device(&c, dev).unwrap().unwrap().room_id, None, "a room set by a person sticks");
+
+        let d = patch_device(&mut c, dev, &DevicePatch { room_id: Some(Some(room)), ..Default::default() }).unwrap();
+        assert_eq!(d.room_id, Some(room));
+        let bad = |p: DevicePatch, c: &mut Connection| patch_device(c, dev, &p).unwrap_err().code();
+        assert_eq!(bad(DevicePatch { room_id: Some(Some(999)), ..Default::default() }, &mut c), "unknown_room");
+        assert_eq!(bad(DevicePatch { name: Some(Some("   ".into())), ..Default::default() }, &mut c), "empty_name");
+        assert!(matches!(patch_device(&mut c, 999, &DevicePatch::default()), Err(EditError::NotFound)));
+    }
+
+    #[test]
+    fn room_fields_follow_the_source_until_set() {
+        let (mut c, _, room) = setup();
+        apply_discovery(&mut c, "ha_main", &discovery("Hue", &["study"]), 2).unwrap();
+        assert_eq!(load_home(&c, false).unwrap().rooms[0].aliases, ["study"]);
+
+        let p = RoomPatch { name: Some(Some("Den".into())), aliases: Some(vec!["work room".into()]), floor: Some(None) };
+        let r = patch_room(&mut c, room, &p).unwrap();
+        assert_eq!((r.name.as_str(), r.floor.as_deref()), ("Den", None));
+        apply_discovery(&mut c, "ha_main", &discovery("Hue", &["study", "office"]), 3).unwrap();
+        let r = &load_home(&c, false).unwrap().rooms[0];
+        assert_eq!((r.name.as_str(), r.floor.as_deref(), r.aliases.clone()), ("Den", None, vec!["work room".to_string()]));
+
+        let r = patch_room(&mut c, room, &RoomPatch { name: Some(None), ..Default::default() }).unwrap();
+        assert_eq!(r.name, "Office");
     }
 }

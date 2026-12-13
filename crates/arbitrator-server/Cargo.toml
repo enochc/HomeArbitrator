@@ -17,6 +17,7 @@ arbitrator-connectors.workspace = true
 arbitrator-core.workspace = true
 axum.workspace = true
 rusqlite.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
@@ -26,4 +27,3 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 async-trait.workspace = true
 tower = { version = "0.5", default-features = false, features = ["util"] }
-serde = { workspace = true }

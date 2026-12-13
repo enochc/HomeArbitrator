@@ -41,6 +41,10 @@ pub struct Device {
     /// What the device mostly is, from its entities: `light`, `climate`,
     /// `cover` and so on.
     pub kind: String,
+    /// Hidden devices only appear with `GET /v1/home?include_hidden=true` or
+    /// `GET /v1/devices/{id}`.
+    #[serde(default)]
+    pub hidden: bool,
     pub entities: Vec<Entity>,
 }
 
@@ -69,6 +73,46 @@ pub struct State {
     pub attributes: Map<String, Value>,
     /// When the source says the value last changed, as the source wrote it.
     pub changed: Option<String>,
+}
+
+/// `PATCH /v1/devices/{id}`. Leave a field out to keep it. A name or room set
+/// here wins over the source from then on.
+///
+/// - `name: null` goes back to the source's name and lets sync update it again.
+/// - `room_id: null` takes the device out of any room.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DevicePatch {
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub name: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub room_id: Option<Option<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+}
+
+/// `PATCH /v1/rooms/{id}`. Leave a field out to keep it; `name: null` goes
+/// back to the source's name.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoomPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub name: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub floor: Option<Option<String>>,
+}
+
+/// `GET /v1/facts`, and the body of `PUT /v1/facts` (where `max_chars` is ignored).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Facts {
+    /// One fact per entry, in order.
+    pub facts: Vec<String>,
+    /// Limit on all facts together, counted with a newline between each. They
+    /// go into the model's prompt, so every character costs time on the EVK.
+    #[serde(default)]
+    pub max_chars: usize,
 }
 
 /// `POST /v1/refresh`: what each source's discovery changed.
@@ -104,4 +148,43 @@ pub mod codes {
     pub const SOURCE_UNREACHABLE: &str = "source_unreachable";
     pub const AUTH_FAILED: &str = "auth_failed";
     pub const SOURCE_ERROR: &str = "source_error";
+    pub const NOT_FOUND: &str = "not_found";
+    pub const INVALID_REQUEST: &str = "invalid_request";
+    pub const UNKNOWN_ROOM: &str = "unknown_room";
+    pub const EMPTY_NAME: &str = "empty_name";
+    pub const FACTS_TOO_LONG: &str = "facts_too_long";
+}
+
+/// Tells a missing field (`None`) apart from an explicit `null` (`Some(None)`).
+mod double_option {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(v: &Option<Option<T>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(inner) => inner.serialize(s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+        Option::<T>::deserialize(d).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_tells_missing_from_null() {
+        let p: DevicePatch = serde_json::from_str(r#"{"room_id": null, "aliases": ["lamp"]}"#).unwrap();
+        assert_eq!(p.room_id, Some(None));
+        assert_eq!(p.name, None);
+        assert_eq!(p.aliases, Some(vec!["lamp".to_string()]));
+        let p: DevicePatch = serde_json::from_str(r#"{"name": "Reading lamp", "room_id": 3}"#).unwrap();
+        assert_eq!(p.name, Some(Some("Reading lamp".to_string())));
+        assert_eq!(p.room_id, Some(Some(3)));
+        let back = serde_json::to_value(&DevicePatch { name: Some(None), ..Default::default() }).unwrap();
+        assert_eq!(back, serde_json::json!({ "name": null }));
+    }
 }

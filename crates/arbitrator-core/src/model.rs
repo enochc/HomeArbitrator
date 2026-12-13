@@ -77,10 +77,11 @@ pub struct Outcome {
     pub ok: bool,
 }
 
-/// Which domain best describes a device made of several entities.
+/// Which domain best describes a device made of several entities. A ceiling
+/// fan with a light is a fan; a thermostat with a fan mode is a climate.
 pub fn device_kind<'a>(domains: impl IntoIterator<Item = &'a str>) -> String {
     const PRIORITY: [&str; 10] =
-        ["climate", "light", "cover", "lock", "fan", "media_player", "switch", "scene", "script", "automation"];
+        ["climate", "fan", "light", "cover", "lock", "media_player", "switch", "scene", "script", "automation"];
     let domains: Vec<&str> = domains.into_iter().collect();
     PRIORITY
         .iter()

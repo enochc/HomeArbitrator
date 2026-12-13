@@ -125,3 +125,88 @@ async fn a_failed_source_keeps_the_last_good_data() {
     let status: String = app.db(|c| c.query_row("SELECT status FROM sources", [], |r| r.get(0))).await.unwrap();
     assert_eq!(status, "error");
 }
+
+fn json_req(method: &str, uri: &str, token: &str, body: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn devices_can_be_renamed_hidden_and_read_back() {
+    let (r, app, _, token) = setup();
+    app.refresh().await.unwrap();
+    let home: Home = body(r.clone().oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap()).await;
+    let id = home.devices[0].id;
+
+    let patch = serde_json::json!({ "name": "Island", "aliases": ["island light"], "hidden": true });
+    let res = r.clone().oneshot(json_req("PATCH", &format!("/v1/devices/{id}"), &token, patch)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let d: arbitrator_api::Device = body(res).await;
+    assert_eq!((d.name.as_str(), d.hidden), ("Island", true));
+    assert_eq!(d.aliases, ["island light"]);
+
+    let home: Home = body(r.clone().oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap()).await;
+    assert!(home.devices.is_empty());
+    let home: Home =
+        body(r.clone().oneshot(req("GET", "/v1/home?include_hidden=true", Some(&token))).await.unwrap()).await;
+    assert_eq!(home.devices[0].name, "Island");
+    let res = r.clone().oneshot(req("GET", &format!("/v1/devices/{id}"), Some(&token))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = r.clone().oneshot(req("GET", "/v1/devices/999", Some(&token))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let bad = serde_json::json!({ "room_id": 999 });
+    let res = r.clone().oneshot(json_req("PATCH", &format!("/v1/devices/{id}"), &token, bad)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body::<serde_json::Value>(res).await["code"], "unknown_room");
+    let res = r
+        .clone()
+        .oneshot(json_req("PATCH", &format!("/v1/devices/{id}"), &token, serde_json::json!({ "hidden": "yes" })))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    // Unauthenticated edits are refused like everything else.
+    let mut anon = json_req("PATCH", &format!("/v1/devices/{id}"), &token, serde_json::json!({ "name": "x" }));
+    anon.headers_mut().remove(header::AUTHORIZATION);
+    assert_eq!(r.oneshot(anon).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn rooms_can_be_renamed() {
+    let (r, app, _, token) = setup();
+    app.refresh().await.unwrap();
+    let home: Home = body(r.clone().oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap()).await;
+    let id = home.rooms[0].id;
+    let res = r
+        .oneshot(json_req("PATCH", &format!("/v1/rooms/{id}"), &token, serde_json::json!({ "aliases": ["cookhouse"] })))
+        .await
+        .unwrap();
+    let room: arbitrator_api::Room = body(res).await;
+    assert_eq!((room.name.as_str(), room.aliases.clone()), ("Kitchen", vec!["cookhouse".to_string()]));
+}
+
+#[tokio::test]
+async fn facts_round_trip_and_have_a_limit() {
+    let (r, _, _, token) = setup();
+    let empty: arbitrator_api::Facts = body(r.clone().oneshot(req("GET", "/v1/facts", Some(&token))).await.unwrap()).await;
+    assert!(empty.facts.is_empty());
+    assert_eq!(empty.max_chars, 4000);
+
+    let res = r
+        .clone()
+        .oneshot(json_req("PUT", "/v1/facts", &token, serde_json::json!({ "facts": ["Trash day is Tuesday", " "] })))
+        .await
+        .unwrap();
+    let saved: arbitrator_api::Facts = body(res).await;
+    assert_eq!(saved.facts, ["Trash day is Tuesday"]);
+
+    let long = serde_json::json!({ "facts": ["x".repeat(4001)] });
+    let res = r.oneshot(json_req("PUT", "/v1/facts", &token, long)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body::<serde_json::Value>(res).await["code"], "facts_too_long");
+}
