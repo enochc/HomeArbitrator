@@ -1,0 +1,364 @@
+//! Folding a source's discovery into the database.
+//!
+//! One call is one transaction, so a refresh is a single batch of writes. State
+//! rows are rewritten only when the value or attributes actually differ, and
+//! only those differences go to `events`: an unchanged refresh writes almost
+//! nothing to the SD card.
+
+use std::collections::{HashMap, HashSet};
+
+use arbitrator_api::SourceReport;
+use rusqlite::{params, Connection, OptionalExtension, Result};
+
+use crate::model::{device_kind, Discovery, DiscoveredEntity, EntityState};
+
+/// Default event retention, in days.
+pub const DEFAULT_EVENT_DAYS: i64 = 30;
+
+/// Make sure a source row exists. Safe to call on every start.
+pub fn ensure_source(conn: &Connection, id: &str, kind: &str) -> Result<()> {
+    conn.execute("INSERT INTO sources (id, kind) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET kind = ?2", params![id, kind])?;
+    Ok(())
+}
+
+/// Record that a discovery attempt failed, without touching any other rows.
+pub fn record_failure(conn: &Connection, source: &str, code: &str) -> Result<()> {
+    conn.execute("UPDATE sources SET status = 'error', last_error = ?2 WHERE id = ?1", params![source, code])?;
+    Ok(())
+}
+
+/// Apply a full discovery from `source` at time `now`.
+///
+/// Entities the source no longer reports are marked absent rather than
+/// deleted, so a device keeps its Arbitrator name and room if it comes back.
+pub fn apply_discovery(conn: &mut Connection, source: &str, found: &Discovery, now: i64) -> Result<SourceReport> {
+    let tx = conn.transaction()?;
+    let mut report = SourceReport { source: source.to_string(), ok: true, ..Default::default() };
+
+    let rooms = sync_rooms(&tx, source, found, &mut report)?;
+
+    let mut seen = HashSet::new();
+    let mut touched_devices = HashSet::new();
+    for e in &found.entities {
+        seen.insert(e.external_id.as_str());
+        let (entity_id, device_id, existed) = upsert_entity(&tx, source, e, &rooms, now, &mut report)?;
+        touched_devices.insert(device_id);
+        if let Some(s) = &e.state {
+            if write_state(&tx, entity_id, s, now)? && existed {
+                report.states_changed += 1;
+            }
+        }
+    }
+
+    // Anything present before but missing now is gone from the source.
+    let mut stmt = tx.prepare("SELECT id, external_id, device_id FROM entities WHERE source_id = ?1 AND present = 1")?;
+    let gone: Vec<(i64, i64)> = stmt
+        .query_map([source], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?
+        .filter_map(|r| r.ok())
+        .filter(|(_, ext, _)| !seen.contains(ext.as_str()))
+        .map(|(id, _, dev)| (id, dev))
+        .collect();
+    drop(stmt);
+    for (id, dev) in gone {
+        tx.execute("UPDATE entities SET present = 0 WHERE id = ?1", [id])?;
+        touched_devices.insert(dev);
+        report.entities_removed += 1;
+    }
+
+    for dev in touched_devices {
+        refresh_kind(&tx, dev)?;
+    }
+
+    tx.execute(
+        "UPDATE sources SET status = 'ok', last_error = NULL, last_sync = ?2 WHERE id = ?1",
+        params![source, now],
+    )?;
+    tx.commit()?;
+    Ok(report)
+}
+
+/// Drop events older than `days`. Returns how many went.
+pub fn trim_events(conn: &Connection, now: i64, days: i64) -> Result<usize> {
+    conn.execute("DELETE FROM events WHERE at < ?1", [now - days * 86_400])
+}
+
+fn sync_rooms(
+    tx: &Connection,
+    source: &str,
+    found: &Discovery,
+    report: &mut SourceReport,
+) -> Result<HashMap<String, i64>> {
+    let mut map = HashMap::new();
+    for a in &found.areas {
+        let aliases = serde_json::to_string(&a.aliases).unwrap_or_else(|_| "[]".into());
+        let existing: Option<(i64, bool)> = tx
+            .query_row(
+                "SELECT id, name_set_by_user FROM rooms WHERE source_id = ?1 AND external_id = ?2",
+                params![source, a.external_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let id = match existing {
+            Some((id, user_named)) => {
+                if user_named {
+                    tx.execute("UPDATE rooms SET floor = ?2 WHERE id = ?1", params![id, a.floor])?;
+                } else {
+                    tx.execute(
+                        "UPDATE rooms SET name = ?2, floor = ?3, aliases = ?4 WHERE id = ?1",
+                        params![id, a.name, a.floor, aliases],
+                    )?;
+                }
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO rooms (name, floor, aliases, source_id, external_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![a.name, a.floor, aliases, source, a.external_id],
+                )?;
+                report.rooms_added += 1;
+                tx.last_insert_rowid()
+            }
+        };
+        map.insert(a.external_id.clone(), id);
+    }
+    Ok(map)
+}
+
+/// Returns (entity row id, device id, whether the entity row already existed).
+fn upsert_entity(
+    tx: &Connection,
+    source: &str,
+    e: &DiscoveredEntity,
+    rooms: &HashMap<String, i64>,
+    now: i64,
+    report: &mut SourceReport,
+) -> Result<(i64, i64, bool)> {
+    let actions = serde_json::to_string(&e.actions).unwrap_or_else(|_| "[]".into());
+    let ext_device = e.device.as_ref().map(|d| d.external_id.as_str());
+    let device_name = e.device.as_ref().map_or(e.name.as_str(), |d| d.name.as_str());
+    // The device's area wins for the device; an entity in another area than
+    // its device still lands with the device. Fall back to the entity's area.
+    let area = e.device.as_ref().and_then(|d| d.area.as_ref()).or(e.area.as_ref());
+    let room = area.and_then(|a| rooms.get(a)).copied();
+
+    let existing: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT id, device_id FROM entities WHERE source_id = ?1 AND external_id = ?2",
+            params![source, e.external_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+
+    if let Some((id, device_id)) = existing {
+        tx.execute(
+            "UPDATE entities SET name = ?2, domain = ?3, actions = ?4, external_device = ?5, present = 1 WHERE id = ?1",
+            params![id, e.name, e.domain, actions, ext_device],
+        )?;
+        tx.execute(
+            "UPDATE devices SET name = ?2 WHERE id = ?1 AND name_set_by_user = 0 AND name <> ?2",
+            params![device_id, device_name],
+        )?;
+        tx.execute(
+            "UPDATE devices SET room_id = ?2 WHERE id = ?1 AND room_set_by_user = 0 AND room_id IS NOT ?2",
+            params![device_id, room],
+        )?;
+        return Ok((id, device_id, true));
+    }
+
+    // New entity: join the device its siblings already belong to, if any.
+    let sibling_device: Option<i64> = match ext_device {
+        Some(d) => tx
+            .query_row(
+                "SELECT device_id FROM entities WHERE source_id = ?1 AND external_device = ?2 LIMIT 1",
+                params![source, d],
+                |r| r.get(0),
+            )
+            .optional()?,
+        None => None,
+    };
+    let device_id = match sibling_device {
+        Some(d) => d,
+        None => {
+            tx.execute(
+                "INSERT INTO devices (name, room_id, kind, hidden, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![device_name, room, e.domain, e.hidden, now],
+            )?;
+            report.devices_added += 1;
+            tx.last_insert_rowid()
+        }
+    };
+    tx.execute(
+        "INSERT INTO entities (device_id, source_id, external_id, external_device, name, domain, actions)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![device_id, source, e.external_id, ext_device, e.name, e.domain, actions],
+    )?;
+    report.entities_added += 1;
+    Ok((tx.last_insert_rowid(), device_id, false))
+}
+
+/// Write the state if it differs. Returns whether anything changed.
+fn write_state(tx: &Connection, entity_id: i64, s: &EntityState, now: i64) -> Result<bool> {
+    // serde_json's Map is sorted by key, so this string is canonical.
+    let attrs = serde_json::to_string(&s.attributes).unwrap_or_else(|_| "{}".into());
+    let old: Option<(String, String)> = tx
+        .query_row("SELECT value, attributes FROM state WHERE entity_id = ?1", [entity_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    match old {
+        Some((v, a)) if v == s.value && a == attrs => Ok(false),
+        Some((v, _)) => {
+            tx.execute(
+                "UPDATE state SET value = ?2, attributes = ?3, changed = ?4, updated_at = ?5 WHERE entity_id = ?1",
+                params![entity_id, s.value, attrs, s.changed, now],
+            )?;
+            let data = serde_json::json!({ "from": v, "to": s.value }).to_string();
+            tx.execute(
+                "INSERT INTO events (at, kind, entity_id, data) VALUES (?1, 'state', ?2, ?3)",
+                params![now, entity_id, data],
+            )?;
+            Ok(true)
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO state (entity_id, value, attributes, changed, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![entity_id, s.value, attrs, s.changed, now],
+            )?;
+            Ok(true)
+        }
+    }
+}
+
+fn refresh_kind(tx: &Connection, device_id: i64) -> Result<()> {
+    let mut stmt = tx.prepare_cached("SELECT domain FROM entities WHERE device_id = ?1 AND present = 1 ORDER BY id")?;
+    let domains: Vec<String> = stmt.query_map([device_id], |r| r.get(0))?.collect::<Result<_>>()?;
+    if domains.is_empty() {
+        return Ok(());
+    }
+    let kind = device_kind(domains.iter().map(String::as_str));
+    tx.execute("UPDATE devices SET kind = ?2 WHERE id = ?1 AND kind <> ?2", params![device_id, kind])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::open_in_memory;
+    use crate::home::load_home;
+    use crate::model::{DiscoveredArea, DiscoveredDevice};
+    use serde_json::json;
+
+    fn entity(id: &str, device: Option<(&str, &str)>, area: Option<&str>, value: &str) -> DiscoveredEntity {
+        DiscoveredEntity {
+            external_id: id.into(),
+            name: id.into(),
+            domain: id.split('.').next().unwrap().into(),
+            device: device.map(|(d, n)| DiscoveredDevice { external_id: d.into(), name: n.into(), area: None }),
+            area: area.map(Into::into),
+            actions: vec!["turn_on".into()],
+            hidden: false,
+            state: Some(EntityState { value: value.into(), attributes: Default::default(), changed: None }),
+        }
+    }
+
+    fn discovery(value: &str) -> Discovery {
+        Discovery {
+            areas: vec![DiscoveredArea { external_id: "office".into(), name: "Office".into(), floor: None, aliases: vec![] }],
+            entities: vec![
+                entity("light.a", Some(("dev1", "Desk")), Some("office"), value),
+                entity("switch.a", Some(("dev1", "Desk")), None, "off"),
+                entity("climate.b", None, None, "heat"),
+            ],
+        }
+    }
+
+    fn setup() -> Connection {
+        let c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        c
+    }
+
+    #[test]
+    fn first_sync_creates_rooms_devices_and_state() {
+        let mut c = setup();
+        let r = apply_discovery(&mut c, "ha_main", &discovery("on"), 100).unwrap();
+        assert_eq!((r.rooms_added, r.devices_added, r.entities_added), (1, 2, 3));
+        assert_eq!(r.states_changed, 0, "first sighting is not a change");
+
+        let home = load_home(&c).unwrap();
+        assert_eq!(home.rooms[0].name, "Office");
+        assert_eq!(home.synced_at, Some(100));
+        assert_eq!(home.devices.len(), 2);
+        // Room-assigned devices sort before unassigned ones.
+        let desk = &home.devices[0];
+        assert_eq!(desk.name, "Desk");
+        assert_eq!(desk.kind, "light", "light outranks switch");
+        assert_eq!(desk.room_id, Some(home.rooms[0].id));
+        assert_eq!(desk.entities.len(), 2);
+        assert_eq!(home.devices[1].kind, "climate");
+        assert_eq!(home.devices[1].room_id, None);
+    }
+
+    #[test]
+    fn unchanged_refresh_writes_no_events_and_changes_are_logged() {
+        let mut c = setup();
+        apply_discovery(&mut c, "ha_main", &discovery("on"), 100).unwrap();
+        let r = apply_discovery(&mut c, "ha_main", &discovery("on"), 200).unwrap();
+        assert_eq!(r, SourceReport { source: "ha_main".into(), ok: true, ..Default::default() });
+        let events: i64 = c.query_row("SELECT count(*) FROM events", [], |r| r.get(0)).unwrap();
+        assert_eq!(events, 0);
+
+        let r = apply_discovery(&mut c, "ha_main", &discovery("off"), 300).unwrap();
+        assert_eq!(r.states_changed, 1);
+        let data: String = c.query_row("SELECT data FROM events", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&data).unwrap(), json!({ "from": "on", "to": "off" }));
+    }
+
+    #[test]
+    fn vanished_entities_are_hidden_and_return_to_the_same_device() {
+        let mut c = setup();
+        apply_discovery(&mut c, "ha_main", &discovery("on"), 100).unwrap();
+        let mut d = discovery("on");
+        d.entities.retain(|e| e.external_id != "climate.b");
+        let r = apply_discovery(&mut c, "ha_main", &d, 200).unwrap();
+        assert_eq!(r.entities_removed, 1);
+        assert_eq!(load_home(&c).unwrap().devices.len(), 1);
+
+        let before: i64 = c.query_row("SELECT device_id FROM entities WHERE external_id='climate.b'", [], |r| r.get(0)).unwrap();
+        let r = apply_discovery(&mut c, "ha_main", &discovery("on"), 300).unwrap();
+        assert_eq!((r.entities_added, r.devices_added), (0, 0));
+        let after: i64 = c.query_row("SELECT device_id FROM entities WHERE external_id='climate.b'", [], |r| r.get(0)).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(load_home(&c).unwrap().devices.len(), 2);
+    }
+
+    #[test]
+    fn user_names_and_rooms_survive_a_sync() {
+        let mut c = setup();
+        apply_discovery(&mut c, "ha_main", &discovery("on"), 100).unwrap();
+        c.execute("UPDATE devices SET name = 'Reading lamp', name_set_by_user = 1, room_id = NULL, room_set_by_user = 1 WHERE name = 'Desk'", []).unwrap();
+        c.execute("UPDATE rooms SET name = 'Study', name_set_by_user = 1", []).unwrap();
+        apply_discovery(&mut c, "ha_main", &discovery("on"), 200).unwrap();
+        let home = load_home(&c).unwrap();
+        assert_eq!(home.rooms[0].name, "Study");
+        let lamp = home.devices.iter().find(|d| d.name == "Reading lamp").expect("rename kept");
+        assert_eq!(lamp.room_id, None);
+    }
+
+    #[test]
+    fn hidden_devices_stay_out_of_home() {
+        let mut c = setup();
+        let mut d = discovery("on");
+        d.entities[2].hidden = true;
+        apply_discovery(&mut c, "ha_main", &d, 100).unwrap();
+        assert_eq!(load_home(&c).unwrap().devices.len(), 1);
+    }
+
+    #[test]
+    fn old_events_are_trimmed() {
+        let mut c = setup();
+        apply_discovery(&mut c, "ha_main", &discovery("on"), 0).unwrap();
+        apply_discovery(&mut c, "ha_main", &discovery("off"), 10).unwrap();
+        assert_eq!(trim_events(&c, 10 + 31 * 86_400, DEFAULT_EVENT_DAYS).unwrap(), 1);
+    }
+}

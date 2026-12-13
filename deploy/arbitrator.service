@@ -1,0 +1,22 @@
+[Unit]
+Description=Home Arbitrator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=arbitrator
+Group=arbitrator
+EnvironmentFile=/etc/arbitrator/env
+ExecStart=/usr/local/bin/arbitrator
+WorkingDirectory=/var/lib/arbitrator
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/arbitrator
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target
