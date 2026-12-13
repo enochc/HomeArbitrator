@@ -171,7 +171,7 @@ On the Pi it runs as the `arbitrator` user under
 `/var/lib/arbitrator` and settings in `/etc/arbitrator/env`. The first install
 reuses MeatHandler's Home Assistant token (`MH_HA_TOKEN`) if there is one. It
 listens on the Pi's loopback only, so test it there:
-`ssh enoch@MeatHandler.local curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:8095/v1/home`.
+`ssh enoch@MeatHandler.local 'curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:8095/v1/home'`. Keep the single quotes: without them ssh drops the inner quotes and curl hangs.
 
 ## The voice LLM
 
