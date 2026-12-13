@@ -10,7 +10,8 @@ phone (HomeVoice app) --text--> MeatHandler /api/voice --> llama-server on the E
 
 The phone turns speech into text with Android's own recognizer and sends it to
 `https://meathandler.ddns.net:8443/api/voice`. MeatHandler
-(`../meathandler-server/src/voice.rs`) handles plain "turn on/off <device>"
+([`meathandler-server/src/voice.rs`](https://github.com/enochc/meatpi/blob/main/meathandler-server/src/voice.rs)
+in the meatpi repo) handles plain "turn on/off <device>"
 itself, sends everything else to the LLM on the NXP EVK, and calls Home
 Assistant. The reply is spoken on the phone.
 
@@ -23,7 +24,7 @@ Assistant. The reply is spoken on the phone.
 | `evk/llm-setup.sh` | Builds and installs that app, puts the model in it, and starts it. Also `status`, `restart`, `stop`. |
 | `home-assistant/arrive-leave.yaml` | Home Assistant automations for arriving and leaving home. |
 | `tools/make-icon.py` | Regenerates the launcher icon and mic drawables from one set of shapes. |
-| `tools/voice-test.sh` | End-to-end test from the Mac: lists the devices voice sees, drives a light through Home Assistant, then runs the voice path. Needs `HA_TOKEN`. |
+| `tools/voice-test.sh` | End-to-end test from the Mac: lists the devices voice sees, drives a light through Home Assistant, then runs the voice path. Needs `HA_TOKEN`, and a meatpi checkout for the server (`SERVER_DIR`, default `~/meatpi/meathandler-server`). |
 
 ## Build and install
 
