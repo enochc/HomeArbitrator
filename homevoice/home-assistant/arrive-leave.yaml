@@ -105,3 +105,57 @@ actions:
   #       data:
   #         title: "Garage door"
   #         message: "You left it open, so it's closing now."
+
+---
+# Loft fan light from BLE room presence (sensor.homevoice_room_enoch is set by
+# MeatHandler from the Pi scanners). The fan light is light.loft_fan2; change it
+# here if the entity is ever renamed.
+#
+# The fan light's remote is a toggle, so each rule only sends a command when
+# the light is in the opposite state. Home Assistant's light.turn_on/turn_off
+# on a Bond light already works from Bond's tracked state; if the light was
+# switched from its physical remote and Bond didn't notice, fix it once in the
+# Bond app ("Fix tracked state") or Home Assistant gets it backwards.
+id: homevoice_loft_light_on
+alias: "Loft light on when I enter"
+description: "Loft fan light on when Enoch walks into the loft after sunset."
+mode: single
+triggers:
+  - trigger: state
+    entity_id: sensor.homevoice_room_enoch
+    to: "Loft"
+conditions:
+  - condition: state
+    entity_id: sun.sun
+    state: below_horizon
+  - condition: state
+    entity_id: light.loft_fan2
+    state: "off"
+actions:
+  - action: light.turn_on
+    target:
+      entity_id: light.loft_fan2
+
+---
+# Off only after 30 s somewhere else, so a brief misread of the Loft scanner
+# doesn't flick the light, and only if nobody else is still in the loft.
+id: homevoice_loft_light_off
+alias: "Loft light off when I leave"
+description: "Loft fan light off 30 s after Enoch leaves the loft, unless someone else is up there."
+mode: single
+triggers:
+  - trigger: state
+    entity_id: sensor.homevoice_room_enoch
+    from: "Loft"
+    for: "00:00:30"
+conditions:
+  - condition: state
+    entity_id: light.loft_fan2
+    state: "on"
+  - condition: template
+    value_template: >-
+      {{ 'Loft' not in ((state_attr('sensor.homevoice_room', 'occupants') or {}).values() | list) }}
+actions:
+  - action: light.turn_off
+    target:
+      entity_id: light.loft_fan2

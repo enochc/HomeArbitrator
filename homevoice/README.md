@@ -66,48 +66,44 @@ evk/llm-setup.sh restart
 
 ## Rooms
 
-"Turn on the light" means the light in the room you're in. Set rooms up in the
-app under Settings > Rooms: add a room, then either
+"Turn on the light" means the light in the room you're in. Rooms correspond to
+your Home Assistant areas and device names ("Office", "Family Room"). Tapping
+the `Room: …` line (or its refresh button) on the main screen — or opening
+Settings > Rooms — opens the unified **Rooms** dialog:
 
-- **Map this room** (best): tap Start, walk slowly around the room (walls,
-  corners, where you sit), tap Complete. The app records how strongly it hears
-  each access point on your home Wi-Fi; each Velop node shows up as two or
-  three, one per band. "Map again" replaces the readings or adds to them, and
-  the room card shows the range heard from each access point.
-- **Add this Wi-Fi node**: the node the phone is connected to. Rooms near the
-  same node can't be told apart this way.
-- **Set location here**: a GPS point, the fallback.
+- **Read-only scan & closest match**: opening the dialog or tapping **Refresh
+  scan** scans your home Wi-Fi without modifying any saved room profile. It
+  shows either the matched room or the **closest match** when no room is within
+  strict threshold, along with signal distances (dB) to every mapped room.
+- **Confirm or select to save**: tapping **Confirm `<Room>` & save scan** (or
+  tapping another room in the list) sets that room as active, explains *why* a
+  different room matched if it guessed wrong, and folds the scan into the
+  selected room's profile.
+- **Compact rolling stats**: instead of keeping a growing list of raw scans,
+  each room stores one rolling `mean ± spread` (dBm) entry per access point band
+  (~250 bytes per room, fixed-size forever).
+- **Manage & sync**: expand **Manage** on any room to inspect its per-band
+  `mean ± spread`, run a **Walk map** around the room, clear its profile, or
+  delete it. **Sync rooms from Home Assistant** imports your Home Assistant
+  Areas (`GET /api/voice/rooms` on MeatHandler).
 
-Android allows an app only 4 Wi-Fi scans every 2 minutes, so mapping takes a
-reading about every 30 s. Turn off Developer options > Wi-Fi scan throttling
-to get one every couple of seconds while mapping.
+Android allows an app only 4 Wi-Fi scans every 2 minutes, so walking around
+takes a reading about every 30 s unless you turn off Developer options > Wi-Fi
+scan throttling.
 
-**Rooms on different floors.** The map compares the signal from every node at
-once, and a floor between you and a node costs it roughly 10 to 20 dB, more
-than crossing a room. So a room and the one right above it read differently.
-A node on each floor makes this more reliable. Signal strength isn't turned
-into distances: indoors that's off by meters and needs each node's exact
-position. The mapping screen reports whether your nodes support Wi-Fi RTT
-(802.11mc), which measures real distance and could be used later.
+**Rooms on different floors.** Matching compares the signal from every node and
+band on your home Wi-Fi at once, and a floor between you and a node costs it
+roughly 10 to 20 dB, more than crossing a room. So a room and the one right
+above it read differently.
 
-On each command the app tries the Wi-Fi map first (a scan takes about 2 s; one
-from the last 10 s is reused, and with throttling a result up to a minute old
-is accepted), then the connected node, then GPS (only if the fix is within 15
-m accuracy and you're within 5 m of a room's point), and sends the room along.
-A map match needs the reading to be close to the room's readings and clearly
-closer than to any other room's; otherwise the next method decides. MeatHandler adds it to commands that don't name a room ("turn on the
-light in the office"), and only if some device's name or entity id has that
-room in it, so name rooms the way the devices are named. The room used is shown
-under each reply.
+On each command the app scans your home Wi-Fi (reusing a scan from the last
+10 s, or up to a minute old if Android throttles scans) and matches against
+your room profiles. MeatHandler adds the room to commands that don't name one
+("turn on the light in the office"), and only if some device's name or entity
+id has that room in it. The room used is shown under each reply.
 
-The line under the title shows the last room found and how ("Office (Wi-Fi
-node)", "Wi-Fi map, 2.2 dB", "GPS ±8 m", or why it couldn't tell). It only updates with a command or
-when you tap its refresh button; nothing checks in the background. A check
-reads the phone's own Wi-Fi connection and GPS and sends nothing over the
-network.
-
-Android only gives apps the Wi-Fi node and GPS with precise location
-permission; the app asks when you open the Rooms screen.
+Android only shares Wi-Fi scan results and SSID with precise location
+permission; the app asks when you open the Rooms dialog.
 
 ## Arriving and leaving
 

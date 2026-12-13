@@ -1,11 +1,8 @@
 package com.enoch.homevoice
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
-import android.location.Location
-import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -13,39 +10,45 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
-import android.os.CancellationSignal
-import android.os.SystemClock
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.coroutines.resume
+import kotlin.math.round
 
 /**
- * A room the phone can recognize. [samples] is its Wi-Fi map: readings taken
- * while walking around it (see WifiMap). [nodes] are Wi-Fi access point
- * addresses the phone connects to in it; [lat]/[lon] are an optional GPS
- * point. Detection tries them in that order.
+ * A Home Assistant room recognized by its compact Wi-Fi signal stats ([bands]:
+ * rolling mean and spread in dBm per access point band across [scans] scans).
  */
 data class Room(
     val name: String,
-    val nodes: Set<String> = emptySet(),
-    val lat: Double? = null,
-    val lon: Double? = null,
-    /** How close (meters) a GPS fix must be to count as this room. */
-    val radius: Double = DEFAULT_RADIUS,
-    val samples: List<Reading> = emptyList(),
+    val bands: Map<String, BandStats> = emptyMap(),
+    val scans: Int = 0,
 ) {
-    companion object {
-        const val DEFAULT_RADIUS = 5.0
-    }
+    val isMapped: Boolean get() = bands.isNotEmpty() && scans > 0
 }
 
-/** Where the phone thinks it is, how it decided, and the Wi-Fi map scores if it checked them. */
-data class RoomGuess(val room: String?, val how: String, val detail: String = "")
+/**
+ * Where the phone thinks it is, the closest candidate when no room matched
+ * within strict tolerance, and the scan details so the user can confirm or
+ * pick another room to save the scan.
+ */
+data class RoomGuess(
+    val room: String?,
+    val how: String,
+    val closest: WifiMap.Score? = null,
+    val detail: String = "",
+    val scores: List<WifiMap.Score> = emptyList(),
+    val reading: Reading = emptyMap(),
+    val fresh: Boolean = false,
+    val ageMs: Long = Long.MAX_VALUE,
+    val trustedNetwork: Boolean = false,
+)
 
-/** Rooms are kept as JSON in the app's preferences. */
+/**
+ * Rooms are kept as compact JSON in the app's preferences: one [BandStats] per
+ * access point band per room. Legacy `samples` arrays are migrated automatically
+ * on load.
+ */
 class RoomStore(context: Context) {
     private val prefs = context.getSharedPreferences("homevoice", Context.MODE_PRIVATE)
 
@@ -53,20 +56,29 @@ class RoomStore(context: Context) {
         val a = JSONArray(prefs.getString("rooms", "[]"))
         List(a.length()) { i ->
             val o = a.getJSONObject(i)
-            val n = o.optJSONArray("nodes") ?: JSONArray()
-            Room(
-                name = o.getString("name"),
-                nodes = List(n.length()) { n.getString(it) }.toSet(),
-                lat = if (o.has("lat")) o.getDouble("lat") else null,
-                lon = if (o.has("lon")) o.getDouble("lon") else null,
-                radius = o.optDouble("radius", Room.DEFAULT_RADIUS),
-                samples = o.optJSONArray("samples")?.let { s ->
+            val name = o.getString("name")
+            val bandsObj = o.optJSONObject("bands")
+            if (bandsObj != null) {
+                val bands = bandsObj.keys().asSequence().associateWith { k ->
+                    val b = bandsObj.getJSONObject(k)
+                    BandStats(
+                        mean = b.getDouble("mean"),
+                        spread = b.optDouble("spread", BandStats.DEFAULT_SPREAD),
+                        seen = b.optInt("seen", 1),
+                    )
+                }
+                val scans = o.optInt("scans", bands.values.maxOfOrNull { it.seen } ?: 0)
+                Room(name = name, bands = bands, scans = if (bands.isEmpty()) 0 else scans.coerceAtLeast(1))
+            } else {
+                // Migrate legacy raw scan lists into compact rolling stats.
+                val legacySamples = o.optJSONArray("samples")?.let { s ->
                     List(s.length()) { j ->
                         val r = s.getJSONObject(j)
                         r.keys().asSequence().associateWith { r.getInt(it) }
                     }
-                }.orEmpty(),
-            )
+                }.orEmpty()
+                WifiMap.mergeAll(Room(name), legacySamples)
+            }
         }
     }.getOrDefault(emptyList())
 
@@ -75,11 +87,18 @@ class RoomStore(context: Context) {
         rooms.forEach { r ->
             a.put(JSONObject().apply {
                 put("name", r.name)
-                put("nodes", JSONArray(r.nodes.toList()))
-                r.lat?.let { put("lat", it) }
-                r.lon?.let { put("lon", it) }
-                put("radius", r.radius)
-                if (r.samples.isNotEmpty()) put("samples", JSONArray(r.samples.map { JSONObject(it) }))
+                if (r.isMapped) {
+                    put("scans", r.scans)
+                    put("bands", JSONObject().apply {
+                        r.bands.forEach { (id, b) ->
+                            put(id, JSONObject().apply {
+                                put("mean", round(b.mean * 10.0) / 10.0)
+                                put("spread", round(b.spread * 10.0) / 10.0)
+                                put("seen", b.seen)
+                            })
+                        }
+                    })
+                }
             })
         }
         prefs.edit().putString("rooms", a.toString()).apply()
@@ -87,17 +106,15 @@ class RoomStore(context: Context) {
 }
 
 /**
- * Works out the room: the Wi-Fi map first (if any room has one), then the
- * Wi-Fi mesh node the phone is connected to, then a GPS fix near a room's
- * saved point. All need location permission (Android hides Wi-Fi addresses
- * without it). Nothing here uses the network.
+ * Recognizes the current room by comparing a Wi-Fi scan against each room's
+ * rolling signal stats. Needs location permission (Android hides Wi-Fi scan
+ * results and SSID without it). Nothing here uses the network.
  */
 class RoomLocator(private val context: Context) {
     val scanner = WifiScanner(context)
 
     private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
     private val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
-    private val locations = context.applicationContext.getSystemService(LocationManager::class.java)
 
     @Volatile private var lastWifi: WifiInfo? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
@@ -106,7 +123,7 @@ class RoomLocator(private val context: Context) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     /**
-     * On Android 12+ the access point address only comes through a network
+     * On Android 12+ the home Wi-Fi's SSID only comes through a network
      * callback that asks for location info, so keep one registered.
      */
     fun start() {
@@ -128,14 +145,6 @@ class RoomLocator(private val context: Context) {
         callback = null
     }
 
-    /** The connected Wi-Fi access point's address, lower case, or null. */
-    @Suppress("DEPRECATION")
-    fun currentNode(): String? {
-        if (!hasPermission()) return null
-        val info = lastWifi ?: wifi.connectionInfo
-        return info?.bssid?.lowercase()?.takeIf { it != "02:00:00:00:00:00" && it != "00:00:00:00:00:00" }
-    }
-
     /** The home Wi-Fi's name as scan results spell it, or null when not on Wi-Fi. */
     @Suppress("DEPRECATION")
     fun currentSsid(): String? {
@@ -144,87 +153,75 @@ class RoomLocator(private val context: Context) {
         return ssid.removeSurrounding("\"").takeIf { it.isNotEmpty() && it != "<unknown ssid>" }
     }
 
-    /** A fresh-enough location: the last fix if under 30 s old, else a new one. */
-    @SuppressLint("MissingPermission")
-    suspend fun currentLocation(timeoutMs: Long = 5_000): Location? {
-        if (!hasPermission()) return null
-        val providers = listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-            .filter { runCatching { locations.isProviderEnabled(it) }.getOrDefault(false) }
-        val recent = providers.mapNotNull { runCatching { locations.getLastKnownLocation(it) }.getOrNull() }
-            .filter { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 30_000_000_000L }
-            .minByOrNull { it.accuracy }
-        if (recent != null) return recent
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null // no getCurrentLocation before Android 11
-        val provider = providers.firstOrNull() ?: return null
-        return withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine { cont ->
-                val cancel = CancellationSignal()
-                cont.invokeOnCancellation { cancel.cancel() }
-                locations.getCurrentLocation(provider, cancel, context.mainExecutor) { cont.resume(it) }
-            }
-        }
-    }
-
-    /** Wi-Fi map first, then the Wi-Fi node, then GPS. */
-    suspend fun detect(rooms: List<Room>): RoomGuess {
-        if (rooms.isEmpty()) return RoomGuess(null, "no rooms set up")
+    /** Read-only Wi-Fi scan and room match (with closest candidate when unsure). */
+    suspend fun detect(rooms: List<Room>, fresh: Boolean = false): RoomGuess {
+        if (rooms.isEmpty() && !fresh) return RoomGuess(null, "no rooms set up")
         if (!hasPermission()) return RoomGuess(null, "location permission needed")
-        var detail = ""
-        val known = rooms.flatMap { r -> r.samples.flatMap { it.keys } }.toSet()
-        if (known.isNotEmpty()) {
-            // A scan from the last 10 s is reused; otherwise scan now (about 2 s).
-            val scan = scanner.scan(only = known, waitMs = 4_000, reuseMs = 10_000)
-            if (scan.reading.isNotEmpty() && scan.ageMs <= MAX_SCAN_AGE_MS) {
-                val m = WifiMap.match(rooms, scan.reading)
-                detail = WifiMap.describe(m.scores)
-                if (m.room != null) return RoomGuess(m.room, m.how + if (scan.fresh) "" else ", ${scan.ageMs / 1000} s old scan", detail)
-                detail = m.how + if (detail.isEmpty()) "" else " ($detail)"
-            } else {
-                detail = "no recent Wi-Fi scan"
-            }
+
+        val ssid = currentSsid()
+        val known = rooms.flatMap { it.bands.keys }.toSet()
+        if (ssid == null && known.isEmpty()) {
+            return RoomGuess(null, if (rooms.isEmpty()) "no rooms set up" else "not on Wi-Fi")
         }
-        val node = currentNode()
-        if (node != null) {
-            rooms.firstOrNull { node in it.nodes }?.let { return RoomGuess(it.name, "Wi-Fi node", detail) }
+
+        val scan = scanner.scan(
+            ssid = ssid,
+            only = if (ssid == null) known else null,
+            alsoInclude = known,
+            waitMs = 4_000,
+            reuseMs = if (fresh) 0 else 10_000,
+        )
+        val trusted = ssid != null
+        if (rooms.isEmpty()) {
+            return RoomGuess(
+                room = null,
+                how = "no rooms set up",
+                reading = scan.reading,
+                fresh = scan.fresh,
+                ageMs = scan.ageMs,
+                trustedNetwork = trusted,
+            )
         }
-        val placed = rooms.filter { it.lat != null && it.lon != null }
-        if (placed.isEmpty()) {
-            val why = when {
-                known.isNotEmpty() && node == null -> "not on Wi-Fi"
-                known.isNotEmpty() -> "Wi-Fi map unsure"
-                node == null -> "not on Wi-Fi"
-                else -> "unknown Wi-Fi node"
-            }
-            return RoomGuess(null, why, detail)
+        if (rooms.none { it.isMapped }) {
+            return RoomGuess(
+                room = null,
+                how = "no rooms mapped yet",
+                reading = scan.reading,
+                fresh = scan.fresh,
+                ageMs = scan.ageMs,
+                trustedNetwork = trusted,
+            )
         }
-        val fix = currentLocation() ?: return RoomGuess(null, "no GPS fix", detail)
-        return gpsRoom(placed, fix.latitude, fix.longitude, fix.accuracy.toDouble()).copy(detail = detail)
+        if (scan.reading.isEmpty() || scan.ageMs > MAX_SCAN_AGE_MS) {
+            val why = if (ssid == null) "not on Wi-Fi" else "no recent Wi-Fi scan"
+            return RoomGuess(
+                room = null,
+                how = why,
+                reading = scan.reading,
+                fresh = scan.fresh,
+                ageMs = scan.ageMs,
+                trustedNetwork = trusted,
+            )
+        }
+
+        val m = WifiMap.match(rooms, scan.reading, trustedNetwork = trusted)
+        val detail = WifiMap.describe(m.scores)
+        val ageSuffix = if (scan.fresh) "" else ", ${scan.ageMs / 1000}s old scan"
+        return RoomGuess(
+            room = m.room,
+            how = m.how + ageSuffix,
+            closest = m.closest,
+            detail = detail,
+            scores = m.scores,
+            reading = scan.reading,
+            fresh = scan.fresh,
+            ageMs = scan.ageMs,
+            trustedNetwork = trusted,
+        )
     }
 
     companion object {
-        /** GPS fixes worse than this can't tell rooms apart, so they're ignored. */
-        const val MAX_ACCURACY_M = 15.0
-
         /** Older scan results than this (when Android throttles scans) aren't trusted. */
         const val MAX_SCAN_AGE_MS = 60_000L
-
-        /**
-         * The nearest room whose saved point is within its radius of the fix.
-         * Pure, so it can be tested without a phone.
-         */
-        fun gpsRoom(rooms: List<Room>, lat: Double, lon: Double, accuracy: Double): RoomGuess {
-            val acc = "±${accuracy.toInt()} m"
-            if (accuracy > MAX_ACCURACY_M) return RoomGuess(null, "GPS too rough ($acc)")
-            val nearest = rooms.mapNotNull { r -> distanceM(lat, lon, r.lat ?: return@mapNotNull null, r.lon ?: return@mapNotNull null).let { r to it } }
-                .minByOrNull { it.second } ?: return RoomGuess(null, "no GPS rooms")
-            val (room, d) = nearest
-            return if (d <= room.radius) RoomGuess(room.name, "GPS $acc") else RoomGuess(null, "GPS: ${d.toInt()} m from ${room.name}")
-        }
-
-        fun distanceM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-            val out = FloatArray(1)
-            Location.distanceBetween(lat1, lon1, lat2, lon2, out)
-            return out[0].toDouble()
-        }
     }
 }
