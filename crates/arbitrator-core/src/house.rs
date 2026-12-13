@@ -88,7 +88,7 @@ pub fn import_voice_log(conn: &mut Connection, input: impl BufRead) -> std::io::
             out.unreadable += 1;
             continue;
         };
-        let (Some(heard), Some(time)) = (v["heard"].as_str(), v["time"].as_str()) else {
+        let (Some(_), Some(time)) = (v["heard"].as_str(), v["time"].as_str()) else {
             out.unreadable += 1;
             continue;
         };
@@ -96,26 +96,7 @@ pub fn import_voice_log(conn: &mut Connection, input: impl BufRead) -> std::io::
             out.unreadable += 1;
             continue;
         };
-        let inserted = tx
-            .execute(
-                "INSERT OR IGNORE INTO commands (at, time, heard, room, ok, say, source, action, entity_id, value, ms, data)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    at,
-                    time,
-                    heard,
-                    v["room"].as_str(),
-                    v["ok"].as_bool(),
-                    v["say"].as_str(),
-                    v["source"].as_str(),
-                    v["action"].as_str(),
-                    v["entity_id"].as_str().filter(|s| !s.is_empty()),
-                    v["value"].as_f64(),
-                    v["ms"].as_i64(),
-                    line.trim(),
-                ],
-            )
-            .map_err(std::io::Error::other)?;
+        let inserted = insert_command(&tx, &v, at, time, line.trim()).map_err(std::io::Error::other)?;
         if inserted == 1 {
             out.imported += 1;
         } else {
@@ -124,6 +105,31 @@ pub fn import_voice_log(conn: &mut Connection, input: impl BufRead) -> std::io::
     }
     tx.commit().map_err(std::io::Error::other)?;
     Ok(out)
+}
+
+/// Add one command to the log. `entry` has MeatHandler's voice log fields
+/// (`heard`, `room`, `ok`, `say`, `source`, `action`, `entity_id`, `value`,
+/// `ms`); `raw` is kept whole. Returns 0 if the same time and words are
+/// already there.
+pub fn insert_command(conn: &Connection, v: &Value, at: i64, time: &str, raw: &str) -> Result<usize> {
+    conn.execute(
+        "INSERT OR IGNORE INTO commands (at, time, heard, room, ok, say, source, action, entity_id, value, ms, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            at,
+            time,
+            v["heard"].as_str().unwrap_or(""),
+            v["room"].as_str(),
+            v["ok"].as_bool(),
+            v["say"].as_str(),
+            v["source"].as_str(),
+            v["action"].as_str(),
+            v["entity_id"].as_str().filter(|s| !s.is_empty()),
+            v["value"].as_f64(),
+            v["ms"].as_i64(),
+            raw,
+        ],
+    )
 }
 
 /// Unix seconds from an RFC 3339 time such as `2026-12-01T18:22:01.5-07:00`.

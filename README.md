@@ -59,15 +59,17 @@ Slint app, HomeVoice --HTTPS :8443--> MeatHandler --/v1/*--> Arbitrator (127.0.0
   rooms. Home Assistant becomes one source that feeds it. Each connector
   implements the `Connector` trait (`discover`, `execute`, optional
   `subscribe`), so a new source does not touch the core.
-- **Sync** runs on demand: once at start and on `POST /v1/refresh`. The Home
-  Assistant connector opens one websocket per refresh, reads states and the
-  area, floor, device and entity registries, and closes it. Nothing polls.
-- **MeatHandler** keeps TLS and forwards `/v1/*` to Arbitrator on localhost,
-  so there is no new port forward and no second certificate. Not wired up
-  yet; it comes with M3, when `/api/voice` is forwarded to `/v1/voice` and the
-  current app keeps working unchanged.
-- **The voice pipeline** moves into Arbitrator in M3 and builds the model's
-  prompt and grammar from the database, using Arbitrator's short device names.
+- **Sync**: discovery runs once at start and on `POST /v1/refresh`. Between
+  those, connectors that support push keep a subscription open, so state in
+  the database stays current (Home Assistant pushes `state_changed`). Nothing
+  polls, and the phone still only pulls.
+- **MeatHandler** keeps TLS and forwards `/v1/*` and the voice routes to
+  Arbitrator on localhost when `MH_ARBITRATOR_URL` is set, so there is no new
+  port forward and no second certificate, and the current app keeps working
+  unchanged.
+- **The voice pipeline** runs in Arbitrator (`/v1/voice`) and builds the
+  model's prompt and grammar from the database, using Arbitrator's device
+  names, aliases and rooms.
 - **The Slint app** replaces the HomeVoice screens in M4 (desktop) and M5
   (Android, with a thin Kotlin shell for speech, Wi-Fi scans, BLE and the
   widget).
@@ -77,7 +79,7 @@ Slint app, HomeVoice --HTTPS :8443--> MeatHandler --/v1/*--> Arbitrator (127.0.0
 
 - [x] M1: Core and sync. `curl /v1/home` returns rooms and devices with state.
 - [x] M2: Naming and data import (rename devices, aliases, facts, rules, voice log)
-- [ ] M3: Voice moved (`/v1/voice`, MeatHandler forwards `/api/voice`)
+- [x] M3: Voice moved (`/v1/voice`, MeatHandler forwards `/api/voice`)
 - [ ] M4: Desktop app
 - [ ] M5: Android app
 - [ ] M6: Second connector (Bond)
@@ -95,10 +97,10 @@ Slint app, HomeVoice --HTTPS :8443--> MeatHandler --/v1/*--> Arbitrator (127.0.0
 | `scripts/llm-build.sh` | Builds llama.cpp (llama-server, llama-bench) for the EVK or this machine and fetches the model. See [The voice LLM](#the-voice-llm). |
 | `homevoice/` | HomeVoice: the Android app, the EVK LLM app and the BLE scanners (Kotlin, Gradle, Python). See [homevoice/README.md](homevoice/README.md). |
 
-The server side of voice (`voice.rs`, `house.rs`, `weather.rs`,
-`automations.rs`, and `presence.rs` for the BLE room scanners) still runs inside MeatHandler in the
-[meatpi](https://github.com/enochc/meatpi) repo and moves here as the
-Arbitrator service is built.
+Voice runs here now. `automations.rs` and `presence.rs` (the BLE room
+scanners) still run inside MeatHandler in the
+[meatpi](https://github.com/enochc/meatpi) repo; MeatHandler looks up the
+phone's room before it forwards a voice command.
 
 ## Running it
 
@@ -115,7 +117,7 @@ All settings come from `ARB_*` environment variables; see
 [deploy/env.example](deploy/env.example). The Home Assistant token is only
 ever read from the environment.
 
-### API so far (M1 and M2)
+### API so far (M1 to M3)
 
 | Route | Auth | Purpose |
 | --- | --- | --- |
@@ -126,21 +128,26 @@ ever read from the environment.
 | `PATCH /v1/devices/{id}` | bearer | Set `name`, `aliases`, `room_id`, `hidden`. Leave a field out to keep it. `"name": null` goes back to the source's name; `"room_id": null` takes it out of any room. |
 | `PATCH /v1/rooms/{id}` | bearer | Set `name`, `aliases`, `floor`, same rules |
 | `GET`, `PUT /v1/facts` | bearer | House facts as a list, `{"facts": [...]}`, 4000 characters at most in all |
+| `POST /v1/voice` | bearer | `{"text": "...", "room": "..."}`. Runs the voice pipeline and answers with what MeatHandler's `/api/voice` did: `heard`, `room`, `ok`, `say`, `can_refresh`, `source`, `action`, `entity_id`, `value`, `gate`, `ms` |
+| `POST /v1/voice/refresh` | bearer | Refresh every source, then warm the model if the device list changed. `devices`, `added`, `removed`, `warmed` |
+| `GET /v1/voice/rooms` | bearer | Room names, `{"rooms": [...]}` |
+| `GET`, `PUT /v1/voice/facts` | bearer | The same facts as one text, a fact per line, for the phone's editor |
 
 Names, rooms, aliases and floors set through the API are never overwritten by
 sync. Everything else keeps following the source.
 
 Errors are JSON `{"code": "..."}` with stable codes (`unauthorized`,
 `refresh_busy`, `source_unreachable`, `auth_failed`, ...) that clients
-translate. The server sends no prose meant for people.
+translate. The one exception is the voice reply's `say`, the English sentence
+the phone speaks.
 
 MeatHandler's `house-facts.md`, `answer-rules.json` and `voice-log.jsonl`
 (with its rotated files) are copied in with
 `scripts/arbitrator-deploy.sh --import`, or on the Pi with
 `arbitrator import facts|rules|voice-log <file|->`. Running it again is safe:
 facts and rules are replaced and voice log lines already imported are skipped.
-MeatHandler keeps writing its own files until voice moves over in M3, so
-import again just before that.
+MeatHandler keeps writing its own files until it forwards voice here, so
+import again just before switching it over.
 
 Clients are managed from the command line on the Pi:
 `arbitrator client add <name>`, `arbitrator client list`,
@@ -148,13 +155,24 @@ Clients are managed from the command line on the Pi:
 
 ### How sync works
 
-Live state is refreshed on demand: once at start and on `POST /v1/refresh`.
-Nothing polls. The Home Assistant connector opens one websocket per refresh,
-reads `get_states` plus the area, floor, device and entity registries, and
-closes it. Home Assistant areas become rooms, Home Assistant devices group
-entities into one Arbitrator device, and config and diagnostic entities are
-skipped. Push (`subscribe_events` for `state_changed`) can be added later
-through `Connector::subscribe` without changing the API.
+Discovery runs once at start and on `POST /v1/refresh`. The Home Assistant
+connector opens one websocket per refresh, reads `get_states` plus the area,
+floor, device and entity registries, and closes it. Home Assistant areas
+become rooms, Home Assistant devices group entities into one Arbitrator
+device, and config and diagnostic entities are skipped. Besides the devices
+you control, sensors, binary sensors, `sun.sun` and weather entities come in
+too, so state questions and the sun times are answered from the database.
+
+Push keeps state current between refreshes. Any connector can offer it by
+returning true from `Connector::supports_push` and implementing `subscribe`,
+which sends `Push::Subscribed` and then one `Push::Change` per change. The
+server keeps each subscription open, reconnects with backoff (2 s doubling to
+5 minutes), writes changes in small batches, and refreshes after a reconnect
+to catch what it missed. Home Assistant's subscription is one more websocket
+with `subscribe_events` for `state_changed`; the connector drops other
+domains and changes to attributes Arbitrator does not keep before they reach
+the database. Push only updates entities Arbitrator already knows: a new
+device still needs a refresh. `ARB_HA_PUSH=0` turns it off.
 
 Each refresh is one SQLite transaction. State rows are rewritten only when a
 value or a kept attribute changes, and only those changes go to `events`,

@@ -2,7 +2,7 @@
 
 use arbitrator_connectors::{
     home_assistant::{Config, HomeAssistant},
-    Connector, ConnectorError,
+    Connector, ConnectorError, Push,
 };
 use arbitrator_core::Action;
 use futures_util::{SinkExt, StreamExt};
@@ -36,7 +36,7 @@ async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceive
             let result = match m["type"].as_str().unwrap() {
                 "get_states" => json!([
                     { "entity_id": "light.one", "state": "off", "attributes": { "friendly_name": "One" } },
-                    { "entity_id": "sensor.skip", "state": "1", "attributes": {} }
+                    { "entity_id": "update.skip", "state": "off", "attributes": {} }
                 ]),
                 "config/area_registry/list" => json!([{ "area_id": "a1", "name": "Den", "floor_id": null, "aliases": [] }]),
                 "config/floor_registry/list" => {
@@ -52,6 +52,26 @@ async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceive
                       "hidden_by": null, "disabled_by": null, "entity_category": null }
                 ]),
                 "call_service" => json!({ "context": {} }),
+                "subscribe_events" => {
+                    assert_eq!(m["event_type"], "state_changed");
+                    ws.send(send(json!({ "id": id, "type": "result", "success": true, "result": null })))
+                        .await
+                        .unwrap();
+                    let change = |eid: &str, state: &str, attrs: Value| {
+                        send(json!({ "id": id, "type": "event", "event": { "event_type": "state_changed",
+                            "data": { "entity_id": eid,
+                                      "new_state": { "entity_id": eid, "state": state, "attributes": attrs } } } }))
+                    };
+                    ws.send(change("light.one", "on", json!({ "brightness": 255 }))).await.unwrap();
+                    // Only an attribute Arbitrator drops changed: filtered out.
+                    ws.send(change("light.one", "on", json!({ "brightness": 255, "friendly_name": "One!" })))
+                        .await
+                        .unwrap();
+                    ws.send(change("update.skip", "on", json!({}))).await.unwrap();
+                    ws.send(change("sun.sun", "below_horizon", json!({ "next_rising": "t" }))).await.unwrap();
+                    let _ = ws.close(None).await;
+                    return;
+                }
                 other => panic!("unexpected command {other}"),
             };
             // An unrelated event first, as a real server might interleave.
@@ -63,7 +83,7 @@ async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceive
 }
 
 fn connector(url: String, token: &str) -> HomeAssistant {
-    HomeAssistant::new(Config { id: "ha_main".into(), url, token: token.into(), domains: vec![] })
+    HomeAssistant::new(Config { id: "ha_main".into(), url, token: token.into(), domains: vec![], push: true })
 }
 
 #[tokio::test]
@@ -112,4 +132,30 @@ async fn execute_sends_one_call_service() {
     assert_eq!(call["service"], "turn_on");
     assert_eq!(call["service_data"], json!({ "brightness_pct": 40.0 }));
     assert_eq!(call["target"], json!({ "entity_id": "light.one" }));
+}
+
+#[tokio::test]
+async fn subscribe_reports_kept_changes_until_the_connection_drops() {
+    let (url, _) = fake_ha(true).await;
+    let ha = connector(url, "good");
+    assert!(ha.supports_push());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let err = ha.subscribe(tx).await.unwrap_err();
+    assert_eq!(err.code(), "source_unreachable");
+    let mut got = Vec::new();
+    while let Ok(p) = rx.try_recv() {
+        got.push(p);
+    }
+    assert_eq!(got[0], Push::Subscribed("ha_main".into()));
+    let changes: Vec<(String, String)> = got[1..]
+        .iter()
+        .map(|p| match p {
+            Push::Change(c) => (c.external_id.clone(), c.state.value.clone()),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [("light.one".to_string(), "on".to_string()), ("sun.sun".to_string(), "below_horizon".to_string())]
+    );
 }

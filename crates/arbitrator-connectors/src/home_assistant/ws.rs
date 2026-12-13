@@ -1,5 +1,5 @@
-//! A short-lived Home Assistant websocket session: connect, authenticate,
-//! send numbered requests, read their results.
+//! A Home Assistant websocket session: connect, authenticate, send numbered
+//! requests, read their results, and read subscribed events.
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -53,6 +53,17 @@ impl Session {
                 return Err(ConnectorError::Auth);
             }
             return Err(ConnectorError::Source(format!("{code}: {}", m["error"]["message"].as_str().unwrap_or(""))));
+        }
+    }
+
+    /// Wait for the next subscribed event message. Results and pongs in
+    /// between are skipped.
+    pub async fn next_event(&mut self) -> Result<Value, ConnectorError> {
+        loop {
+            let m = self.read_json().await?;
+            if m["type"] == "event" {
+                return Ok(m);
+            }
         }
     }
 

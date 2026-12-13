@@ -5,21 +5,24 @@
 //! and closes. Nothing stays connected between refreshes, so with on-demand
 //! sync there is no traffic at all until someone asks.
 //!
-//! Push (`subscribe_events` for `state_changed`) is not wired up yet; see
-//! [`Connector::subscribe`]. The websocket session here is the piece it would
-//! reuse.
+//! Push keeps one more websocket open with `subscribe_events` for
+//! `state_changed`. Home Assistant sends every entity's changes, so the
+//! connector drops other domains and changes to attributes Arbitrator does
+//! not keep before anything reaches the server. The server writes only
+//! entities it already knows; new devices still need a refresh.
 
 mod map;
 mod ws;
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
-use arbitrator_core::{Action, Discovery, Outcome};
+use arbitrator_core::{Action, Discovery, EntityState, Outcome, StateChange};
 use async_trait::async_trait;
-use serde_json::json;
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
 
-use crate::{Connector, ConnectorError};
-pub use map::{actions_for, build_discovery, service_for, tidy_name, DEFAULT_DOMAINS};
+use crate::{Connector, ConnectorError, Push};
+pub use map::{actions_for, build_discovery, entity_state, service_for, tidy_name, wanted_domain, DEFAULT_DOMAINS};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -34,10 +37,27 @@ pub struct Config {
     pub token: String,
     /// Entity domains to bring in. Others are ignored.
     pub domains: Vec<String>,
+    /// Keep a `state_changed` subscription open.
+    pub push: bool,
 }
 
 pub struct HomeAssistant {
     cfg: Config,
+}
+
+/// The entity and its kept state from one `state_changed` event, or `None`
+/// for other events, unwanted domains and removed entities.
+pub fn pushed_state(event: &Value, domains: &[String]) -> Option<(String, EntityState)> {
+    let data = event.pointer("/event/data")?;
+    if event.pointer("/event/event_type").and_then(Value::as_str) != Some("state_changed") {
+        return None;
+    }
+    let id = data.get("entity_id")?.as_str()?;
+    if !wanted_domain(id, domains) {
+        return None;
+    }
+    let state = entity_state(data.get("new_state").filter(|s| !s.is_null())?)?;
+    Some((id.to_string(), state))
 }
 
 impl HomeAssistant {
@@ -84,6 +104,33 @@ impl HomeAssistant {
         s.close().await;
         res.map(|_| Outcome { ok: true })
     }
+
+    async fn subscribe_inner(&self, tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
+        let mut s = tokio::time::timeout(TIMEOUT, ws::Session::connect(&self.ws_url(), &self.cfg.token))
+            .await
+            .map_err(|_| ConnectorError::Unreachable("timed out".into()))??;
+        s.request(json!({ "type": "subscribe_events", "event_type": "state_changed" })).await?;
+        if tx.send(Push::Subscribed(self.cfg.id.clone())).await.is_err() {
+            return Ok(());
+        }
+        // Last state sent per entity. Home Assistant reports attribute
+        // changes Arbitrator drops (media positions, pictures); those stop here.
+        let mut last: HashMap<String, EntityState> = HashMap::new();
+        loop {
+            let event = s.next_event().await?;
+            let Some((id, state)) = pushed_state(&event, &self.cfg.domains) else { continue };
+            if last.get(&id) == Some(&state) {
+                continue;
+            }
+            last.insert(id.clone(), state.clone());
+            let change = StateChange { source: self.cfg.id.clone(), external_id: id, state };
+            if tx.send(Push::Change(change)).await.is_err() {
+                // The server stopped listening: shutting down.
+                s.close().await;
+                return Ok(());
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -107,6 +154,14 @@ impl Connector for HomeAssistant {
             .await
             .map_err(|_| ConnectorError::Unreachable("timed out".into()))?
     }
+
+    fn supports_push(&self) -> bool {
+        self.cfg.push
+    }
+
+    async fn subscribe(&self, tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
+        self.subscribe_inner(tx).await
+    }
 }
 
 #[cfg(test)]
@@ -114,7 +169,30 @@ mod tests {
     use super::*;
 
     fn ha(url: &str) -> HomeAssistant {
-        HomeAssistant::new(Config { id: "ha_main".into(), url: url.into(), token: "t".into(), domains: vec![] })
+        HomeAssistant::new(Config { id: "ha_main".into(), url: url.into(), token: "t".into(), domains: vec![], push: true })
+    }
+
+    #[test]
+    fn pushed_states_keep_wanted_domains_and_attributes() {
+        let ev = |id: &str, new_state: Value| {
+            json!({ "type": "event", "event": { "event_type": "state_changed",
+                "data": { "entity_id": id, "new_state": new_state } } })
+        };
+        let lamp = ev(
+            "light.lamp_a",
+            json!({ "entity_id": "light.lamp_a", "state": "on", "last_changed": "t1",
+                    "attributes": { "brightness": 200, "friendly_name": "Lamp A" } }),
+        );
+        let (id, st) = pushed_state(&lamp, &[]).unwrap();
+        assert_eq!(id, "light.lamp_a");
+        assert_eq!(st.value, "on");
+        assert_eq!(st.attributes.len(), 1);
+        assert_eq!(st.changed.as_deref(), Some("t1"));
+        assert!(pushed_state(&ev("update.core", json!({ "state": "off" })), &[]).is_none());
+        assert_eq!(pushed_state(&ev("sun.sun", json!({ "state": "below_horizon" })), &[]).unwrap().0, "sun.sun");
+        assert!(pushed_state(&ev("light.gone", Value::Null), &[]).is_none());
+        assert!(pushed_state(&json!({ "type": "event", "event": { "event_type": "call_service", "data": {} } }), &[])
+            .is_none());
     }
 
     #[test]

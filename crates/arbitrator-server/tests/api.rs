@@ -58,7 +58,7 @@ fn setup() -> (Router, Arc<App>, Arc<Fake>, String) {
     let conn = db::open_in_memory().unwrap();
     let token = clients::add_client(&conn, "test", 0).unwrap();
     let fake = Arc::new(Fake { down: AtomicBool::new(false) });
-    let app = App::new(conn, vec![fake.clone() as Arc<dyn Connector>], 30).unwrap();
+    let app = App::new(conn, vec![fake.clone() as Arc<dyn Connector>], 30, Default::default()).unwrap();
     (router(app.clone()), app, fake, token)
 }
 
