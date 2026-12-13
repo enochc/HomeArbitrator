@@ -156,11 +156,22 @@ cross build --release --target armv7-unknown-linux-gnueabihf -p arbitrator-serve
 # target/armv7-unknown-linux-gnueabihf/release/arbitrator, about 3 MB
 ```
 
-SQLite is bundled, so the binary needs nothing beyond glibc. Install it as
-`/usr/local/bin/arbitrator` with [deploy/arbitrator.service](deploy/arbitrator.service),
-an `arbitrator` system user, `/var/lib/arbitrator` for the database and
-`/etc/arbitrator/env` for settings. It uses about 6 MB resident on x86_64
-when idle.
+SQLite is bundled, so the binary needs nothing beyond glibc. To build,
+install and restart it on the MeatHandler Pi in one go (Docker running, ssh
+access to the Pi):
+
+```bash
+scripts/arbitrator-deploy.sh               # cargo test, cross build, copy, install, restart
+scripts/arbitrator-deploy.sh --token phone # make a client token on the Pi
+scripts/arbitrator-deploy.sh --logs
+```
+
+On the Pi it runs as the `arbitrator` user under
+[deploy/arbitrator.service](deploy/arbitrator.service), with the database in
+`/var/lib/arbitrator` and settings in `/etc/arbitrator/env`. The first install
+reuses MeatHandler's Home Assistant token (`MH_HA_TOKEN`) if there is one. It
+listens on the Pi's loopback only, so test it there:
+`ssh enoch@MeatHandler.local curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:8095/v1/home`.
 
 ## The voice LLM
 
