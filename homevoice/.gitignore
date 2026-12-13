@@ -1,0 +1,10 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+*.apk
+.kotlin/
+# Prebuilt llama.cpp binaries for the EVK; evk/llm-setup.sh rebuilds them
+evk/bin/
