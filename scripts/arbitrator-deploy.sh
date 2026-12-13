@@ -6,6 +6,8 @@
 #     scripts/arbitrator-deploy.sh --restart     # only restart the service
 #     scripts/arbitrator-deploy.sh --logs        # only show the recent log
 #     scripts/arbitrator-deploy.sh --token NAME  # make a client token on the Pi
+#     scripts/arbitrator-deploy.sh --import      # copy MeatHandler's house facts,
+#                                                # answer rules and voice log in
 #
 # Needs Docker running (cross builds inside a container) and ssh access to the
 # Pi. sudo on the Pi asks for your password.
@@ -29,7 +31,8 @@ while [ $# -gt 0 ]; do
     --restart) mode=restart ;;
     --logs) mode=logs ;;
     --token) mode=token; name="${2:?--token needs a client name}"; shift ;;
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --import) mode=import ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1 (try --help)" >&2; exit 2 ;;
   esac
   shift
@@ -60,6 +63,20 @@ case "$mode" in
     ssh -t "$HOST" 'sudo systemctl restart arbitrator'
     check
     exit $?
+    ;;
+  import)
+    step "Importing MeatHandler's facts, answer rules and voice log (sudo asks for your password)"
+    # Safe to repeat: facts and rules are replaced, voice log lines already
+    # imported are skipped. A missing file is left alone rather than imported
+    # as empty.
+    ssh -t "$HOST" 'sudo -v && D=/var/lib/meathandler &&
+      A="sudo -u arbitrator env ARB_DB=/var/lib/arbitrator/arbitrator.db /usr/local/bin/arbitrator import" &&
+      if sudo test -f $D/house-facts.md; then sudo cat $D/house-facts.md | $A facts -; else echo "No $D/house-facts.md"; fi &&
+      if sudo test -f $D/answer-rules.json; then sudo cat $D/answer-rules.json | $A rules -; else echo "No $D/answer-rules.json"; fi &&
+      for f in voice-log.jsonl.3 voice-log.jsonl.2 voice-log.jsonl.1 voice-log.jsonl; do
+        if sudo test -f $D/$f; then sudo cat $D/$f | $A voice-log - | sed "s/^-/$f/"; fi
+      done'
+    exit 0
     ;;
   token)
     step "Making a client token for $name (shown once)"

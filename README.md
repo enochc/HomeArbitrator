@@ -13,7 +13,7 @@ Arbitrator is gradually taking over from MeatHandler.
 
 | Service | Runs on | Lives in | Status |
 | --- | --- | --- | --- |
-| **Home Arbitrator** (`arbitrator`) | MeatHandler Pi, 10.43.1.57, `127.0.0.1:8095` | `crates/` here | M1 done: Home Assistant sync and read-only API |
+| **Home Arbitrator** (`arbitrator`) | MeatHandler Pi, 10.43.1.57, `127.0.0.1:8095` | `crates/` here | Running. M1 and M2: Home Assistant sync, naming, facts, imports |
 | **Home Assistant** | 10.43.1.77 (port 80) | its own box | In use. Talks to Control4, Zigbee and Z-Wave |
 | **MeatHandler** | MeatHandler Pi, 10.43.1.57 | [meatpi](https://github.com/enochc/meatpi) `meathandler-server/` | In use. TLS front, today's voice route, car data |
 | **Voice LLM** (llama-server) | NXP EVK, 10.43.1.211:8080 | `homevoice/evk/`, `scripts/llm-build.sh` | In use |
@@ -76,7 +76,7 @@ Slint app, HomeVoice --HTTPS :8443--> MeatHandler --/v1/*--> Arbitrator (127.0.0
 ### Milestones
 
 - [x] M1: Core and sync. `curl /v1/home` returns rooms and devices with state.
-- [ ] M2: Naming and data import (rename devices, aliases, facts, rules, voice log)
+- [x] M2: Naming and data import (rename devices, aliases, facts, rules, voice log)
 - [ ] M3: Voice moved (`/v1/voice`, MeatHandler forwards `/api/voice`)
 - [ ] M4: Desktop app
 - [ ] M5: Android app
@@ -115,17 +115,32 @@ All settings come from `ARB_*` environment variables; see
 [deploy/env.example](deploy/env.example). The Home Assistant token is only
 ever read from the environment.
 
-### API so far (M1)
+### API so far (M1 and M2)
 
 | Route | Auth | Purpose |
 | --- | --- | --- |
 | `GET /v1/health` | none | Liveness for MeatHandler or systemd checks |
-| `GET /v1/home` | bearer | Rooms, devices and current state, with an `ETag`. Send `If-None-Match` to get `304` when nothing changed. |
+| `GET /v1/home` | bearer | Rooms, devices and current state, with an `ETag`. Send `If-None-Match` to get `304` when nothing changed. `?include_hidden=true` adds hidden devices. |
 | `POST /v1/refresh` | bearer | Re-run discovery on every source and report what changed per source |
+| `GET /v1/devices/{id}` | bearer | One device, hidden or not |
+| `PATCH /v1/devices/{id}` | bearer | Set `name`, `aliases`, `room_id`, `hidden`. Leave a field out to keep it. `"name": null` goes back to the source's name; `"room_id": null` takes it out of any room. |
+| `PATCH /v1/rooms/{id}` | bearer | Set `name`, `aliases`, `floor`, same rules |
+| `GET`, `PUT /v1/facts` | bearer | House facts as a list, `{"facts": [...]}`, 4000 characters at most in all |
+
+Names, rooms, aliases and floors set through the API are never overwritten by
+sync. Everything else keeps following the source.
 
 Errors are JSON `{"code": "..."}` with stable codes (`unauthorized`,
 `refresh_busy`, `source_unreachable`, `auth_failed`, ...) that clients
 translate. The server sends no prose meant for people.
+
+MeatHandler's `house-facts.md`, `answer-rules.json` and `voice-log.jsonl`
+(with its rotated files) are copied in with
+`scripts/arbitrator-deploy.sh --import`, or on the Pi with
+`arbitrator import facts|rules|voice-log <file|->`. Running it again is safe:
+facts and rules are replaced and voice log lines already imported are skipped.
+MeatHandler keeps writing its own files until voice moves over in M3, so
+import again just before that.
 
 Clients are managed from the command line on the Pi:
 `arbitrator client add <name>`, `arbitrator client list`,

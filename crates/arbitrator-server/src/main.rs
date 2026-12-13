@@ -5,6 +5,9 @@
 //! arbitrator client add <name>    make a client token, printed once
 //! arbitrator client list
 //! arbitrator client revoke <name>
+//! arbitrator import facts <file|->       house-facts.md, replaces the facts
+//! arbitrator import rules <file|->       answer-rules.json, the answer gate
+//! arbitrator import voice-log <file|->...  voice-log.jsonl, skips what is already in
 //! ```
 //!
 //! Configuration is read from the environment; see `config.rs`.
@@ -12,7 +15,9 @@
 use std::sync::Arc;
 
 use arbitrator_connectors::{home_assistant, Connector};
-use arbitrator_core::clients;
+use std::io::Read;
+
+use arbitrator_core::{clients, house};
 use arbitrator_server::{config::Config, router, App};
 
 fn main() -> anyhow::Result<()> {
@@ -26,8 +31,11 @@ fn main() -> anyhow::Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] | ["serve"] => serve(cfg),
         ["client", rest @ ..] => client(&cfg, rest),
+        ["import", rest @ ..] => import(&cfg, rest),
         _ => {
-            eprintln!("usage: arbitrator [serve | client add <name> | client list | client revoke <name>]");
+            eprintln!(
+                "usage: arbitrator [serve | client add|list|revoke ... | import facts|rules|voice-log <file|->]"
+            );
             std::process::exit(2);
         }
     }
@@ -54,6 +62,54 @@ fn client(cfg: &Config, args: &[&str]) -> anyhow::Result<()> {
             }
         }
         _ => anyhow::bail!("usage: arbitrator client add <name> | list | revoke <name>"),
+    }
+    Ok(())
+}
+
+/// A path, or `-` for standard input.
+fn open_input(path: &str) -> anyhow::Result<Box<dyn std::io::BufRead>> {
+    use anyhow::Context;
+    Ok(if path == "-" {
+        Box::new(std::io::BufReader::new(std::io::stdin()))
+    } else {
+        let f = std::fs::File::open(path).with_context(|| format!("opening {path}"))?;
+        Box::new(std::io::BufReader::new(f))
+    })
+}
+
+fn read_all(path: &str) -> anyhow::Result<String> {
+    let mut s = String::new();
+    open_input(path)?.read_to_string(&mut s)?;
+    Ok(s)
+}
+
+fn import(cfg: &Config, args: &[&str]) -> anyhow::Result<()> {
+    let mut conn = arbitrator_core::open(&cfg.db_path)?;
+    let now = arbitrator_core::now();
+    match args {
+        ["facts", path] => {
+            let facts = house::facts_from_text(&read_all(path)?);
+            if !house::set_facts(&mut conn, &facts, now)? {
+                anyhow::bail!("the facts are over {} characters; trim them and try again", house::MAX_FACTS_CHARS);
+            }
+            println!("Imported {} facts.", facts.len());
+        }
+        ["rules", path] => {
+            let body: serde_json::Value = serde_json::from_str(&read_all(path)?)?;
+            anyhow::ensure!(body.is_object(), "expected a JSON object like answer-rules.json");
+            house::set_rule(&conn, house::ANSWER_GATE, "answer_gate", &body, now)?;
+            println!("Imported the answer gate rules.");
+        }
+        ["voice-log", paths @ ..] if !paths.is_empty() => {
+            for path in paths {
+                let r = house::import_voice_log(&mut conn, open_input(path)?)?;
+                println!(
+                    "{path}: {} imported, {} already there, {} unreadable",
+                    r.imported, r.duplicates, r.unreadable
+                );
+            }
+        }
+        _ => anyhow::bail!("usage: arbitrator import facts <file|-> | rules <file|-> | voice-log <file|->..."),
     }
     Ok(())
 }

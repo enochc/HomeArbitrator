@@ -9,15 +9,15 @@ pub mod config;
 
 use std::sync::{Arc, Mutex};
 
-use arbitrator_api::{codes, ApiError, RefreshReport, SourceReport};
+use arbitrator_api::{codes, ApiError, DevicePatch, Facts, RefreshReport, RoomPatch, SourceReport};
 use arbitrator_connectors::Connector;
-use arbitrator_core::{clients, home, sync};
+use arbitrator_core::{clients, edit, home, house, sync};
 use axum::{
-    extract::{Request, State},
+    extract::{rejection::JsonRejection, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use rusqlite::Connection;
@@ -119,6 +119,9 @@ pub fn router(app: Arc<App>) -> Router {
     let authed = Router::new()
         .route("/v1/home", get(get_home))
         .route("/v1/refresh", post(post_refresh))
+        .route("/v1/devices/{id}", get(get_device).patch(patch_device))
+        .route("/v1/rooms/{id}", patch(patch_room))
+        .route("/v1/facts", get(get_facts).put(put_facts))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
     Router::new().route("/v1/health", get(|| async { "ok" })).merge(authed).with_state(app)
 }
@@ -147,8 +150,15 @@ async fn require_token(State(app): State<Arc<App>>, req: Request, next: Next) ->
 
 /// `GET /v1/home`. Answers `304 Not Modified` when the client's `If-None-Match`
 /// matches, so an unchanged pull to refresh costs a few hundred bytes.
-async fn get_home(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    let home = match app.db(|c| home::load_home(c)).await {
+#[derive(serde::Deserialize, Default)]
+struct HomeQuery {
+    #[serde(default)]
+    include_hidden: bool,
+}
+
+async fn get_home(State(app): State<Arc<App>>, Query(q): Query<HomeQuery>, headers: HeaderMap) -> Response {
+    let include_hidden = q.include_hidden;
+    let home = match app.db(move |c| home::load_home(c, include_hidden)).await {
         Ok(h) => h,
         Err(e) => {
             tracing::error!("load home: {e:#}");
@@ -183,5 +193,89 @@ async fn post_refresh(State(app): State<Arc<App>>) -> Response {
     match app.refresh().await {
         Some(report) => Json(report).into_response(),
         None => error(StatusCode::CONFLICT, codes::REFRESH_BUSY),
+    }
+}
+
+fn internal(e: impl std::fmt::Display) -> Response {
+    tracing::error!("{e}");
+    error(StatusCode::INTERNAL_SERVER_ERROR, codes::INTERNAL)
+}
+
+fn bad_body(e: JsonRejection) -> Response {
+    tracing::debug!("bad request body: {e}");
+    error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST)
+}
+
+fn edit_error(e: edit::EditError) -> Response {
+    let status = match e {
+        edit::EditError::NotFound => StatusCode::NOT_FOUND,
+        edit::EditError::UnknownRoom | edit::EditError::EmptyName => StatusCode::UNPROCESSABLE_ENTITY,
+        edit::EditError::Db(ref err) => return internal(err),
+    };
+    error(status, e.code())
+}
+
+/// `GET /v1/devices/{id}`, hidden devices included.
+async fn get_device(State(app): State<Arc<App>>, Path(id): Path<i64>) -> Response {
+    match app.db(move |c| home::load_device(c, id)).await {
+        Ok(Some(d)) => Json(d).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, codes::NOT_FOUND),
+        Err(e) => internal(e),
+    }
+}
+
+/// `PATCH /v1/devices/{id}`: name, aliases, room, hidden. Returns the device.
+async fn patch_device(
+    State(app): State<Arc<App>>,
+    Path(id): Path<i64>,
+    body: Result<Json<DevicePatch>, JsonRejection>,
+) -> Response {
+    let Json(p) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    match app.db(move |c| Ok(edit::patch_device(c, id, &p))).await {
+        Ok(Ok(d)) => Json(d).into_response(),
+        Ok(Err(e)) => edit_error(e),
+        Err(e) => internal(e),
+    }
+}
+
+/// `PATCH /v1/rooms/{id}`: name, aliases, floor. Returns the room.
+async fn patch_room(
+    State(app): State<Arc<App>>,
+    Path(id): Path<i64>,
+    body: Result<Json<RoomPatch>, JsonRejection>,
+) -> Response {
+    let Json(p) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    match app.db(move |c| Ok(edit::patch_room(c, id, &p))).await {
+        Ok(Ok(r)) => Json(r).into_response(),
+        Ok(Err(e)) => edit_error(e),
+        Err(e) => internal(e),
+    }
+}
+
+/// `GET /v1/facts`.
+async fn get_facts(State(app): State<Arc<App>>) -> Response {
+    match app.db(|c| house::get_facts(c)).await {
+        Ok(facts) => Json(Facts { facts, max_chars: house::MAX_FACTS_CHARS }).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `PUT /v1/facts`: replace them all. `413 facts_too_long` past the limit.
+async fn put_facts(State(app): State<Arc<App>>, body: Result<Json<Facts>, JsonRejection>) -> Response {
+    let Json(f) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    let now = arbitrator_core::now();
+    match app.db(move |c| house::set_facts(c, &f.facts, now)).await {
+        Ok(true) => get_facts(State(app)).await,
+        Ok(false) => error(StatusCode::PAYLOAD_TOO_LARGE, codes::FACTS_TOO_LONG),
+        Err(e) => internal(e),
     }
 }
