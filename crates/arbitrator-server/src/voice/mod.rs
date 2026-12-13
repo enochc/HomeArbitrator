@@ -285,6 +285,15 @@ async fn put_facts(State(app): State<Arc<App>>, body: Result<Json<FactsText>, Js
 /// Run a command and log what came of it.
 fn run(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
     let out = run_inner(app, rt, heard, room);
+    tracing::info!(
+        heard,
+        room = out["room"].as_str().or(room),
+        source = out["source"].as_str().unwrap_or(""),
+        ok = out["ok"].as_bool().unwrap_or(false),
+        say = out["say"].as_str().unwrap_or(""),
+        ms = out["ms"].as_u64().unwrap_or(0),
+        "voice"
+    );
     let local = chrono::Local::now();
     let raw = out.to_string();
     if let Err(e) = db_house::insert_command(&app.lock_db(), &out, local.timestamp(), &local.to_rfc3339(), &raw) {
@@ -406,7 +415,7 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
         gate = json!(why);
     }
     let out = carry_out(app, rt, &intent, text, &snap);
-    tracing::info!(text, source, action = %intent.action, entity = %intent.entity_id, ok = out.ok, think_ms, "voice");
+    tracing::debug!(text, source, action = %intent.action, entity = %intent.entity_id, ok = out.ok, think_ms, "voice: intent");
     json!({
         "heard": heard,
         "room": room_used,
