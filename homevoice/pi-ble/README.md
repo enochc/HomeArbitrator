@@ -9,6 +9,9 @@ Turns your existing **MeatHandler Pi** (in the Office) and **Raspberry Pi Zero W
 
 ## 1. Deploy MeatHandler
 
+From the [meatpi](https://github.com/enochc/meatpi) folder, since the presence
+endpoint (`meathandler-server/src/presence.rs`) lives there:
+
 ```bash
 scripts/meathandler-deploy.sh
 ```
@@ -28,7 +31,8 @@ and the home Wi-Fi (`boss`, the 10.43.1.x network, so it can reach MeatHandler o
 `http://10.43.1.57:8080`). Recent images have no default `pi` user, so use the
 username you set.
 
-Run these on your Mac from the meatpi folder (not inside an ssh session on the Zero).
+Run these and the step 2 commands on your Mac from the HomeArbitrator folder (or
+`home-arbitrator/` inside meatpi), not inside an ssh session on the Zero).
 Get the voice token from MeatHandler, copy the scanner over, and install:
 
 ```bash
