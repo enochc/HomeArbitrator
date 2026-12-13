@@ -199,6 +199,21 @@ scripts/arbitrator-deploy.sh --token phone # make a client token on the Pi
 scripts/arbitrator-deploy.sh --logs
 ```
 
+### Switching voice over to Arbitrator
+
+1. Deploy this build and import MeatHandler's latest facts, rules and voice
+   log: `scripts/arbitrator-deploy.sh --import`.
+2. Make a token for MeatHandler: `scripts/arbitrator-deploy.sh --token meathandler`.
+3. On the Pi, add to `/etc/meathandler/env` and restart MeatHandler (with the
+   meatpi build that has `arbitrator.rs`):
+   `MH_ARBITRATOR_URL=http://127.0.0.1:8095` and `MH_ARBITRATOR_TOKEN=<that token>`.
+4. The phone app keeps working unchanged. Remove the two lines and restart
+   MeatHandler to go back.
+
+Arbitrator warms the LLM on its own (`ARB_LLM_WARM`). Until step 3,
+MeatHandler warms it too with its own prompt, so the first command after
+either one warms may be slow.
+
 On the Pi it runs as the `arbitrator` user under
 [deploy/arbitrator.service](deploy/arbitrator.service), with the database in
 `/var/lib/arbitrator` and settings in `/etc/arbitrator/env`. The first install
