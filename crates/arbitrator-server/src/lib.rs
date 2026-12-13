@@ -132,6 +132,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/devices/{id}", get(get_device).patch(patch_device))
         .route("/v1/rooms/{id}", patch(patch_room))
         .route("/v1/facts", get(get_facts).put(put_facts))
+        .route("/v1/push/traffic", get(push::get_traffic))
         .merge(voice::routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
     Router::new().route("/v1/health", get(|| async { "ok" })).merge(authed).with_state(app)

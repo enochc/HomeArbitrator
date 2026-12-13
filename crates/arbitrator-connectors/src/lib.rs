@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use arbitrator_core::{Action, Discovery, Outcome, StateChange};
+use arbitrator_core::{Action, Discovery, Outcome, SourceTraffic, StateChange};
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
@@ -33,6 +33,11 @@ pub trait Connector: Send + Sync {
     /// connection drops. Sources without push are refreshed on demand.
     async fn subscribe(&self, _tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
         Err(ConnectorError::Unsupported)
+    }
+    /// What the subscription has received so far, per entity. None for
+    /// sources without push.
+    fn traffic(&self) -> Option<SourceTraffic> {
+        None
     }
 }
 

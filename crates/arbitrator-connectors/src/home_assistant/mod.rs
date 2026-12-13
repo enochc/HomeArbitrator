@@ -16,7 +16,7 @@ mod ws;
 
 use std::{collections::HashMap, time::Duration};
 
-use arbitrator_core::{Action, Discovery, EntityState, Outcome, StateChange};
+use arbitrator_core::{Action, Discovery, EntityState, Outcome, SourceTraffic, StateChange, TrafficCounter};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -43,6 +43,7 @@ pub struct Config {
 
 pub struct HomeAssistant {
     cfg: Config,
+    traffic: TrafficCounter,
 }
 
 /// The entity and its kept state from one `state_changed` event, or `None`
@@ -62,7 +63,8 @@ pub fn pushed_state(event: &Value, domains: &[String]) -> Option<(String, Entity
 
 impl HomeAssistant {
     pub fn new(cfg: Config) -> Self {
-        Self { cfg }
+        let traffic = TrafficCounter::new(&cfg.id);
+        Self { cfg, traffic }
     }
 
     fn ws_url(&self) -> String {
@@ -117,11 +119,17 @@ impl HomeAssistant {
         // changes Arbitrator drops (media positions, pictures); those stop here.
         let mut last: HashMap<String, EntityState> = HashMap::new();
         loop {
-            let event = s.next_event().await?;
-            let Some((id, state)) = pushed_state(&event, &self.cfg.domains) else { continue };
+            let (event, bytes) = s.next_event().await?;
+            let entity = event.pointer("/event/data/entity_id").and_then(Value::as_str);
+            let Some((id, state)) = pushed_state(&event, &self.cfg.domains) else {
+                self.traffic.record(entity, bytes, false);
+                continue;
+            };
             if last.get(&id) == Some(&state) {
+                self.traffic.record(entity, bytes, false);
                 continue;
             }
+            self.traffic.record(entity, bytes, true);
             last.insert(id.clone(), state.clone());
             let change = StateChange { source: self.cfg.id.clone(), external_id: id, state };
             if tx.send(Push::Change(change)).await.is_err() {
@@ -161,6 +169,10 @@ impl Connector for HomeAssistant {
 
     async fn subscribe(&self, tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
         self.subscribe_inner(tx).await
+    }
+
+    fn traffic(&self) -> Option<SourceTraffic> {
+        self.cfg.push.then(|| self.traffic.snapshot())
     }
 }
 

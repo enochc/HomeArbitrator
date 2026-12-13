@@ -128,6 +128,7 @@ ever read from the environment.
 | `PATCH /v1/devices/{id}` | bearer | Set `name`, `aliases`, `room_id`, `hidden`. Leave a field out to keep it. `"name": null` goes back to the source's name; `"room_id": null` takes it out of any room. |
 | `PATCH /v1/rooms/{id}` | bearer | Set `name`, `aliases`, `floor`, same rules |
 | `GET`, `PUT /v1/facts` | bearer | House facts as a list, `{"facts": [...]}`, 4000 characters at most in all |
+| `GET /v1/push/traffic` | bearer | What each push subscription has received since the service started, per entity, busiest first: `received`, `bytes`, `kept` (written), `dropped` (unwanted domain, or only unkept attributes changed), `last_at`. The busiest entities of each hour are also logged as `push traffic, last hour`. |
 | `POST /v1/voice` | bearer | `{"text": "...", "room": "..."}`. Runs the voice pipeline and answers with what MeatHandler's `/api/voice` did: `heard`, `room`, `ok`, `say`, `can_refresh`, `source`, `action`, `entity_id`, `value`, `gate`, `ms` |
 | `POST /v1/voice/refresh` | bearer | Refresh every source, then warm the model if the device list changed. `devices`, `added`, `removed`, `warmed` |
 | `GET /v1/voice/rooms` | bearer | Room names, `{"rooms": [...]}` |
