@@ -1,0 +1,127 @@
+//! The HTTP API against a fake source, with no network.
+
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+use arbitrator_api::{Home, RefreshReport};
+use arbitrator_connectors::{Connector, ConnectorError};
+use arbitrator_core::{
+    clients, db, Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, Discovery, EntityState, Outcome,
+};
+use arbitrator_server::{router, App};
+use async_trait::async_trait;
+use axum::{
+    body::{to_bytes, Body},
+    http::{header, Request, StatusCode},
+    Router,
+};
+use tower::ServiceExt;
+
+struct Fake {
+    down: AtomicBool,
+}
+
+#[async_trait]
+impl Connector for Fake {
+    fn id(&self) -> &str {
+        "fake"
+    }
+    fn kind(&self) -> &'static str {
+        "fake"
+    }
+    async fn discover(&self) -> Result<Discovery, ConnectorError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(ConnectorError::Unreachable("test".into()));
+        }
+        Ok(Discovery {
+            areas: vec![DiscoveredArea { external_id: "k".into(), name: "Kitchen".into(), floor: None, aliases: vec![] }],
+            entities: vec![DiscoveredEntity {
+                external_id: "light.k".into(),
+                name: "Kitchen light".into(),
+                domain: "light".into(),
+                device: Some(DiscoveredDevice { external_id: "d".into(), name: "Kitchen light".into(), area: Some("k".into()) }),
+                area: None,
+                actions: vec!["turn_on".into(), "turn_off".into()],
+                hidden: false,
+                state: Some(EntityState { value: "on".into(), attributes: Default::default(), changed: None }),
+            }],
+        })
+    }
+    async fn execute(&self, _: &Action) -> Result<Outcome, ConnectorError> {
+        Err(ConnectorError::Unsupported)
+    }
+}
+
+fn setup() -> (Router, Arc<App>, Arc<Fake>, String) {
+    let conn = db::open_in_memory().unwrap();
+    let token = clients::add_client(&conn, "test", 0).unwrap();
+    let fake = Arc::new(Fake { down: AtomicBool::new(false) });
+    let app = App::new(conn, vec![fake.clone() as Arc<dyn Connector>], 30).unwrap();
+    (router(app.clone()), app, fake, token)
+}
+
+fn req(method: &str, uri: &str, token: Option<&str>) -> Request<Body> {
+    let mut b = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    b.body(Body::empty()).unwrap()
+}
+
+async fn body<T: serde::de::DeserializeOwned>(r: axum::response::Response) -> T {
+    serde_json::from_slice(&to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn routes_need_a_valid_token_except_health() {
+    let (r, _, _, _) = setup();
+    assert_eq!(r.clone().oneshot(req("GET", "/v1/health", None)).await.unwrap().status(), StatusCode::OK);
+    let res = r.clone().oneshot(req("GET", "/v1/home", None)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body::<serde_json::Value>(res).await["code"], "unauthorized");
+    let res = r.oneshot(req("POST", "/v1/refresh", Some("arb_nope"))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn refresh_fills_home_and_etag_saves_the_second_pull() {
+    let (r, _, _, token) = setup();
+    let empty: Home = body(r.clone().oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap()).await;
+    assert!(empty.devices.is_empty());
+
+    let res = r.clone().oneshot(req("POST", "/v1/refresh", Some(&token))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let report: RefreshReport = body(res).await;
+    assert!(report.sources[0].ok);
+    assert_eq!(report.sources[0].devices_added, 1);
+
+    let res = r.clone().oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap();
+    let etag = res.headers()[header::ETAG].to_str().unwrap().to_string();
+    let home: Home = body(res).await;
+    assert_eq!(home.rooms[0].name, "Kitchen");
+    assert_eq!(home.devices[0].name, "Kitchen light");
+    assert_eq!(home.devices[0].room_id, Some(home.rooms[0].id));
+    assert_eq!(home.devices[0].entities[0].state.as_ref().unwrap().value, "on");
+
+    let mut again = req("GET", "/v1/home", Some(&token));
+    again.headers_mut().insert(header::IF_NONE_MATCH, etag.parse().unwrap());
+    let res = r.oneshot(again).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+    assert!(to_bytes(res.into_body(), 1024).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_source_keeps_the_last_good_data() {
+    let (r, app, fake, token) = setup();
+    app.refresh().await.unwrap();
+    fake.down.store(true, Ordering::SeqCst);
+    let report: RefreshReport = body(r.clone().oneshot(req("POST", "/v1/refresh", Some(&token))).await.unwrap()).await;
+    assert!(!report.sources[0].ok);
+    assert_eq!(report.sources[0].error.as_deref(), Some("source_unreachable"));
+    let home: Home = body(r.oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap()).await;
+    assert_eq!(home.devices.len(), 1);
+    let status: String = app.db(|c| c.query_row("SELECT status FROM sources", [], |r| r.get(0))).await.unwrap();
+    assert_eq!(status, "error");
+}

@@ -1,0 +1,68 @@
+//! Sources that feed the house database.
+//!
+//! Each source implements [`Connector`]. The server holds them as
+//! `Arc<dyn Connector>` and never needs to know which kind it is, so adding a
+//! source (Bond, the Z-Wave garage controller, the BLE scanners) is a new
+//! module here plus one line where the server builds its list.
+
+use std::fmt;
+
+use arbitrator_core::{Action, Discovery, Outcome, StateChange};
+use async_trait::async_trait;
+use tokio::sync::mpsc;
+
+pub mod home_assistant;
+
+#[async_trait]
+pub trait Connector: Send + Sync {
+    /// The instance ID, e.g. `ha_main`. Stored in `sources.id`.
+    fn id(&self) -> &str;
+    /// The connector type, e.g. `home_assistant`. Stored in `sources.kind`.
+    fn kind(&self) -> &'static str;
+    /// Full list of what this source exposes. Run at start and on refresh.
+    async fn discover(&self) -> Result<Discovery, ConnectorError>;
+    /// Carry out one action on one of this source's entities.
+    async fn execute(&self, action: &Action) -> Result<Outcome, ConnectorError>;
+    /// Optional push updates. Sources without it are refreshed on demand.
+    /// Implementations that support it run until the connection drops.
+    async fn subscribe(&self, _tx: mpsc::Sender<StateChange>) -> Result<(), ConnectorError> {
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub enum ConnectorError {
+    /// Could not reach the source, or it timed out.
+    Unreachable(String),
+    /// The source refused our credentials.
+    Auth,
+    /// The source answered but not in a way we understood, or refused a request.
+    Source(String),
+    /// The action does not apply to this entity.
+    Unsupported,
+}
+
+impl ConnectorError {
+    /// Stable code for API responses and `sources.last_error`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ConnectorError::Unreachable(_) => "source_unreachable",
+            ConnectorError::Auth => "auth_failed",
+            ConnectorError::Source(_) => "source_error",
+            ConnectorError::Unsupported => "unsupported_action",
+        }
+    }
+}
+
+impl fmt::Display for ConnectorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConnectorError::Unreachable(m) => write!(f, "source unreachable: {m}"),
+            ConnectorError::Auth => write!(f, "source rejected the credentials"),
+            ConnectorError::Source(m) => write!(f, "source error: {m}"),
+            ConnectorError::Unsupported => write!(f, "action not supported for this entity"),
+        }
+    }
+}
+
+impl std::error::Error for ConnectorError {}

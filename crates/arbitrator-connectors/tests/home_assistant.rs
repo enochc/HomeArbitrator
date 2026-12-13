@@ -1,0 +1,115 @@
+//! The Home Assistant connector against a scripted fake of its websocket API.
+
+use arbitrator_connectors::{
+    home_assistant::{Config, HomeAssistant},
+    Connector, ConnectorError,
+};
+use arbitrator_core::Action;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message;
+
+/// Serve one websocket connection like Home Assistant would. Every command
+/// seen is sent back over `seen`.
+async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+        let send = |v: Value| Message::text(v.to_string());
+        ws.send(send(json!({ "type": "auth_required", "ha_version": "2026.12.0" }))).await.unwrap();
+        while let Some(Ok(Message::Text(t))) = ws.next().await {
+            let m: Value = serde_json::from_str(t.as_str()).unwrap();
+            let _ = tx.send(m.clone());
+            if m["type"] == "auth" {
+                let ok = token_ok && m["access_token"] == "good";
+                ws.send(send(json!({ "type": if ok { "auth_ok" } else { "auth_invalid" } }))).await.unwrap();
+                if !ok {
+                    return;
+                }
+                continue;
+            }
+            let id = m["id"].clone();
+            let result = match m["type"].as_str().unwrap() {
+                "get_states" => json!([
+                    { "entity_id": "light.one", "state": "off", "attributes": { "friendly_name": "One" } },
+                    { "entity_id": "sensor.skip", "state": "1", "attributes": {} }
+                ]),
+                "config/area_registry/list" => json!([{ "area_id": "a1", "name": "Den", "floor_id": null, "aliases": [] }]),
+                "config/floor_registry/list" => {
+                    // Pretend to be an older Home Assistant without floors.
+                    let err = json!({ "id": id, "type": "result", "success": false,
+                                      "error": { "code": "unknown_command", "message": "Unknown command." } });
+                    ws.send(send(err)).await.unwrap();
+                    continue;
+                }
+                "config/device_registry/list" => json!([]),
+                "config/entity_registry/list" => json!([
+                    { "entity_id": "light.one", "device_id": null, "area_id": "a1",
+                      "hidden_by": null, "disabled_by": null, "entity_category": null }
+                ]),
+                "call_service" => json!({ "context": {} }),
+                other => panic!("unexpected command {other}"),
+            };
+            // An unrelated event first, as a real server might interleave.
+            ws.send(send(json!({ "id": 999, "type": "event", "event": {} }))).await.unwrap();
+            ws.send(send(json!({ "id": id, "type": "result", "success": true, "result": result }))).await.unwrap();
+        }
+    });
+    (format!("http://{addr}"), rx)
+}
+
+fn connector(url: String, token: &str) -> HomeAssistant {
+    HomeAssistant::new(Config { id: "ha_main".into(), url, token: token.into(), domains: vec![] })
+}
+
+#[tokio::test]
+async fn discovery_reads_states_and_registries() {
+    let (url, mut seen) = fake_ha(true).await;
+    let d = connector(url, "good").discover().await.unwrap();
+    assert_eq!(d.areas.len(), 1);
+    assert_eq!(d.areas[0].name, "Den");
+    assert_eq!(d.entities.len(), 1);
+    assert_eq!(d.entities[0].external_id, "light.one");
+    assert_eq!(d.entities[0].area.as_deref(), Some("a1"));
+    assert_eq!(d.entities[0].state.as_ref().unwrap().value, "off");
+
+    let mut types = Vec::new();
+    while let Ok(m) = seen.try_recv() {
+        types.push(m["type"].as_str().unwrap().to_string());
+    }
+    assert_eq!(types[0], "auth");
+    assert!(types.contains(&"get_states".to_string()));
+}
+
+#[tokio::test]
+async fn a_bad_token_is_reported_as_auth_failure() {
+    let (url, _) = fake_ha(true).await;
+    let err = connector(url, "bad").discover().await.unwrap_err();
+    assert!(matches!(err, ConnectorError::Auth));
+    assert_eq!(err.code(), "auth_failed");
+}
+
+#[tokio::test]
+async fn an_unreachable_server_is_reported_as_such() {
+    // Port 9 on localhost has nothing listening.
+    let err = connector("http://127.0.0.1:9".into(), "good").discover().await.unwrap_err();
+    assert_eq!(err.code(), "source_unreachable");
+}
+
+#[tokio::test]
+async fn execute_sends_one_call_service() {
+    let (url, mut seen) = fake_ha(true).await;
+    let action = Action { external_id: "light.one".into(), action: "set_brightness".into(), value: Some(40.0) };
+    connector(url, "good").execute(&action).await.unwrap();
+    let _auth = seen.recv().await.unwrap();
+    let call = seen.recv().await.unwrap();
+    assert_eq!(call["type"], "call_service");
+    assert_eq!(call["domain"], "light");
+    assert_eq!(call["service"], "turn_on");
+    assert_eq!(call["service_data"], json!({ "brightness_pct": 40.0 }));
+    assert_eq!(call["target"], json!({ "entity_id": "light.one" }));
+}

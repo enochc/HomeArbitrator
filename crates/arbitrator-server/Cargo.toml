@@ -1,0 +1,29 @@
+[package]
+name = "arbitrator-server"
+description = "The Arbitrator service: HTTP API and connector runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "arbitrator"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+arbitrator-api.workspace = true
+arbitrator-connectors.workspace = true
+arbitrator-core.workspace = true
+axum.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tower = { version = "0.5", default-features = false, features = ["util"] }
+serde = { workspace = true }

@@ -1,0 +1,11 @@
+[package]
+name = "arbitrator-api"
+description = "Request and response types shared by the Arbitrator server and its clients"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
