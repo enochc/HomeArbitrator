@@ -61,6 +61,10 @@ fn main() {
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("desktop.png"));
     shot(&window, &ui, 400, 820, &dir.join("phone.png"));
+    screen.room = Some(3);
+    screen.render(&ui);
+    shot(&window, &ui, 1000, 640, &dir.join("fan.png"));
+    screen.room = Some(2);
 
     // After a merge: one lamp, two routes.
     let mut merged = sample::home();

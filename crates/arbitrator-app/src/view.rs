@@ -53,6 +53,16 @@ pub struct Tile {
     /// The light takes a white temperature (`set_color_temp`); the range in
     /// kelvin the light reports.
     pub warmth: Option<(i32, i32)>,
+    /// A light built into a device of another kind (a ceiling fan's light).
+    pub light: Option<PartLight>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PartLight {
+    pub entity_id: String,
+    pub on: bool,
+    pub level: Option<i32>,
+    pub can_dim: bool,
 }
 
 /// The house to show: the chosen one if it exists, else the first.
@@ -134,11 +144,29 @@ fn num(e: &Entity, key: &str) -> Option<f64> {
 
 pub fn tile(d: &Device) -> Tile {
     let mut t = Tile { id: d.id, name: d.name.clone(), kind: d.kind.clone(), ..Tile::default() };
-    let can = |a: &str| d.entities.iter().any(|e| e.actions.iter().any(|x| x == a));
     let Some(e) = main_entity(d) else {
         t.status = "unknown".into();
         return t;
     };
+    // Controls come from the main entity only: a fan's light must not give
+    // the fan a brightness slider. Its own controls follow below.
+    let can = |a: &str| e.actions.iter().any(|x| x == a);
+    if e.domain != "light" {
+        t.light = d
+            .entities
+            .iter()
+            .filter(|l| l.domain == "light" && l.actions.iter().any(|a| a == "turn_on"))
+            .find(|l| l.state.as_ref().is_none_or(|s| s.value != "unavailable"))
+            .map(|l| {
+                let on = l.state.as_ref().is_some_and(|s| s.value == "on");
+                PartLight {
+                    entity_id: l.id.clone(),
+                    on,
+                    level: num(l, "brightness").filter(|_| on).map(|b| (b / 255.0 * 100.0).round() as i32),
+                    can_dim: l.actions.iter().any(|a| a == "set_brightness"),
+                }
+            });
+    }
     let raw = e.state.as_ref().map(|s| s.value.as_str()).unwrap_or("unknown");
     t.can_toggle = can("turn_on") && can("turn_off") && !matches!(e.domain.as_str(), "climate" | "scene" | "script");
     t.can_dim = can("set_brightness");
@@ -336,6 +364,16 @@ mod tests {
         assert_eq!(duplicate_in(&h, &dups, 2), Some((3, "Lamp".into(), 12, "Office".into())));
         assert_eq!(duplicate_in(&h, &dups, 1), None);
         assert_eq!(hidden(&h), [(9, "Old Plug".to_string())]);
+    }
+
+    #[test]
+    fn a_fan_with_a_light_gets_both_controls() {
+        let h = home();
+        let fan = tile(h.devices.iter().find(|d| d.name == "Loft Fan").unwrap());
+        assert_eq!((fan.status.as_str(), fan.on, fan.can_dim), ("on", true, false), "the fan has no slider");
+        let light = fan.light.unwrap();
+        assert_eq!((light.entity_id.as_str(), light.on, light.level, light.can_dim), ("light.loft_fan_light", true, Some(40), true));
+        assert!(tile(h.devices.iter().find(|d| d.name == "Lamp").unwrap()).light.is_none());
     }
 
     #[test]

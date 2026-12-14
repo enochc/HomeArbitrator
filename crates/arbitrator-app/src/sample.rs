@@ -72,6 +72,16 @@ pub fn home() -> Home {
                         "max_color_temp_kelvin": 6500,
                     }),
                 ), &["hue"])]),
+            device(
+                13,
+                "Loft Fan",
+                Some(3),
+                "fan",
+                vec![
+                    entity("fan.loft", SWITCH, "on", json!({ "percentage": 66 })),
+                    entity("light.loft_fan_light", LIGHT, "on", json!({ "brightness": 102, "supported_color_modes": ["brightness"] })),
+                ],
+            ),
             // The same lamp again, through Control4: a suggested duplicate.
             device(
                 12,

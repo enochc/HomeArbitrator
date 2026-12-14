@@ -128,6 +128,11 @@ fn device_item(t: &view::Tile) -> DeviceItem {
         can_warmth: t.warmth.is_some(),
         warm_kelvin: t.warmth.map(|w| w.0).unwrap_or(0),
         cool_kelvin: t.warmth.map(|w| w.1).unwrap_or(0),
+        has_light: t.light.is_some(),
+        light_entity: t.light.as_ref().map(|l| l.entity_id.as_str()).unwrap_or("").into(),
+        light_on: t.light.as_ref().is_some_and(|l| l.on),
+        light_level: t.light.as_ref().and_then(|l| l.level).unwrap_or(0),
+        light_can_dim: t.light.as_ref().is_some_and(|l| l.can_dim),
     }
 }
 
@@ -194,11 +199,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     ui.on_device_action({
         let worker = worker.clone();
-        move |device, action, value| {
-            let value = matches!(action.as_str(), "set_brightness" | "set_temperature" | "set_volume" | "set_color" | "set_color_temp").then_some(value as f64);
+        move |device, entity, action, value| {
+            let value = matches!(action.as_str(), "set_brightness" | "set_temperature" | "set_volume" | "set_color" | "set_color_temp")
+                .then_some(value as f64);
+            let entity_id = (!entity.is_empty()).then(|| entity.to_string());
             worker.send(Command::Action {
                 device: device as i64,
-                req: ActionRequest { action: action.to_string(), value, ..Default::default() },
+                req: ActionRequest { action: action.to_string(), value, entity_id, ..Default::default() },
             });
         }
     });

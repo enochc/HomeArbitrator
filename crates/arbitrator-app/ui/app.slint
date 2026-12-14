@@ -188,7 +188,7 @@ export component AppWindow inherits Window {
     callback refresh-sources();
     callback select-house(int);
     callback select-room(int);
-    callback device-action(int, string, float);
+    callback device-action(int, string, string, float);
     callback save-settings(string, string);
     callback open-menu(int);
     callback use-route(int, string);
@@ -282,7 +282,7 @@ export component AppWindow inherits Window {
                 DeviceGrid {
                     devices: root.devices;
                     busy: root.busy;
-                    action(id, name, value) => { root.device-action(id, name, value); }
+                    action(id, entity, name, value) => { root.device-action(id, entity, name, value); }
                     menu(id) => { root.open-menu(id); }
                 }
             }
@@ -344,7 +344,7 @@ export component AppWindow inherits Window {
                     DeviceGrid {
                         devices: root.devices;
                         busy: root.busy;
-                        action(id, name, value) => { root.device-action(id, name, value); }
+                        action(id, entity, name, value) => { root.device-action(id, entity, name, value); }
                         menu(id) => { root.open-menu(id); }
                     }
                 }
