@@ -61,6 +61,75 @@ pub struct StateChange {
     pub state: EntityState,
 }
 
+/// How much push traffic one entity has caused since the subscription
+/// counters started (the service started).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EntityTraffic {
+    pub entity_id: String,
+    /// Events the source sent for it.
+    pub received: u64,
+    /// Bytes of those events as sent over the wire.
+    pub bytes: u64,
+    /// Events passed on to the database: the state or a kept attribute changed.
+    pub kept: u64,
+    /// Events dropped: unwanted domain, or only unkept attributes changed.
+    pub dropped: u64,
+    /// Unix seconds of the last event.
+    pub last_at: i64,
+}
+
+/// Push traffic for one source.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SourceTraffic {
+    pub source: String,
+    /// Unix seconds the counters started.
+    pub since: i64,
+    /// Every event the subscription read, including other event types.
+    pub events: u64,
+    pub bytes: u64,
+    /// Busiest first.
+    pub entities: Vec<EntityTraffic>,
+}
+
+/// Counters a connector keeps while subscribed. Cheap enough for every event.
+#[derive(Debug)]
+pub struct TrafficCounter {
+    source: String,
+    since: i64,
+    inner: std::sync::Mutex<(u64, u64, std::collections::HashMap<String, EntityTraffic>)>,
+}
+
+impl TrafficCounter {
+    pub fn new(source: &str) -> Self {
+        TrafficCounter { source: source.to_string(), since: crate::now(), inner: Default::default() }
+    }
+
+    /// One event of `bytes` bytes; `entity` is None for events about no entity.
+    pub fn record(&self, entity: Option<&str>, bytes: usize, kept: bool) {
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        g.0 += 1;
+        g.1 += bytes as u64;
+        if let Some(id) = entity {
+            let e = g.2.entry(id.to_string()).or_insert_with(|| EntityTraffic { entity_id: id.to_string(), ..Default::default() });
+            e.received += 1;
+            e.bytes += bytes as u64;
+            if kept {
+                e.kept += 1;
+            } else {
+                e.dropped += 1;
+            }
+            e.last_at = crate::now();
+        }
+    }
+
+    pub fn snapshot(&self) -> SourceTraffic {
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut entities: Vec<EntityTraffic> = g.2.values().cloned().collect();
+        entities.sort_by(|a, b| b.received.cmp(&a.received).then_with(|| a.entity_id.cmp(&b.entity_id)));
+        SourceTraffic { source: self.source.clone(), since: self.since, events: g.0, bytes: g.1, entities }
+    }
+}
+
 /// One command for one entity, in Arbitrator's action vocabulary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Action {

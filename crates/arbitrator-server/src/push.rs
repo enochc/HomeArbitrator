@@ -6,6 +6,10 @@
 //! a reconnect the writer refreshes, since changes made while the connection
 //! was down were missed.
 //!
+//! Each connector also counts what its subscription receives per entity
+//! (`GET /v1/push/traffic`), and once an hour the busiest entities of that
+//! hour are logged, so a chatty sensor is easy to spot.
+//!
 //! Any future connector (Bond, Z-Wave, the BLE scanners) joins by returning
 //! true from `supports_push` and implementing `subscribe`; nothing here
 //! changes.
@@ -17,10 +21,16 @@ use std::{
 };
 
 use arbitrator_connectors::{Connector, Push};
-use arbitrator_core::{sync, EntityState};
+use arbitrator_core::{sync, EntityState, SourceTraffic};
+use axum::{extract::State, response::IntoResponse, Json};
 use tokio::sync::mpsc;
 
 use crate::App;
+
+/// How often the busiest entities are logged.
+const TRAFFIC_LOG_EVERY: Duration = Duration::from_secs(3600);
+/// How many entities each hourly line names.
+const TRAFFIC_LOG_TOP: usize = 8;
 
 const FIRST_RETRY: Duration = Duration::from_secs(2);
 const MAX_RETRY: Duration = Duration::from_secs(300);
@@ -39,7 +49,51 @@ pub fn spawn(app: Arc<App>) {
     for c in pushing {
         tokio::spawn(keep_subscribed(c, tx.clone()));
     }
-    tokio::spawn(write(app, rx));
+    tokio::spawn(write(app.clone(), rx));
+    tokio::spawn(log_traffic(app));
+}
+
+/// `GET /v1/push/traffic`: per source, every entity the subscription has
+/// heard about since the service started, busiest first.
+pub async fn get_traffic(State(app): State<Arc<App>>) -> impl IntoResponse {
+    let sources: Vec<SourceTraffic> = app.connectors.iter().filter_map(|c| c.traffic()).collect();
+    Json(serde_json::json!({ "sources": sources }))
+}
+
+/// Events per entity in `now` that were not yet in `before`.
+fn hour_of(before: Option<&SourceTraffic>, now: &SourceTraffic) -> (u64, u64, Vec<(String, u64, u64)>) {
+    let prev: HashMap<&str, (u64, u64)> = before
+        .map(|b| b.entities.iter().map(|e| (e.entity_id.as_str(), (e.received, e.kept))).collect())
+        .unwrap_or_default();
+    let mut rows: Vec<(String, u64, u64)> = now
+        .entities
+        .iter()
+        .map(|e| {
+            let (r, k) = prev.get(e.entity_id.as_str()).copied().unwrap_or((0, 0));
+            (e.entity_id.clone(), e.received - r, e.kept - k)
+        })
+        .filter(|(_, r, _)| *r > 0)
+        .collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let events = now.events - before.map_or(0, |b| b.events);
+    let bytes = now.bytes - before.map_or(0, |b| b.bytes);
+    (events, bytes, rows)
+}
+
+async fn log_traffic(app: Arc<App>) {
+    let mut last: HashMap<String, SourceTraffic> = HashMap::new();
+    let mut tick = tokio::time::interval(TRAFFIC_LOG_EVERY);
+    tick.tick().await; // the first tick is immediate
+    loop {
+        tick.tick().await;
+        for now in app.connectors.iter().filter_map(|c| c.traffic()) {
+            let (events, bytes, rows) = hour_of(last.get(&now.source), &now);
+            let top: Vec<String> =
+                rows.iter().take(TRAFFIC_LOG_TOP).map(|(id, r, k)| format!("{id} {r} ({k} kept)")).collect();
+            tracing::info!(source = %now.source, events, kb = bytes / 1024, entities = rows.len(), top = %top.join(", "), "push traffic, last hour");
+            last.insert(now.source.clone(), now);
+        }
+    }
 }
 
 async fn keep_subscribed(c: Arc<dyn Connector>, tx: mpsc::Sender<Push>) {
@@ -94,5 +148,34 @@ async fn write(app: Arc<App>, mut rx: mpsc::Receiver<Push>) {
                 Err(e) => tracing::error!(%source, "push could not be saved: {e:#}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arbitrator_core::EntityTraffic;
+
+    fn t(events: u64, list: &[(&str, u64, u64)]) -> SourceTraffic {
+        SourceTraffic {
+            source: "ha".into(),
+            since: 0,
+            events,
+            bytes: events * 100,
+            entities: list
+                .iter()
+                .map(|(id, r, k)| EntityTraffic { entity_id: id.to_string(), received: *r, kept: *k, ..Default::default() })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_hour_counts_only_new_events() {
+        let before = t(10, &[("sensor.distance", 8, 2), ("light.a", 2, 2)]);
+        let now = t(25, &[("sensor.distance", 20, 3), ("light.a", 2, 2), ("sensor.new", 3, 3)]);
+        let (events, bytes, rows) = hour_of(Some(&before), &now);
+        assert_eq!((events, bytes), (15, 1500));
+        assert_eq!(rows, [("sensor.distance".to_string(), 12, 1), ("sensor.new".to_string(), 3, 3)]);
+        assert_eq!(hour_of(None, &now).2.len(), 3);
     }
 }

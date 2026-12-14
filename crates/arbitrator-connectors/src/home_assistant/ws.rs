@@ -11,6 +11,8 @@ use crate::ConnectorError;
 pub struct Session {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next_id: u64,
+    /// Size of the last message read, in bytes.
+    last_len: usize,
 }
 
 fn unreachable(e: impl std::fmt::Display) -> ConnectorError {
@@ -20,7 +22,7 @@ fn unreachable(e: impl std::fmt::Display) -> ConnectorError {
 impl Session {
     pub async fn connect(url: &str, token: &str) -> Result<Self, ConnectorError> {
         let (ws, _) = tokio_tungstenite::connect_async(url).await.map_err(unreachable)?;
-        let mut s = Session { ws, next_id: 1 };
+        let mut s = Session { ws, next_id: 1, last_len: 0 };
         let hello = s.read_json().await?;
         if hello["type"] != "auth_required" {
             return Err(ConnectorError::Source(format!("unexpected greeting: {}", hello["type"])));
@@ -56,13 +58,13 @@ impl Session {
         }
     }
 
-    /// Wait for the next subscribed event message. Results and pongs in
-    /// between are skipped.
-    pub async fn next_event(&mut self) -> Result<Value, ConnectorError> {
+    /// Wait for the next subscribed event message and its size in bytes.
+    /// Results and pongs in between are skipped.
+    pub async fn next_event(&mut self) -> Result<(Value, usize), ConnectorError> {
         loop {
             let m = self.read_json().await?;
             if m["type"] == "event" {
-                return Ok(m);
+                return Ok((m, self.last_len));
             }
         }
     }
@@ -85,9 +87,11 @@ impl Session {
                 .map_err(unreachable)?;
             match msg {
                 Message::Text(t) => {
+                    self.last_len = t.len();
                     return serde_json::from_str(t.as_str()).map_err(|e| ConnectorError::Source(e.to_string()))
                 }
                 Message::Binary(b) => {
+                    self.last_len = b.len();
                     return serde_json::from_slice(&b).map_err(|e| ConnectorError::Source(e.to_string()))
                 }
                 Message::Close(_) => return Err(ConnectorError::Unreachable("connection closed".into())),

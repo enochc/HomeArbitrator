@@ -158,4 +158,14 @@ async fn subscribe_reports_kept_changes_until_the_connection_drops() {
         changes,
         [("light.one".to_string(), "on".to_string()), ("sun.sun".to_string(), "below_horizon".to_string())]
     );
+
+    let t = ha.traffic().unwrap();
+    assert_eq!(t.events, 4);
+    assert!(t.bytes > 0);
+    let get = |id: &str| t.entities.iter().find(|e| e.entity_id == id).unwrap().clone();
+    let one = get("light.one");
+    assert_eq!((one.received, one.kept, one.dropped), (2, 1, 1));
+    assert_eq!(t.entities[0].entity_id, "light.one", "busiest first");
+    let skip = get("update.skip");
+    assert_eq!((skip.received, skip.kept, skip.dropped), (1, 0, 1));
 }
