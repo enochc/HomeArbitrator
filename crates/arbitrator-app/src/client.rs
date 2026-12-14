@@ -101,6 +101,10 @@ fn error(e: ureq::Error) -> ClientError {
             let body = res.into_string().unwrap_or_default();
             match serde_json::from_str::<ApiError>(&body) {
                 Ok(api) => ClientError::new(&api.code, format!("HTTP {status}")),
+                // Every route answers a missing thing with a JSON code, so a bare
+                // 404 means the server doesn't have the route: it is older than
+                // this app.
+                Err(_) if status == 404 => ClientError::new("server_outdated", "HTTP 404 with no code"),
                 Err(_) => ClientError::new("bad_reply", format!("HTTP {status}: {}", body.chars().take(120).collect::<String>())),
             }
         }
@@ -146,5 +150,10 @@ mod tests {
         assert_eq!(e.code, "unauthorized");
         h.join().unwrap();
         assert_eq!(Client::new("", "tok").err().unwrap().code, "no_server");
+
+        let (url, h) = serve("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        let e = Client::new(&url, "tok").unwrap().action(1, &ActionRequest { action: "turn_on".into(), ..Default::default() });
+        assert_eq!(e.err().unwrap().code, "server_outdated");
+        h.join().unwrap();
     }
 }

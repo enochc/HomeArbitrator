@@ -89,6 +89,10 @@ fn device_item(t: &view::Tile) -> DeviceItem {
         can_lock: t.can_lock,
         can_run: t.can_run,
         can_set_temp: t.can_set_temp,
+        can_color: t.can_color,
+        can_warmth: t.warmth.is_some(),
+        warm_kelvin: t.warmth.map(|w| w.0).unwrap_or(0),
+        cool_kelvin: t.warmth.map(|w| w.1).unwrap_or(0),
     }
 }
 
@@ -156,10 +160,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.on_device_action({
         let worker = worker.clone();
         move |device, action, value| {
-            let value = matches!(action.as_str(), "set_brightness" | "set_temperature" | "set_volume").then_some(value as f64);
+            let value = matches!(action.as_str(), "set_brightness" | "set_temperature" | "set_volume" | "set_color" | "set_color_temp").then_some(value as f64);
             worker.send(Command::Action {
                 device: device as i64,
-                req: ActionRequest { action: action.to_string(), value, entity_id: None },
+                req: ActionRequest { action: action.to_string(), value, ..Default::default() },
             });
         }
     });

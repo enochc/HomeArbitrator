@@ -43,7 +43,7 @@ impl Entity {
 /// The Arbitrator action for an intent, if the action fits the entity and has
 /// the number it needs.
 pub fn action_for(i: &Intent) -> Option<Action> {
-    let a = Action { external_id: i.entity_id.clone(), action: i.action.clone(), value: i.value };
+    let a = Action { external_id: i.entity_id.clone(), action: i.action.clone(), value: i.value, saturation: None };
     home_assistant::service_for(&a).map(|_| a)
 }
 

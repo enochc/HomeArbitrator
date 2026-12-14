@@ -196,11 +196,15 @@ pub struct ApiError {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActionRequest {
     /// `turn_on`, `turn_off`, `toggle`, `set_brightness` (percent),
-    /// `set_temperature` (degrees), `set_volume` (percent), `open`, `close`,
-    /// `lock`, `unlock`, `trigger`.
+    /// `set_temperature` (degrees), `set_volume` (percent), `set_color` (hue,
+    /// 0 to 360, with `saturation`), `set_color_temp` (kelvin), `open`,
+    /// `close`, `lock`, `unlock`, `trigger`.
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<f64>,
+    /// Saturation percent for `set_color`; full when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<f64>,
     /// Which of the device's entities. Left out, the one that matches the
     /// device's kind and accepts the action is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]

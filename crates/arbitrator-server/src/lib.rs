@@ -277,7 +277,7 @@ async fn post_action(
     let Some(connector) = app.connectors.iter().find(|c| c.id() == entity.source) else {
         return error(StatusCode::BAD_GATEWAY, codes::SOURCE_UNREACHABLE);
     };
-    let action = arbitrator_core::Action { external_id: entity.id.clone(), action: req.action.clone(), value: req.value };
+    let action = arbitrator_core::Action { external_id: entity.id.clone(), action: req.action.clone(), value: req.value, saturation: req.saturation };
     if let Err(e) = connector.execute(&action).await {
         tracing::warn!(device = id, entity = %entity.id, action = %req.action, "action failed: {e}");
         let status = match e {

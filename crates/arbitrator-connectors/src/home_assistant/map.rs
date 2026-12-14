@@ -46,7 +46,7 @@ pub fn ignored_entities(entities: &Value, platforms: &[String]) -> std::collecti
 /// Attributes worth keeping. Home Assistant's full attribute dump is large and
 /// changes constantly (media positions, pictures); this is what a control or a
 /// state question needs.
-const KEEP_ATTRIBUTES: [&str; 21] = [
+const KEEP_ATTRIBUTES: [&str; 25] = [
     "brightness",
     "color_mode",
     "color_temp_kelvin",
@@ -54,14 +54,18 @@ const KEEP_ATTRIBUTES: [&str; 21] = [
     "current_temperature",
     "device_class",
     "elevation",
+    "hs_color",
     "humidity",
     "hvac_action",
     "is_volume_muted",
+    "max_color_temp_kelvin",
     "media_title",
+    "min_color_temp_kelvin",
     "next_rising",
     "next_setting",
     "percentage",
     "state_class",
+    "supported_color_modes",
     "target_temp_high",
     "target_temp_low",
     "temperature",
@@ -73,7 +77,7 @@ const KEEP_ATTRIBUTES: [&str; 21] = [
 /// Arbitrator actions each domain accepts.
 pub fn actions_for(domain: &str) -> &'static [&'static str] {
     match domain {
-        "light" => &["turn_on", "turn_off", "toggle", "set_brightness"],
+        "light" => &["turn_on", "turn_off", "toggle", "set_brightness", "set_color", "set_color_temp"],
         "switch" | "fan" => &["turn_on", "turn_off", "toggle"],
         "cover" => &["open", "close"],
         "lock" => &["lock", "unlock"],
@@ -99,6 +103,14 @@ pub fn service_for(a: &Action) -> Option<(String, &'static str, Value)> {
         ("open", "cover") => ("cover", "open_cover", json!({})),
         ("close", "cover") => ("cover", "close_cover", json!({})),
         ("set_brightness", "light") => ("light", "turn_on", json!({ "brightness_pct": a.value?.clamp(0.0, 100.0) })),
+        ("set_color", "light") => {
+            let hue = a.value?.rem_euclid(360.0);
+            let sat = a.saturation.unwrap_or(100.0).clamp(0.0, 100.0);
+            ("light", "turn_on", json!({ "hs_color": [hue, sat] }))
+        }
+        ("set_color_temp", "light") => {
+            ("light", "turn_on", json!({ "color_temp_kelvin": a.value?.clamp(1000.0, 10000.0).round() }))
+        }
         ("set_temperature", "climate") => ("climate", "set_temperature", json!({ "temperature": a.value? })),
         ("set_volume", "media_player") => {
             ("media_player", "volume_set", json!({ "volume_level": (a.value? / 100.0).clamp(0.0, 1.0) }))
@@ -420,7 +432,7 @@ mod tests {
     }
 
     fn act(id: &str, action: &str, value: Option<f64>) -> Action {
-        Action { external_id: id.into(), action: action.into(), value }
+        Action { external_id: id.into(), action: action.into(), value, saturation: None }
     }
 
     #[test]
@@ -435,6 +447,15 @@ mod tests {
         );
         assert_eq!(service_for(&act("cover.c", "open", None)).unwrap().1, "open_cover");
         assert_eq!(service_for(&act("lock.front", "unlock", None)).unwrap().1, "unlock");
+        assert_eq!(
+            service_for(&act("light.l", "set_color", Some(400.0))),
+            Some(("light".into(), "turn_on", json!({ "hs_color": [40.0, 100.0] })))
+        );
+        assert_eq!(
+            service_for(&act("light.l", "set_color_temp", Some(2700.4))),
+            Some(("light".into(), "turn_on", json!({ "color_temp_kelvin": 2700.0 })))
+        );
+        assert_eq!(service_for(&act("switch.s", "set_color", Some(10.0))), None);
         assert_eq!(service_for(&act("switch.s", "toggle", None)), Some(("switch".into(), "toggle", json!({}))));
         // Actions that do not fit the domain, or lack a value, are refused.
         assert_eq!(service_for(&act("light.l", "set_volume", Some(1.0))), None);

@@ -32,7 +32,7 @@ fn room(id: i64, name: &str, floor: Option<(i64, &str)>) -> Room {
     }
 }
 
-const LIGHT: &[&str] = &["turn_on", "turn_off", "toggle", "set_brightness"];
+const LIGHT: &[&str] = &["turn_on", "turn_off", "toggle", "set_brightness", "set_color", "set_color_temp"];
 const SWITCH: &[&str] = &["turn_on", "turn_off", "toggle"];
 
 pub fn home() -> Home {
@@ -53,9 +53,19 @@ pub fn home() -> Home {
             room(4, "Garage", None),
         ],
         devices: vec![
-            device(1, "Ceiling Light", Some(1), "light", vec![entity("light.ceiling", LIGHT, "off", json!({}))]),
+            device(1, "Ceiling Light", Some(1), "light", vec![entity("light.ceiling", LIGHT, "off", json!({ "supported_color_modes": ["brightness"] }))]),
             device(2, "Range Fan", Some(1), "fan", vec![entity("fan.range", SWITCH, "on", json!({}))]),
-            device(3, "Lamp", Some(2), "light", vec![entity("light.lamp", LIGHT, "on", json!({ "brightness": 128 }))]),
+            device(3, "Lamp", Some(2), "light", vec![entity(
+                    "light.lamp",
+                    LIGHT,
+                    "on",
+                    json!({
+                        "brightness": 128,
+                        "supported_color_modes": ["color_temp", "xy"],
+                        "min_color_temp_kelvin": 2000,
+                        "max_color_temp_kelvin": 6500,
+                    }),
+                )]),
             device(
                 4,
                 "Thermostat",
