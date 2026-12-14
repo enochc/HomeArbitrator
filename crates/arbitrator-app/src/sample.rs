@@ -13,6 +13,7 @@ fn entity(id: &str, actions: &[&str], value: &str, attrs: Value) -> Entity {
         name: id.into(),
         domain,
         actions: actions.iter().map(|a| a.to_string()).collect(),
+        via: vec![],
         state: Some(State { value: value.into(), attributes, changed: None }),
     }
 }

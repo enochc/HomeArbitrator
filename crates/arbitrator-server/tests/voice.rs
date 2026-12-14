@@ -31,6 +31,7 @@ fn entity(id: &str, name: &str, domain: &str, value: &str) -> DiscoveredEntity {
         device: Some(DiscoveredDevice { external_id: id.into(), name: name.into(), area: Some("k".into()) }),
         area: None,
         actions: if domain == "light" { vec!["turn_on".into(), "turn_off".into()] } else { vec![] },
+        via: vec![],
         hidden: false,
         state: Some(EntityState { value: value.into(), attributes: Default::default(), changed: None }),
     }

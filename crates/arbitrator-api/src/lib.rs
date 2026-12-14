@@ -86,6 +86,10 @@ pub struct Entity {
     /// Actions this entity accepts, e.g. `turn_on`, `set_brightness`.
     #[serde(default)]
     pub actions: Vec<String>,
+    /// The route inside the source, e.g. `["control4", "Philips"]` for a
+    /// Hue bulb Home Assistant reaches through Control4. Empty when unknown.
+    #[serde(default)]
+    pub via: Vec<String>,
     pub state: Option<State>,
 }
 
@@ -116,6 +120,10 @@ pub struct DevicePatch {
     pub room_id: Option<Option<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// Which entity (its `id`) to use first when the device has more than
+    /// one route to the same thing, e.g. after a merge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_entity: Option<String>,
 }
 
 /// `PATCH /v1/rooms/{id}`. Leave a field out to keep it; `name: null` goes
@@ -211,6 +219,30 @@ pub struct ActionRequest {
     pub entity_id: Option<String>,
 }
 
+/// `GET /v1/duplicates`: two devices that look like one thing reached by two
+/// routes. `reason` is `same_state` (same room and kind, identical state and
+/// attributes) or `same_name` (same room, kind and name).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Duplicate {
+    pub a: i64,
+    pub b: i64,
+    pub reason: String,
+}
+
+/// `POST /v1/devices/{id}/merge`: move `from`'s entities into this device and
+/// delete `from`. `POST /v1/duplicates/dismiss` takes the same shape as
+/// [`Duplicate`] without `reason`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MergeRequest {
+    pub from: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DevicePair {
+    pub a: i64,
+    pub b: i64,
+}
+
 pub mod codes {
     pub const UNAUTHORIZED: &str = "unauthorized";
     pub const INTERNAL: &str = "internal";
@@ -225,6 +257,8 @@ pub mod codes {
     pub const FACTS_TOO_LONG: &str = "facts_too_long";
     pub const UNSUPPORTED_ACTION: &str = "unsupported_action";
     pub const UNKNOWN_FLOOR: &str = "unknown_floor";
+    pub const UNKNOWN_ENTITY: &str = "unknown_entity";
+    pub const SAME_DEVICE: &str = "same_device";
 }
 
 /// Tells a missing field (`None`) apart from an explicit `null` (`Some(None)`).

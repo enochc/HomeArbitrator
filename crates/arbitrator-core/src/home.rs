@@ -91,10 +91,11 @@ fn load_devices(conn: &Connection, only: Option<i64>, include_hidden: bool) -> R
 
     let mut stmt = conn.prepare_cached(
         "SELECT e.device_id, e.external_id, e.source_id, e.name, e.domain, e.actions,
-                s.value, s.attributes, s.changed
+                s.value, s.attributes, s.changed, e.via
          FROM entities e LEFT JOIN state s ON s.entity_id = e.id
+         JOIN devices d ON d.id = e.device_id
          WHERE e.present = 1 AND (?1 IS NULL OR e.device_id = ?1)
-         ORDER BY e.device_id, e.external_id",
+         ORDER BY e.device_id, e.id IS NOT d.preferred_entity, e.id",
     )?;
     let rows = stmt.query_map([only], |r| {
         let value: Option<String> = r.get(6)?;
@@ -120,6 +121,7 @@ fn load_devices(conn: &Connection, only: Option<i64>, include_hidden: bool) -> R
                 name: r.get(3)?,
                 domain: r.get(4)?,
                 actions: json_list(&r.get::<_, String>(5)?),
+                via: json_list(&r.get::<_, String>(9)?),
                 state,
             },
         ))

@@ -42,6 +42,8 @@ pub struct DiscoveredEntity {
     /// rules (in Home Assistant an entity's area overrides its device's).
     pub area: Option<String>,
     pub actions: Vec<String>,
+    /// The route inside the source: integration, then maker if different.
+    pub via: Vec<String>,
     /// The source hides it. New devices made only of hidden entities start hidden.
     pub hidden: bool,
     pub state: Option<EntityState>,
