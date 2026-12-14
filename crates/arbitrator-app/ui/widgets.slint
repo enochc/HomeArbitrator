@@ -87,6 +87,7 @@ export global Labels {
         if code == "source_unreachable" { return @tr("The server can't reach Home Assistant right now."); }
         if code == "auth_failed" { return @tr("Home Assistant rejected the server's token."); }
         if code == "unsupported_action" { return @tr("That device can't do that."); }
+        if code == "server_outdated" { return @tr("The server is older than this app. Update Arbitrator on the Pi with scripts/arbitrator-deploy.sh."); }
         if code == "not_found" { return @tr("That device is gone. Refresh to update the list."); }
         if code == "save_failed" { return @tr("Couldn't save to this computer's keychain. The server is used until you quit."); }
         return @tr("Something went wrong ({}).", code);
