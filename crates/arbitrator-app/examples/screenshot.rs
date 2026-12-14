@@ -61,6 +61,10 @@ fn main() {
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("desktop.png"));
     shot(&window, &ui, 400, 820, &dir.join("phone.png"));
+    shot(&window, &ui, 330, 700, &dir.join("narrow.png"));
+    ui.set_dup_choosing(true);
+    shot(&window, &ui, 1000, 640, &dir.join("choose-name.png"));
+    ui.set_dup_choosing(false);
     screen.room = Some(3);
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("fan.png"));

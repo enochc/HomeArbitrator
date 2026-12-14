@@ -241,6 +241,8 @@ pub fn merge_devices(conn: &mut Connection, into: i64, from: i64) -> Result<Devi
     )?;
     tx.execute("UPDATE entities SET device_id = ?1 WHERE device_id = ?2", params![into, from])?;
     tx.execute("DELETE FROM devices WHERE id = ?1", [from])?;
+    // A fan combined with its light is a fan, whichever was kept.
+    crate::sync::refresh_kind(&tx, into)?;
     tx.commit()?;
     load_device(conn, into)?.ok_or(EditError::NotFound)
 }
@@ -290,9 +292,28 @@ fn same_levels(x: &arbitrator_api::State, y: &arbitrator_api::State) -> bool {
     shared > 0
 }
 
+/// A ceiling fan and its light listed as two devices ("Loft Fan" and "Loft
+/// Fan Light"): one is a fan, the other a light, and their names match once
+/// the words fan and light are left out.
+fn is_fan_and_light(a: &Device, b: &Device) -> bool {
+    let kinds = [a.kind.as_str(), b.kind.as_str()];
+    if !(kinds.contains(&"fan") && kinds.contains(&"light")) {
+        return false;
+    }
+    let words = |n: &str| -> std::collections::BTreeSet<String> {
+        n.split(|c: char| !c.is_alphanumeric())
+            .map(str::to_lowercase)
+            .filter(|w| !w.is_empty() && !matches!(w.as_str(), "fan" | "fans" | "light" | "lights" | "lamp" | "the"))
+            .collect()
+    };
+    let (x, y) = (words(&a.name), words(&b.name));
+    !x.is_empty() && x == y
+}
+
 /// Device pairs that look like one thing reached two ways: same room and
 /// kind, and either the same name or an identical state with attributes
 /// (brightness, color temperature...) that would rarely match by chance.
+/// Also a fan and a light that look like parts of one fixture (`parts`).
 /// Pairs someone dismissed are left out. Visible devices only.
 pub fn find_duplicates(conn: &Connection) -> rusqlite::Result<Vec<Duplicate>> {
     let home = crate::home::load_home(conn, false)?;
@@ -309,7 +330,13 @@ pub fn find_duplicates(conn: &Connection) -> rusqlite::Result<Vec<Duplicate>> {
         home.devices.iter().filter(|d| d.room_id.is_some() && DUPLICATE_KINDS.contains(&d.kind.as_str())).collect();
     for (i, a) in devices.iter().enumerate() {
         for b in &devices[i + 1..] {
-            if a.room_id != b.room_id || a.kind != b.kind || dismissed.contains(&(a.id.min(b.id), a.id.max(b.id))) {
+            if a.room_id != b.room_id || dismissed.contains(&(a.id.min(b.id), a.id.max(b.id))) {
+                continue;
+            }
+            if a.kind != b.kind {
+                if is_fan_and_light(a, b) {
+                    out.push(Duplicate { a: a.id.min(b.id), b: a.id.max(b.id), reason: "parts".into() });
+                }
                 continue;
             }
             let reason = if a.name.eq_ignore_ascii_case(&b.name) {

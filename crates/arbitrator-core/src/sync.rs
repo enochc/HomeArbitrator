@@ -325,7 +325,7 @@ fn write_state(tx: &Connection, entity_id: i64, s: &EntityState, now: i64) -> Re
     }
 }
 
-fn refresh_kind(tx: &Connection, device_id: i64) -> Result<()> {
+pub(crate) fn refresh_kind(tx: &Connection, device_id: i64) -> Result<()> {
     let mut stmt = tx.prepare_cached("SELECT domain FROM entities WHERE device_id = ?1 AND present = 1 ORDER BY id")?;
     let domains: Vec<String> = stmt.query_map([device_id], |r| r.get(0))?.collect::<Result<_>>()?;
     if domains.is_empty() {
@@ -585,6 +585,31 @@ mod edit_tests {
         let bad = DevicePatch { preferred_entity: Some("light.nope".into()), ..Default::default() };
         assert_eq!(patch_device(&mut c, lamp, &bad).unwrap_err().code(), "unknown_entity");
         assert_eq!(merge_devices(&mut c, lamp, lamp).unwrap_err().code(), "same_device");
+    }
+
+    #[test]
+    fn a_fan_and_its_light_are_suggested_and_combine_into_a_fan() {
+        use crate::edit::{find_duplicates, merge_devices};
+        let mut c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        let mut d = two_routes("Office", 207);
+        d.entities[0].name = "Loft Fan Light".into();
+        d.entities[0].device.as_mut().unwrap().name = "Loft Fan Light".into();
+        d.entities[1].external_id = "fan.loft".into();
+        d.entities[1].domain = "fan".into();
+        d.entities[1].name = "Loft Fan".into();
+        d.entities[1].device.as_mut().unwrap().name = "Loft Fan".into();
+        apply_discovery(&mut c, "ha_main", &d, 1).unwrap();
+        let home = load_home(&c, false).unwrap();
+        let id = |n: &str| home.devices.iter().find(|d| d.name == n).unwrap().id;
+        let (light, fan) = (id("Loft Fan Light"), id("Loft Fan"));
+        let dups = find_duplicates(&c).unwrap();
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].reason, "parts");
+        // Keep the light's record: the combined device is still a fan.
+        let merged = merge_devices(&mut c, light, fan).unwrap();
+        assert_eq!(merged.kind, "fan");
+        assert_eq!(merged.entities.len(), 2);
     }
 
     #[test]

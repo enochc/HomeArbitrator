@@ -291,18 +291,41 @@ pub fn hidden(home: &Home) -> Vec<(i64, String)> {
     out
 }
 
-/// A suggested duplicate in this room, as (kept id, kept name, merged id,
-/// merged name). The older device is kept: it usually holds the route the
-/// home was first set up with.
-pub fn duplicate_in(home: &Home, dups: &[Duplicate], room: i64) -> Option<(i64, String, i64, String)> {
+#[derive(Debug, Clone, PartialEq)]
+pub struct DupView {
+    pub keep: i64,
+    pub keep_name: String,
+    pub from: i64,
+    pub from_name: String,
+    /// A fan and its light rather than one thing reached twice.
+    pub parts: bool,
+}
+
+/// A suggested duplicate in this room. By default the older device is kept
+/// (it usually holds the route the home was set up with), or the fan when
+/// it is a fan and its light. The person can pick the other name.
+pub fn duplicate_in(home: &Home, dups: &[Duplicate], room: i64) -> Option<DupView> {
     let find = |id: i64| visible(home).find(|d| d.id == id);
     dups.iter().find_map(|p| {
         let (a, b) = (find(p.a)?, find(p.b)?);
-        (a.room_id.unwrap_or(NO_ROOM) == room).then(|| {
-            let (keep, from) = if a.id < b.id { (a, b) } else { (b, a) };
-            (keep.id, keep.name.clone(), from.id, from.name.clone())
-        })
+        if a.room_id.unwrap_or(NO_ROOM) != room {
+            return None;
+        }
+        let parts = p.reason == "parts";
+        let a_first = if parts { a.kind == "fan" } else { a.id < b.id };
+        let (keep, from) = if a_first { (a, b) } else { (b, a) };
+        Some(DupView { keep: keep.id, keep_name: keep.name.clone(), from: from.id, from_name: from.name.clone(), parts })
     })
+}
+
+/// The other visible devices in a device's room, by name, for "Combine
+/// with" in the device menu.
+pub fn room_mates(home: &Home, device: i64) -> Vec<(i64, String)> {
+    let Some(room) = home.devices.iter().find(|d| d.id == device).map(|d| d.room_id) else { return vec![] };
+    let mut out: Vec<(i64, String)> =
+        visible(home).filter(|d| d.id != device && d.room_id == room).map(|d| (d.id, d.name.clone())).collect();
+    out.sort_by_key(|(_, n)| n.to_lowercase());
+    out
 }
 
 #[cfg(test)]
@@ -361,8 +384,14 @@ mod tests {
         assert!(r[0].first && !r[1].first);
 
         let dups = vec![Duplicate { a: 12, b: 3, reason: "same_state".into() }];
-        assert_eq!(duplicate_in(&h, &dups, 2), Some((3, "Lamp".into(), 12, "Office".into())));
+        let d = duplicate_in(&h, &dups, 2).unwrap();
+        assert_eq!((d.keep, d.from, d.parts), (3, 12, false));
         assert_eq!(duplicate_in(&h, &dups, 1), None);
+        // A fan and its light: the fan is kept whatever the ids.
+        let parts = vec![Duplicate { a: 8, b: 13, reason: "parts".into() }];
+        let d = duplicate_in(&h, &parts, 3).unwrap();
+        assert_eq!((d.keep, d.from, d.parts), (13, 8, true));
+        assert_eq!(room_mates(&h, 13).iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["Bedside Lamp", "Blinds"]);
         assert_eq!(hidden(&h), [(9, "Old Plug".to_string())]);
     }
 
