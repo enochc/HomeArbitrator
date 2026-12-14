@@ -5,6 +5,7 @@ members = [
     "crates/arbitrator-api",
     "crates/arbitrator-connectors",
     "crates/arbitrator-server",
+    "crates/arbitrator-app",
 ]
 
 [workspace.package]

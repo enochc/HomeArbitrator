@@ -1,0 +1,274 @@
+import { Button, Slider, Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export struct DeviceItem {
+    id: int,
+    name: string,
+    kind: string,
+    status: string,
+    level: int,
+    has-level: bool,
+    target: float,
+    has-target: bool,
+    current: float,
+    has-current: bool,
+    value: string,
+    on: bool,
+    can-toggle: bool,
+    can-dim: bool,
+    can-open-close: bool,
+    can-lock: bool,
+    can-run: bool,
+    can-set-temp: bool,
+}
+
+export struct RoomItem {
+    id: int,
+    name: string,
+    devices: int,
+    active: int,
+}
+
+export struct FloorItem {
+    name: string,
+    rooms: [RoomItem],
+}
+
+export struct HouseItem {
+    id: int,
+    name: string,
+}
+
+export global Labels {
+    // Room and floor names the server leaves empty.
+    public pure function room(name: string) -> string {
+        return name == "" ? @tr("No room") : name;
+    }
+    public pure function floor(name: string) -> string {
+        return name == "" ? @tr("Other rooms") : name;
+    }
+
+    public pure function temp(v: float) -> string {
+        return @tr("{}°", Math.round(v * 10) / 10);
+    }
+
+    public pure function status(d: DeviceItem) -> string {
+        if d.status == "on" {
+            return d.has-level ? @tr("On, {}%", d.level) : @tr("On");
+        }
+        if d.status == "off" { return @tr("Off"); }
+        if d.status == "open" {
+            return d.has-level ? @tr("Open, {}%", d.level) : @tr("Open");
+        }
+        if d.status == "closed" { return @tr("Closed"); }
+        if d.status == "opening" { return @tr("Opening"); }
+        if d.status == "closing" { return @tr("Closing"); }
+        if d.status == "locked" { return @tr("Locked"); }
+        if d.status == "unlocked" { return @tr("Unlocked"); }
+        if d.status == "scene" { return @tr("Tap to run"); }
+        if d.status == "unavailable" { return @tr("Unavailable"); }
+        if d.status == "climate" {
+            if d.has-current && d.has-target {
+                return @tr("{} now, set to {}", temp(d.current), temp(d.target));
+            }
+            return d.has-current ? @tr("{} now", temp(d.current)) : d.has-target ? @tr("Set to {}", temp(d.target)) : @tr("Unknown");
+        }
+        if d.status == "value" { return d.value; }
+        return @tr("Unknown");
+    }
+
+    // Error codes from the server and the app's client, as people read them.
+    public pure function error(code: string) -> string {
+        if code == "" { return ""; }
+        if code == "no_server" { return @tr("Add your server and token in Settings."); }
+        if code == "network" { return @tr("Can't reach the server. Check the address and your connection."); }
+        if code == "unauthorized" { return @tr("The server didn't accept this token. Make a new one and paste it in Settings."); }
+        if code == "refresh_busy" { return @tr("A refresh is already running. Try again in a moment."); }
+        if code == "source_unreachable" { return @tr("The server can't reach Home Assistant right now."); }
+        if code == "auth_failed" { return @tr("Home Assistant rejected the server's token."); }
+        if code == "unsupported_action" { return @tr("That device can't do that."); }
+        if code == "not_found" { return @tr("That device is gone. Refresh to update the list."); }
+        if code == "save_failed" { return @tr("Couldn't save to this computer's keychain. The server is used until you quit."); }
+        return @tr("Something went wrong ({}).", code);
+    }
+}
+
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 30px;
+    min-width: label.preferred-width + 24px;
+    border-radius: self.height / 2;
+    background: touch.pressed ? Theme.border : touch.has-hover ? Theme.surface-alt.brighter(20%) : Theme.surface-alt;
+    opacity: root.enabled ? 1 : 0.5;
+    label := Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DeviceTile inherits Rectangle {
+    in property <DeviceItem> device;
+    in property <bool> busy;
+    callback action(string, float);
+
+    property <bool> unavailable: device.status == "unavailable";
+
+    border-radius: Theme.radius;
+    background: device.on ? Theme.surface-alt : Theme.surface;
+    border-width: 1px;
+    border-color: device.on ? Theme.active.with-alpha(0.6) : Theme.border;
+    opacity: unavailable ? 0.6 : 1;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                Text {
+                    text: device.name;
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    text: Labels.status(device);
+                    color: device.on ? Theme.active : Theme.muted;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+            }
+            if device.can-toggle: Switch {
+                checked: device.on;
+                enabled: !unavailable && !busy;
+                toggled => { root.action(self.checked ? "turn_on" : "turn_off", 0); }
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        if device.can-dim: Slider {
+            minimum: 1;
+            maximum: 100;
+            value: device.has-level ? device.level : 0;
+            enabled: !unavailable && !busy;
+            released(v) => { root.action("set_brightness", Math.round(v)); }
+        }
+        if device.can-set-temp: HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Pill {
+                text: "−";
+                enabled: !unavailable && !busy && device.has-target;
+                clicked => { root.action("set_temperature", device.target - 0.5); }
+            }
+            Pill {
+                text: "+";
+                enabled: !unavailable && !busy && device.has-target;
+                clicked => { root.action("set_temperature", device.target + 0.5); }
+            }
+        }
+        if device.can-open-close: HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Pill { text: @tr("Open"); enabled: !unavailable && !busy; clicked => { root.action("open", 0); } }
+            Pill { text: @tr("Close"); enabled: !unavailable && !busy; clicked => { root.action("close", 0); } }
+        }
+        if device.can-lock: HorizontalLayout {
+            alignment: start;
+            Pill {
+                text: device.status == "locked" ? @tr("Unlock") : @tr("Lock");
+                enabled: !unavailable && !busy;
+                clicked => { root.action(device.status == "locked" ? "unlock" : "lock", 0); }
+            }
+        }
+        if device.can-run: HorizontalLayout {
+            alignment: start;
+            Pill { text: @tr("Run"); enabled: !busy; clicked => { root.action("turn_on", 0); } }
+        }
+    }
+}
+
+// Tiles in as many columns as fit, so one list serves phone and desktop.
+export component DeviceGrid inherits Flickable {
+    in property <[DeviceItem]> devices;
+    in property <bool> busy;
+    callback action(int, string, float);
+
+    property <int> cols: Math.max(1, Math.floor((self.width - Theme.gap) / (Theme.tile-width + Theme.gap)));
+    property <length> tile-w: (self.width - Theme.gap * (cols + 1)) / cols;
+
+    content-height: Math.ceil(devices.length / cols) * (Theme.tile-height + Theme.gap) + Theme.gap;
+
+    for d[i] in devices: DeviceTile {
+        x: Theme.gap + Math.mod(i, root.cols) * (root.tile-w + Theme.gap);
+        y: Theme.gap + Math.floor(i / root.cols) * (Theme.tile-height + Theme.gap);
+        width: root.tile-w;
+        height: Theme.tile-height;
+        device: d;
+        busy: root.busy;
+        action(name, value) => { root.action(d.id, name, value); }
+    }
+}
+
+export component RoomRow inherits Rectangle {
+    in property <RoomItem> room;
+    in property <bool> selected;
+    callback clicked();
+    height: 38px;
+    border-radius: 8px;
+    background: selected ? Theme.surface-alt : touch.has-hover ? Theme.surface : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        Text {
+            text: Labels.room(room.name);
+            color: selected ? Theme.text : Theme.muted;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if room.active > 0: Text {
+            text: room.active;
+            color: Theme.active;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component RoomChip inherits Rectangle {
+    in property <RoomItem> room;
+    in property <bool> selected;
+    callback clicked();
+    height: 34px;
+    width: label.preferred-width + 28px;
+    border-radius: self.height / 2;
+    background: selected ? Theme.accent.with-alpha(0.25) : Theme.surface;
+    border-width: 1px;
+    border-color: selected ? Theme.accent : Theme.border;
+    label := Text {
+        text: room.active > 0 ? @tr("{} · {}", Labels.room(room.name), room.active) : Labels.room(room.name);
+        color: Theme.text;
+        font-size: 14px;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}

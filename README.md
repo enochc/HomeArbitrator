@@ -19,7 +19,7 @@ Arbitrator is gradually taking over from MeatHandler.
 | **Voice LLM** (llama-server) | NXP EVK, 10.43.1.211:8080 | `homevoice/evk/`, `scripts/llm-build.sh` | In use |
 | **HomeVoice app** | Android phone | `homevoice/app/` | In use. Push-to-talk, widget, room detection |
 | **BLE room scanners** | MeatHandler Pi and Pi Zeros | `homevoice/pi-ble/` | In use. Post sightings to MeatHandler |
-| **Arbitrator app** (Slint) | Android and desktop | planned `crates/arbitrator-app` | Planned for M4 and M5 |
+| **Arbitrator app** (Slint) | Desktop now, Android in M5 | `crates/arbitrator-app` | Desktop in M4: rooms, devices and controls |
 
 ### How they connect today
 
@@ -93,6 +93,7 @@ Slint app, HomeVoice --HTTPS :8443--> MeatHandler --/v1/*--> Arbitrator (127.0.0
 | `crates/arbitrator-api` | Request and response types shared by the server and its clients. |
 | `crates/arbitrator-connectors` | The `Connector` trait and the Home Assistant connector. |
 | `crates/arbitrator-server` | The `arbitrator` binary: HTTP API and connector runtime. |
+| `crates/arbitrator-app` | The Slint app for desktop and (M5) Android. See [The app](#the-app). |
 | `deploy/` | systemd unit and an example environment file for the Pi. |
 | `scripts/llm-build.sh` | Builds llama.cpp (llama-server, llama-bench) for the EVK or this machine and fetches the model. See [The voice LLM](#the-voice-llm). |
 | `homevoice/` | HomeVoice: the Android app, the EVK LLM app and the BLE scanners (Kotlin, Gradle, Python). See [homevoice/README.md](homevoice/README.md). |
@@ -233,6 +234,38 @@ listens on the Pi's loopback only, so test it there:
 Arbitrator warms the LLM on its own (`ARB_LLM_WARM`). Until step 3,
 MeatHandler warms it too with its own prompt, so the first command after
 either one warms may be slow.
+
+## The app
+
+`crates/arbitrator-app` is one Rust library with a Slint UI. The desktop
+binary and, in M5, the Android shell load the same code:
+
+- `client.rs`: a small blocking client for `/v1`.
+- `worker.rs`: the network thread, so the UI thread never waits on a request.
+- `view.rs`: turns a `Home` into floors, rooms and device tiles. Pure and tested.
+- `secrets.rs`: keeps the server URL and token in the OS keychain.
+- `ui/`: the window. Under 640 px wide it shows room chips over one column of
+  tiles (the phone layout); wider, a room list sits beside a tile grid.
+
+It fetches the home when it opens and when you press Refresh, sending the
+last ETag so an unchanged home costs a `304`. It never polls. Controls call
+`POST /v1/devices/{id}/action` and show the state the server returns.
+"Find new devices" in Settings runs `POST /v1/refresh` first.
+
+```bash
+# Make a token for the desktop (prints it once):
+scripts/arbitrator-deploy.sh --token desktop
+
+cargo run -p arbitrator-app --release
+# Settings: server https://meathandler.ddns.net:8443 (MeatHandler forwards /v1)
+# and the token above.
+
+# Screenshots with a made-up home, no server or display needed:
+cargo run -p arbitrator-app --example screenshot -- target/shots
+```
+
+On Linux the keychain is the Secret Service (GNOME Keyring or KWallet).
+If none is running, the app still works but asks for the token each launch.
 
 ## The voice LLM
 

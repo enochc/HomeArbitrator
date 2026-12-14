@@ -1,0 +1,150 @@
+//! A small blocking client for Arbitrator's `/v1` API. It only ever runs on
+//! the worker thread (worker.rs), never on the UI thread.
+
+use std::time::Duration;
+
+use arbitrator_api::{ActionRequest, ApiError, Device, Home};
+
+/// Why a request failed. `code` values are the server's machine codes
+/// (`unauthorized`, `source_unreachable`, ...) plus three of the app's own:
+/// `network` (no answer), `bad_reply` (an answer that wasn't what the API
+/// promises) and `no_server` (no URL or token yet). The UI turns them into
+/// translated text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClientError {
+    pub code: String,
+    /// Detail for the log only; never shown as is.
+    pub detail: String,
+}
+
+impl ClientError {
+    fn new(code: &str, detail: impl ToString) -> Self {
+        ClientError { code: code.to_string(), detail: detail.to_string() }
+    }
+}
+
+pub struct Client {
+    base: String,
+    token: String,
+    agent: ureq::Agent,
+}
+
+/// What `GET /v1/home` returned.
+pub enum HomeReply {
+    Changed { home: Home, etag: Option<String> },
+    /// `304`: what the app has is current. Costs a few hundred bytes.
+    Unchanged,
+}
+
+impl Client {
+    pub fn new(base: &str, token: &str) -> Result<Self, ClientError> {
+        let base = base.trim().trim_end_matches('/').to_string();
+        if base.is_empty() || token.trim().is_empty() {
+            return Err(ClientError::new("no_server", "server URL or token missing"));
+        }
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            // Actions wait up to 2 s for the new state; leave room for that.
+            .timeout(Duration::from_secs(20))
+            .build();
+        Ok(Client { base, token: token.trim().to_string(), agent })
+    }
+
+    fn request(&self, method: &str, path: &str) -> ureq::Request {
+        self.agent
+            .request(method, &format!("{}{path}", self.base))
+            .set("Authorization", &format!("Bearer {}", self.token))
+    }
+
+    /// `GET /v1/home`, sending `etag` so an unchanged home comes back as 304.
+    pub fn home(&self, etag: Option<&str>) -> Result<HomeReply, ClientError> {
+        let mut req = self.request("GET", "/v1/home");
+        if let Some(e) = etag {
+            req = req.set("If-None-Match", e);
+        }
+        let res = req.call().map_err(error)?;
+        if res.status() == 304 {
+            return Ok(HomeReply::Unchanged);
+        }
+        let etag = res.header("etag").map(str::to_string);
+        let home = read_json(res)?;
+        Ok(HomeReply::Changed { home, etag })
+    }
+
+    /// `POST /v1/devices/{id}/action`. Returns the device after the action.
+    pub fn action(&self, device: i64, req: &ActionRequest) -> Result<Device, ClientError> {
+        let body = serde_json::to_string(req).map_err(|e| ClientError::new("bad_reply", e))?;
+        let res = self
+            .request("POST", &format!("/v1/devices/{device}/action"))
+            .set("Content-Type", "application/json")
+            .send_string(&body)
+            .map_err(error)?;
+        read_json(res)
+    }
+
+    /// `POST /v1/refresh`: have the server re-read its sources. Needed only
+    /// for new devices; state arrives by push.
+    pub fn refresh_sources(&self) -> Result<(), ClientError> {
+        self.request("POST", "/v1/refresh").call().map_err(error)?;
+        Ok(())
+    }
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(res: ureq::Response) -> Result<T, ClientError> {
+    let text = res.into_string().map_err(|e| ClientError::new("network", e))?;
+    serde_json::from_str(&text).map_err(|e| ClientError::new("bad_reply", e))
+}
+
+fn error(e: ureq::Error) -> ClientError {
+    match e {
+        ureq::Error::Status(status, res) => {
+            let body = res.into_string().unwrap_or_default();
+            match serde_json::from_str::<ApiError>(&body) {
+                Ok(api) => ClientError::new(&api.code, format!("HTTP {status}")),
+                Err(_) => ClientError::new("bad_reply", format!("HTTP {status}: {}", body.chars().take(120).collect::<String>())),
+            }
+        }
+        ureq::Error::Transport(t) => ClientError::new("network", t),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// Serve one canned HTTP reply and hand back the request it got.
+    fn serve(reply: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            s.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn unchanged_home_is_a_304_with_the_etag_sent() {
+        let (url, h) = serve("HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n");
+        let c = Client::new(&url, "tok").unwrap();
+        assert!(matches!(c.home(Some("\"abc\"")).unwrap(), HomeReply::Unchanged));
+        let req = h.join().unwrap().to_lowercase();
+        assert!(req.contains("authorization: bearer tok"));
+        assert!(req.contains("if-none-match: \"abc\""));
+    }
+
+    #[test]
+    fn server_error_codes_come_through() {
+        let (url, h) =
+            serve("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 23\r\n\r\n{\"code\":\"unauthorized\"}");
+        let e = Client::new(&url, "tok").unwrap().home(None).err().unwrap();
+        assert_eq!(e.code, "unauthorized");
+        h.join().unwrap();
+        assert_eq!(Client::new("", "tok").err().unwrap().code, "no_server");
+    }
+}
