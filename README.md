@@ -126,7 +126,11 @@ ever read from the environment.
 | `POST /v1/refresh` | bearer | Re-run discovery on every source and report what changed per source |
 | `GET /v1/devices/{id}` | bearer | One device, hidden or not |
 | `PATCH /v1/devices/{id}` | bearer | Set `name`, `aliases`, `room_id`, `hidden`. Leave a field out to keep it. `"name": null` goes back to the source's name; `"room_id": null` takes it out of any room. |
-| `PATCH /v1/rooms/{id}` | bearer | Set `name`, `aliases`, `floor`, same rules |
+| `POST /v1/devices/{id}/action` | bearer | `{"action": "turn_on", "value": 40, "entity_id": "..."}`. Runs it through the device's connector and answers with the device once the source reports the new state (2 s at most). `entity_id` is optional: the entity matching the device's kind is used. |
+| `PATCH /v1/rooms/{id}` | bearer | Set `name`, `aliases`, `floor_id`, same rules |
+| `POST /v1/floors` | bearer | Add a floor: `name`, optional `level` (0 ground, 1 up, -1 basement) and `house_id` |
+| `PATCH /v1/floors/{id}` | bearer | Set `name`, `level`. Values set here win over the source. |
+| `PATCH /v1/houses/{id}` | bearer | Rename a house |
 | `GET`, `PUT /v1/facts` | bearer | House facts as a list, `{"facts": [...]}`, 4000 characters at most in all |
 | `GET /v1/push/traffic` | bearer | What each push subscription has received since the service started, per entity, busiest first: `received`, `bytes`, `kept` (written), `dropped` (unwanted domain, or only unkept attributes changed), `last_at`. The busiest entities of each hour are also logged as `push traffic, last hour`. |
 | `POST /v1/voice` | bearer | `{"text": "...", "room": "..."}`. Runs the voice pipeline and answers with what MeatHandler's `/api/voice` did: `heard`, `room`, `ok`, `say`, `can_refresh`, `source`, `action`, `entity_id`, `value`, `gate`, `ms` |
@@ -136,6 +140,12 @@ ever read from the environment.
 
 Names, rooms, aliases and floors set through the API are never overwritten by
 sync. Everything else keeps following the source.
+
+The home is House > Floors > Rooms > Devices. Home Assistant has no house, so
+each source belongs to one (one Home Assistant is one house; there is one,
+"Home", until a second is needed). Floors come from Home Assistant's floor
+registry, with its levels, and areas become rooms on those floors. Floors a
+person adds, and rooms moved between floors, stick across syncs.
 
 Errors are JSON `{"code": "..."}` with stable codes (`unauthorized`,
 `refresh_busy`, `source_unreachable`, `auth_failed`, ...) that clients

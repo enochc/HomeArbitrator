@@ -12,7 +12,10 @@ pub mod voice;
 
 use std::sync::{Arc, Mutex};
 
-use arbitrator_api::{codes, ApiError, DevicePatch, Facts, RefreshReport, RoomPatch, SourceReport};
+use arbitrator_api::{
+    codes, ActionRequest, ApiError, Device, DevicePatch, Facts, FloorPatch, HousePatch, RefreshReport, RoomPatch,
+    SourceReport,
+};
 use arbitrator_connectors::Connector;
 use arbitrator_core::{clients, edit, home, house, sync};
 use axum::{
@@ -130,7 +133,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/home", get(get_home))
         .route("/v1/refresh", post(post_refresh))
         .route("/v1/devices/{id}", get(get_device).patch(patch_device))
+        .route("/v1/devices/{id}/action", post(post_action))
         .route("/v1/rooms/{id}", patch(patch_room))
+        .route("/v1/floors", post(post_floor))
+        .route("/v1/floors/{id}", patch(patch_floor))
+        .route("/v1/houses/{id}", patch(patch_house))
         .route("/v1/facts", get(get_facts).put(put_facts))
         .route("/v1/push/traffic", get(push::get_traffic))
         .merge(voice::routes())
@@ -221,10 +228,80 @@ fn bad_body(e: JsonRejection) -> Response {
 fn edit_error(e: edit::EditError) -> Response {
     let status = match e {
         edit::EditError::NotFound => StatusCode::NOT_FOUND,
-        edit::EditError::UnknownRoom | edit::EditError::EmptyName => StatusCode::UNPROCESSABLE_ENTITY,
+        edit::EditError::UnknownRoom | edit::EditError::UnknownFloor | edit::EditError::EmptyName => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
         edit::EditError::Db(ref err) => return internal(err),
     };
     error(status, e.code())
+}
+
+/// The entity an action is for: the named one, else the one matching the
+/// device's kind that accepts it, else any that accepts it.
+fn entity_for<'a>(d: &'a Device, req: &ActionRequest) -> Option<&'a arbitrator_api::Entity> {
+    let accepts = |e: &&arbitrator_api::Entity| e.actions.contains(&req.action);
+    match &req.entity_id {
+        Some(id) => d.entities.iter().find(|e| &e.id == id).filter(accepts),
+        None => d
+            .entities
+            .iter()
+            .filter(accepts)
+            .find(|e| e.domain == d.kind)
+            .or_else(|| d.entities.iter().find(accepts)),
+    }
+}
+
+/// How long an action waits for the source to report the new state.
+const ACTION_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `POST /v1/devices/{id}/action`. Runs the action through the entity's
+/// connector, then answers with the device once its state changed (push), or
+/// after [`ACTION_SETTLE`] as it stands.
+async fn post_action(
+    State(app): State<Arc<App>>,
+    Path(id): Path<i64>,
+    body: Result<Json<ActionRequest>, JsonRejection>,
+) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    let device = match app.db(move |c| home::load_device(c, id)).await {
+        Ok(Some(d)) => d,
+        Ok(None) => return error(StatusCode::NOT_FOUND, codes::NOT_FOUND),
+        Err(e) => return internal(e),
+    };
+    let Some(entity) = entity_for(&device, &req) else {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, codes::UNSUPPORTED_ACTION);
+    };
+    let Some(connector) = app.connectors.iter().find(|c| c.id() == entity.source) else {
+        return error(StatusCode::BAD_GATEWAY, codes::SOURCE_UNREACHABLE);
+    };
+    let action = arbitrator_core::Action { external_id: entity.id.clone(), action: req.action.clone(), value: req.value };
+    if let Err(e) = connector.execute(&action).await {
+        tracing::warn!(device = id, entity = %entity.id, action = %req.action, "action failed: {e}");
+        let status = match e {
+            arbitrator_connectors::ConnectorError::Unsupported => StatusCode::UNPROCESSABLE_ENTITY,
+            _ => StatusCode::BAD_GATEWAY,
+        };
+        return error(status, e.code());
+    }
+    tracing::info!(device = id, entity = %entity.id, action = %req.action, value = ?req.value, "action");
+    let before = entity.state.clone();
+    let eid = entity.id.clone();
+    let started = std::time::Instant::now();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let now = match app.db(move |c| home::load_device(c, id)).await {
+            Ok(Some(d)) => d,
+            Ok(None) => return error(StatusCode::NOT_FOUND, codes::NOT_FOUND),
+            Err(e) => return internal(e),
+        };
+        let changed = now.entities.iter().find(|e| e.id == eid).map(|e| &e.state) != Some(&before);
+        if changed || started.elapsed() >= ACTION_SETTLE {
+            return Json(now).into_response();
+        }
+    }
 }
 
 /// `GET /v1/devices/{id}`, hidden devices included.
@@ -265,6 +342,53 @@ async fn patch_room(
     };
     match app.db(move |c| Ok(edit::patch_room(c, id, &p))).await {
         Ok(Ok(r)) => Json(r).into_response(),
+        Ok(Err(e)) => edit_error(e),
+        Err(e) => internal(e),
+    }
+}
+
+/// `POST /v1/floors`: `name`, optional `level` and `house_id`. Returns the floor.
+async fn post_floor(State(app): State<Arc<App>>, body: Result<Json<FloorPatch>, JsonRejection>) -> Response {
+    let Json(p) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    match app.db(move |c| Ok(edit::add_floor(c, &p))).await {
+        Ok(Ok(f)) => (StatusCode::CREATED, Json(f)).into_response(),
+        Ok(Err(e)) => edit_error(e),
+        Err(e) => internal(e),
+    }
+}
+
+/// `PATCH /v1/floors/{id}`: name, level. Returns the floor.
+async fn patch_floor(
+    State(app): State<Arc<App>>,
+    Path(id): Path<i64>,
+    body: Result<Json<FloorPatch>, JsonRejection>,
+) -> Response {
+    let Json(p) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    match app.db(move |c| Ok(edit::patch_floor(c, id, &p))).await {
+        Ok(Ok(f)) => Json(f).into_response(),
+        Ok(Err(e)) => edit_error(e),
+        Err(e) => internal(e),
+    }
+}
+
+/// `PATCH /v1/houses/{id}`: name. Returns the house.
+async fn patch_house(
+    State(app): State<Arc<App>>,
+    Path(id): Path<i64>,
+    body: Result<Json<HousePatch>, JsonRejection>,
+) -> Response {
+    let Json(p) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    match app.db(move |c| Ok(edit::patch_house(c, id, &p))).await {
+        Ok(Ok(h)) => Json(h).into_response(),
         Ok(Err(e)) => edit_error(e),
         Err(e) => internal(e),
     }

@@ -12,6 +12,7 @@ use rusqlite::{Connection, Result};
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_core.sql"),
     include_str!("../migrations/0002_naming_and_import.sql"),
+    include_str!("../migrations/0003_houses_and_floors.sql"),
 ];
 
 /// Open (or create) the database file and run any pending migrations.
@@ -91,7 +92,8 @@ mod tests {
         c.pragma_update(None, "user_version", 1).unwrap();
         c.execute_batch(
             "INSERT INTO sources (id, kind) VALUES ('ha_main', 'home_assistant');
-             INSERT INTO rooms (name, source_id, external_id) VALUES ('Office', 'ha_main', 'office');
+             INSERT INTO rooms (name, floor, source_id, external_id) VALUES ('Office', 'Upstairs', 'ha_main', 'office');
+             INSERT INTO rooms (name, floor, source_id, external_id) VALUES ('Den', 'Upstairs', 'ha_main', 'den');
              INSERT INTO devices (name, kind, created_at) VALUES ('Lamp', 'light', 0);",
         )
         .unwrap();
@@ -102,5 +104,18 @@ mod tests {
             .query_row("SELECT r.source_name, d.source_name FROM rooms r, devices d", [], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap();
         assert_eq!(names, ("Office".into(), "Lamp".into()));
+        // 0003: one floor per old floor name, rooms linked to it, one house.
+        let floors: Vec<(i64, String)> = c
+            .prepare("SELECT f.id, f.name FROM floors f")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(floors.len(), 1);
+        assert_eq!(floors[0].1, "Upstairs");
+        let linked: i64 =
+            c.query_row("SELECT count(*) FROM rooms WHERE floor_id = ?1 AND house_id = 1", [floors[0].0], |r| r.get(0)).unwrap();
+        assert_eq!(linked, 2);
     }
 }
