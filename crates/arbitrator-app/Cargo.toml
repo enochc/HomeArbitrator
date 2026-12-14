@@ -25,6 +25,17 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 env_logger = "0.11"
 
+# OS secret stores for the server URL and token (src/secrets.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(all(target_os = "linux", not(target_os = "android")))'.dependencies]
+# Pure-Rust D-Bus, so no libdbus is needed to build.
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+
 [dev-dependencies]
 png = "0.17"
 slint = { version = "1.19", features = ["renderer-software", "software-renderer-systemfonts"] }
