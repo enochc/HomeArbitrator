@@ -136,13 +136,16 @@ export component Pill inherits Rectangle {
     }
 }
 
+// Shrinks from 24 px down to 12 px so a row of them fits narrow tiles.
 component Swatch inherits Rectangle {
     in property <color> fill;
     in property <bool> enabled: true;
     callback clicked();
-    width: 24px;
+    min-width: 12px;
+    preferred-width: 24px;
+    max-width: 24px;
     height: 24px;
-    border-radius: 12px;
+    border-radius: Math.min(self.width, self.height) / 2;
     background: fill;
     border-width: touch.has-hover ? 2px : 1px;
     border-color: touch.has-hover ? Theme.text : Theme.border;
@@ -246,7 +249,7 @@ export component DeviceTile inherits Rectangle {
             released(v) => { root.action("", "set_brightness", Math.round(v)); }
         }
         if device.can-color || device.can-warmth: HorizontalLayout {
-            spacing: 6px;
+            spacing: 4px;
             alignment: start;
             property <bool> ok: !unavailable && !busy;
             // Whites first: warmest and coolest the bulb allows, then a middle.

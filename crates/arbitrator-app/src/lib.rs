@@ -63,11 +63,15 @@ impl Screen {
         ui.set_room_title(title.into());
         ui.set_devices(model(view::tiles(home, room).iter().map(device_item)));
         match view::duplicate_in(home, &self.duplicates, room) {
-            Some((keep, keep_name, from, from_name)) => {
-                ui.set_dup_keep(keep as i32);
-                ui.set_dup_keep_name(keep_name.into());
-                ui.set_dup_from(from as i32);
-                ui.set_dup_from_name(from_name.into());
+            Some(d) => {
+                if !ui.get_dup_shown() || ui.get_dup_keep() != d.keep as i32 || ui.get_dup_from() != d.from as i32 {
+                    ui.set_dup_choosing(false);
+                }
+                ui.set_dup_keep(d.keep as i32);
+                ui.set_dup_keep_name(d.keep_name.into());
+                ui.set_dup_from(d.from as i32);
+                ui.set_dup_from_name(d.from_name.into());
+                ui.set_dup_parts(d.parts);
                 ui.set_dup_shown(true);
             }
             None => ui.set_dup_shown(false),
@@ -88,8 +92,15 @@ impl Screen {
             ui.set_menu_open(false);
             return;
         };
+        if !ui.get_menu_open() || ui.get_menu_device() != device as i32 {
+            ui.set_menu_edit_name(d.name.as_str().into());
+        }
         ui.set_menu_device(device as i32);
         ui.set_menu_name(d.name.as_str().into());
+        let home = self.home.as_ref().expect("checked above");
+        ui.set_menu_mates(model(
+            view::room_mates(home, device).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
+        ));
         ui.set_menu_hidden(d.hidden);
         ui.set_menu_routes(model(view::routes(d).into_iter().map(|r| RouteItem {
             entity: r.entity_id.into(),
@@ -230,6 +241,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 ui.set_menu_open(false);
             }
             worker.send(Command::Patch { device: id as i64, patch: DevicePatch { hidden: Some(hidden), ..Default::default() } });
+        }
+    });
+    ui.on_rename({
+        let worker = worker.clone();
+        move |id, name| {
+            let name = name.trim().to_string();
+            // An empty name goes back to the source's name.
+            let patch = DevicePatch { name: Some((!name.is_empty()).then_some(name)), ..Default::default() };
+            worker.send(Command::Patch { device: id as i64, patch });
         }
     });
     ui.on_merge({

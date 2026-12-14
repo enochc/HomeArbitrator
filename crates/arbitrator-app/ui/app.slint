@@ -5,30 +5,41 @@ import { DeviceItem, DeviceGrid, FloorItem, HiddenItem, HouseItem, Labels, Pill,
 export { DeviceItem, FloorItem, HiddenItem, HouseItem, RoomItem, RouteItem }
 
 // "These two look like one device", with the answer buttons.
+// First "is it one thing?", then which name to keep.
 component DuplicateBanner inherits Rectangle {
     in property <string> keep-name;
     in property <string> from-name;
+    in property <bool> parts;
     in property <bool> busy;
-    callback same();
+    in-out property <bool> choosing;
+    // true keeps keep-name, false keeps from-name.
+    callback same(bool);
     callback different();
     background: Theme.accent.with-alpha(0.14);
     border-radius: Theme.radius;
-    HorizontalLayout {
+    // Text above the buttons, so it reads well at phone width too.
+    VerticalLayout {
         padding: 12px;
         spacing: 8px;
         Text {
-            text: @tr("“{}” and “{}” look like the same device reached two ways.", root.keep-name, root.from-name);
+            text: root.choosing ? @tr("Which name should the device keep? You can rename it later from its ⋯ menu.")
+                : root.parts ? @tr("“{}” and “{}” look like parts of one fixture, such as a fan and its light.", root.keep-name, root.from-name)
+                : @tr("“{}” and “{}” look like the same device reached two ways.", root.keep-name, root.from-name);
             color: Theme.text;
             wrap: word-wrap;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
         }
-        VerticalLayout {
-            alignment: center;
-            HorizontalLayout {
+        HorizontalLayout {
+            alignment: start;
+            if !root.choosing: HorizontalLayout {
                 spacing: 8px;
-                Pill { text: @tr("Same device"); enabled: !root.busy; clicked => { root.same(); } }
+                Pill { text: root.parts ? @tr("Combine") : @tr("Same device"); enabled: !root.busy; clicked => { root.choosing = true; } }
                 Pill { text: @tr("Not the same"); enabled: !root.busy; clicked => { root.different(); } }
+            }
+            if root.choosing: HorizontalLayout {
+                spacing: 8px;
+                Pill { text: root.keep-name; enabled: !root.busy; clicked => { root.same(true); } }
+                Pill { text: root.from-name; enabled: !root.busy; clicked => { root.same(false); } }
+                Pill { text: @tr("Cancel"); clicked => { root.choosing = false; } }
             }
         }
     }
@@ -172,6 +183,8 @@ export component AppWindow inherits Window {
     in property <string> dup-keep-name;
     in property <int> dup-from;
     in property <string> dup-from-name;
+    in property <bool> dup-parts;
+    in-out property <bool> dup-choosing;
     in property <[HiddenItem]> hidden-devices;
 
     in-out property <bool> menu-open;
@@ -179,6 +192,8 @@ export component AppWindow inherits Window {
     in property <string> menu-name;
     in property <bool> menu-hidden;
     in property <[RouteItem]> menu-routes;
+    in property <[HiddenItem]> menu-mates;
+    in-out property <string> menu-edit-name;
 
     // Phones and narrow windows get room chips above one column of tiles;
     // wider windows get a room list beside the grid.
@@ -194,6 +209,7 @@ export component AppWindow inherits Window {
     callback use-route(int, string);
     callback set-hidden(int, bool);
     callback merge(int, int);
+    callback rename(int, string);
     callback dismiss(int, int);
 
     VerticalLayout {
@@ -274,8 +290,12 @@ export component AppWindow inherits Window {
                     DuplicateBanner {
                         keep-name: root.dup-keep-name;
                         from-name: root.dup-from-name;
+                        parts: root.dup-parts;
                         busy: root.busy;
-                        same => { root.merge(root.dup-keep, root.dup-from); }
+                        choosing <=> root.dup-choosing;
+                        same(keep-first) => {
+                            if keep-first { root.merge(root.dup-keep, root.dup-from); } else { root.merge(root.dup-from, root.dup-keep); }
+                        }
                         different => { root.dismiss(root.dup-keep, root.dup-from); }
                     }
                 }
@@ -336,8 +356,12 @@ export component AppWindow inherits Window {
                         DuplicateBanner {
                             keep-name: root.dup-keep-name;
                             from-name: root.dup-from-name;
+                            parts: root.dup-parts;
                             busy: root.busy;
-                            same => { root.merge(root.dup-keep, root.dup-from); }
+                            choosing <=> root.dup-choosing;
+                            same(keep-first) => {
+                                if keep-first { root.merge(root.dup-keep, root.dup-from); } else { root.merge(root.dup-from, root.dup-keep); }
+                            }
                             different => { root.dismiss(root.dup-keep, root.dup-from); }
                         }
                     }
@@ -367,7 +391,20 @@ export component AppWindow inherits Window {
             menu-layout := VerticalLayout {
                 padding: 18px;
                 spacing: 10px;
-                Text { text: root.menu-name; color: Theme.text; font-size: 17px; font-weight: 600; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        text <=> root.menu-edit-name;
+                        placeholder-text: @tr("Name (empty uses the source's name)");
+                        horizontal-stretch: 1;
+                        accepted => { root.rename(root.menu-device, self.text); }
+                    }
+                    Button {
+                        text: @tr("Rename");
+                        enabled: !root.busy && root.menu-edit-name != root.menu-name;
+                        clicked => { root.rename(root.menu-device, root.menu-edit-name); }
+                    }
+                }
                 Text {
                     text: root.menu-routes.length > 1 ? @tr("Reached {} ways. The first is used unless it is unavailable.", root.menu-routes.length) : @tr("Reached through");
                     color: Theme.muted;
@@ -394,6 +431,24 @@ export component AppWindow inherits Window {
                         text: @tr("Use this");
                         enabled: !root.busy;
                         clicked => { root.use-route(root.menu-device, r.entity); }
+                    }
+                }
+                if root.menu-mates.length > 0: VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: @tr("Combine with another device in this room, for a fan and its light or one thing listed twice:");
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    for m in root.menu-mates: HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: m.name; color: Theme.text; font-size: 14px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        Pill {
+                            text: @tr("Combine");
+                            enabled: !root.busy;
+                            clicked => { root.merge(root.menu-device, m.id); }
+                        }
                     }
                 }
                 HorizontalLayout {
