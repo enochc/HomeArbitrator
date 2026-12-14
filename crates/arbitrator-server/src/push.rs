@@ -86,6 +86,17 @@ async fn log_traffic(app: Arc<App>) {
     tick.tick().await; // the first tick is immediate
     loop {
         tick.tick().await;
+        // With push, events arrive between refreshes, so trim here too.
+        let days = app.event_days;
+        let trimmed = app
+            .db(move |c| {
+                let now = arbitrator_core::now();
+                Ok((sync::trim_events(c, now, days)?, sync::trim_commands(c, now)?))
+            })
+            .await;
+        if let Err(e) = trimmed {
+            tracing::warn!("hourly trim failed: {e:#}");
+        }
         for now in app.connectors.iter().filter_map(|c| c.traffic()) {
             let (events, bytes, rows) = hour_of(last.get(&now.source), &now);
             let top: Vec<String> =

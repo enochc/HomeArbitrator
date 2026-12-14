@@ -100,6 +100,11 @@ pub struct TrafficCounter {
 }
 
 impl TrafficCounter {
+    /// Most entities counted one by one; a few hundred is a big house.
+    pub const MAX_TRACKED: usize = 2000;
+    /// The row that counts everything past [`Self::MAX_TRACKED`].
+    pub const OTHER: &'static str = "(other)";
+
     pub fn new(source: &str) -> Self {
         TrafficCounter { source: source.to_string(), since: crate::now(), inner: Default::default() }
     }
@@ -110,6 +115,8 @@ impl TrafficCounter {
         g.0 += 1;
         g.1 += bytes as u64;
         if let Some(id) = entity {
+            // Bounded: past MAX_TRACKED entities, new ones share one row.
+            let id = if g.2.len() >= Self::MAX_TRACKED && !g.2.contains_key(id) { Self::OTHER } else { id };
             let e = g.2.entry(id.to_string()).or_insert_with(|| EntityTraffic { entity_id: id.to_string(), ..Default::default() });
             e.received += 1;
             e.bytes += bytes as u64;
@@ -158,4 +165,22 @@ pub fn device_kind<'a>(domains: impl IntoIterator<Item = &'a str>) -> String {
         .map(|s| s.to_string())
         .or_else(|| domains.first().map(|s| s.to_string()))
         .unwrap_or_else(|| "unknown".into())
+}
+
+#[cfg(test)]
+mod traffic_tests {
+    use super::*;
+
+    #[test]
+    fn traffic_counts_are_bounded() {
+        let t = TrafficCounter::new("ha");
+        for i in 0..TrafficCounter::MAX_TRACKED + 50 {
+            t.record(Some(&format!("sensor.s{i}")), 10, false);
+        }
+        let s = t.snapshot();
+        assert_eq!(s.entities.len(), TrafficCounter::MAX_TRACKED + 1);
+        assert_eq!(s.entities[0].entity_id, TrafficCounter::OTHER);
+        assert_eq!(s.entities[0].received, 50);
+        assert_eq!(s.events, (TrafficCounter::MAX_TRACKED + 50) as u64);
+    }
 }
