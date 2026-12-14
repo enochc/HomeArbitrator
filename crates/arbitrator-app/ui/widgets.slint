@@ -20,6 +20,10 @@ export struct DeviceItem {
     can-lock: bool,
     can-run: bool,
     can-set-temp: bool,
+    can-color: bool,
+    can-warmth: bool,
+    warm-kelvin: int,
+    cool-kelvin: int,
 }
 
 export struct RoomItem {
@@ -116,6 +120,23 @@ component Pill inherits Rectangle {
     }
 }
 
+component Swatch inherits Rectangle {
+    in property <color> fill;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 24px;
+    height: 24px;
+    border-radius: 12px;
+    background: fill;
+    border-width: touch.has-hover ? 2px : 1px;
+    border-color: touch.has-hover ? Theme.text : Theme.border;
+    opacity: root.enabled ? 1 : 0.4;
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component DeviceTile inherits Rectangle {
     in property <DeviceItem> device;
     in property <bool> busy;
@@ -167,6 +188,32 @@ export component DeviceTile inherits Rectangle {
             value: device.has-level ? device.level : 0;
             enabled: !unavailable && !busy;
             released(v) => { root.action("set_brightness", Math.round(v)); }
+        }
+        if device.can-color || device.can-warmth: HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            property <bool> ok: !unavailable && !busy;
+            // Whites first: warmest and coolest the bulb allows, then a middle.
+            if device.can-warmth: Swatch {
+                fill: #ffc078;
+                enabled: ok;
+                clicked => { root.action("set_color_temp", device.warm-kelvin); }
+            }
+            if device.can-warmth: Swatch {
+                fill: #fff1dc;
+                enabled: ok;
+                clicked => { root.action("set_color_temp", (device.warm-kelvin + device.cool-kelvin) / 2); }
+            }
+            if device.can-warmth: Swatch {
+                fill: #dfeaff;
+                enabled: ok;
+                clicked => { root.action("set_color_temp", device.cool-kelvin); }
+            }
+            for hue in (device.can-color ? [0, 30, 55, 120, 190, 230, 280, 320] : []): Swatch {
+                fill: hsv(hue, 0.85, 1.0);
+                enabled: ok;
+                clicked => { root.action("set_color", hue); }
+            }
         }
         if device.can-set-temp: HorizontalLayout {
             spacing: 8px;

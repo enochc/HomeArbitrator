@@ -152,7 +152,7 @@ mod tests {
         assert_eq!(Client::new("", "tok").err().unwrap().code, "no_server");
 
         let (url, h) = serve("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
-        let e = Client::new(&url, "tok").unwrap().action(1, &ActionRequest { action: "turn_on".into(), value: None, entity_id: None });
+        let e = Client::new(&url, "tok").unwrap().action(1, &ActionRequest { action: "turn_on".into(), ..Default::default() });
         assert_eq!(e.err().unwrap().code, "server_outdated");
         h.join().unwrap();
     }

@@ -48,6 +48,11 @@ pub struct Tile {
     pub can_lock: bool,
     pub can_run: bool,
     pub can_set_temp: bool,
+    /// The light takes a hue (`set_color`).
+    pub can_color: bool,
+    /// The light takes a white temperature (`set_color_temp`); the range in
+    /// kelvin the light reports.
+    pub warmth: Option<(i32, i32)>,
 }
 
 /// The house to show: the chosen one if it exists, else the first.
@@ -157,7 +162,24 @@ pub fn tile(d: &Device) -> Tile {
         || (t.status == "climate" && !matches!(raw, "off" | "unavailable"));
 
     match e.domain.as_str() {
-        "light" => t.level = num(e, "brightness").filter(|_| t.on).map(|b| (b / 255.0 * 100.0).round() as i32),
+        "light" => {
+            t.level = num(e, "brightness").filter(|_| t.on).map(|b| (b / 255.0 * 100.0).round() as i32);
+            // Home Assistant lists what the bulb can do; white-only bulbs
+            // report `brightness` or `onoff` and get no color controls.
+            let modes: Vec<&str> = e
+                .state
+                .as_ref()
+                .and_then(|s| s.attributes.get("supported_color_modes"))
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            t.can_color = can("set_color") && modes.iter().any(|m| matches!(*m, "hs" | "xy" | "rgb" | "rgbw" | "rgbww"));
+            if can("set_color_temp") && modes.contains(&"color_temp") {
+                let lo = num(e, "min_color_temp_kelvin").unwrap_or(2700.0) as i32;
+                let hi = num(e, "max_color_temp_kelvin").unwrap_or(6500.0) as i32;
+                t.warmth = Some((lo.min(hi), hi.max(lo)));
+            }
+        }
         "cover" => t.level = num(e, "current_position").map(|p| p.round() as i32),
         "climate" => {
             t.target = num(e, "temperature").map(|v| v as f32);
@@ -201,6 +223,9 @@ mod tests {
         let lamp = tile(h.devices.iter().find(|d| d.name == "Lamp").unwrap());
         assert_eq!((lamp.status.as_str(), lamp.on, lamp.level), ("on", true, Some(50)));
         assert!(lamp.can_toggle && lamp.can_dim && !lamp.can_lock);
+        assert!(lamp.can_color && lamp.warmth == Some((2000, 6500)));
+        let ceiling = tile(h.devices.iter().find(|d| d.name == "Ceiling Light").unwrap());
+        assert!(!ceiling.can_color && ceiling.warmth.is_none(), "white-only bulbs get no color controls");
 
         let stat = tile(h.devices.iter().find(|d| d.name == "Thermostat").unwrap());
         assert_eq!((stat.status.as_str(), stat.target, stat.current), ("climate", Some(21.0), Some(20.5)));

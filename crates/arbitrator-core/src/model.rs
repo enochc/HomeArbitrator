@@ -152,10 +152,15 @@ impl TrafficCounter {
 pub struct Action {
     pub external_id: String,
     /// `turn_on`, `turn_off`, `toggle`, `set_brightness`, `set_temperature`,
-    /// `set_volume`, `open`, `close`, `lock`, `unlock`, `trigger`.
+    /// `set_volume`, `set_color`, `set_color_temp`, `open`, `close`, `lock`,
+    /// `unlock`, `trigger`.
     pub action: String,
-    /// Percent for brightness and volume, degrees for temperature.
+    /// Percent for brightness and volume, degrees for temperature, hue
+    /// (0 to 360) for `set_color`, kelvin for `set_color_temp`.
     pub value: Option<f64>,
+    /// Saturation percent for `set_color`; full when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
