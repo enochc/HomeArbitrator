@@ -273,6 +273,12 @@ cargo run -p arbitrator-app --release
 cargo run -p arbitrator-app --example screenshot -- target/shots
 ```
 
+The token lives in the system keychain. On macOS, build and run with
+`scripts/app-macos.sh` (once: `scripts/app-macos.sh --setup`). It signs the
+app with a local "Home Arbitrator Dev" certificate, so "Always Allow" on the
+keychain prompt sticks across rebuilds. A plain `cargo run` gets a new
+signature each build, and macOS asks for your password again.
+
 On Linux the keychain is the Secret Service (GNOME Keyring or KWallet).
 If none is running, the app still works but asks for the token each launch.
 

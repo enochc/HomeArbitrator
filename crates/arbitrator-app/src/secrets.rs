@@ -2,6 +2,12 @@
 //! secret store: Keychain on macOS, Credential Manager on Windows, Secret
 //! Service (GNOME Keyring, KWallet) on Linux, all through the `keyring` crate.
 //!
+//! macOS remembers "Always Allow" by the program's code signature, and a
+//! plain cargo build gets a new ad hoc signature every time. Build with
+//! `scripts/app-macos.sh`, which signs with one local certificate, so the
+//! access survives rebuilds. The app also reads the keychain once per launch
+//! and writes only when the login changed (lib.rs).
+//!
 //! Android gets its Keystore-backed store with the Kotlin shell (M5). Until
 //! then, and on any other platform, nothing is remembered rather than stored
 //! badly.

@@ -169,7 +169,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }));
     SCREEN.with(|s| *s.borrow_mut() = Some(screen.clone()));
 
+    // The keychain is read once per launch and written only when the login
+    // changes: on macOS each keychain call can be its own permission prompt.
     let login = secrets::load();
+    let stored = Rc::new(RefCell::new(login.clone()));
     ui.set_server_url(login.as_ref().map(|l| l.url.as_str()).unwrap_or(DEFAULT_SERVER).into());
     ui.set_token(login.as_ref().map(|l| l.token.as_str()).unwrap_or("").into());
     match login {
@@ -261,15 +264,19 @@ pub fn run() -> Result<(), slint::PlatformError> {
         move |a, b| worker.send(Command::Dismiss { a: a as i64, b: b as i64 })
     });
     ui.on_save_settings({
-        let (ui, worker) = (ui.as_weak(), worker.clone());
+        let (ui, worker, stored) = (ui.as_weak(), worker.clone(), stored.clone());
         move |url, token| {
             let Some(ui) = ui.upgrade() else { return };
             let login = Login { url: url.trim().to_string(), token: token.trim().to_string() };
             ui.set_server_url(login.url.as_str().into());
             ui.set_token(login.token.as_str().into());
             ui.set_error_code("".into());
-            if !login.token.is_empty() && !secrets::save(&login) {
-                ui.set_error_code("save_failed".into());
+            if !login.token.is_empty() && stored.borrow().as_ref() != Some(&login) {
+                if secrets::save(&login) {
+                    *stored.borrow_mut() = Some(login.clone());
+                } else {
+                    ui.set_error_code("save_failed".into());
+                }
             }
             worker.send(Command::SetLogin(login));
         }
