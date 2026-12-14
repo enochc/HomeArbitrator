@@ -106,6 +106,14 @@ pub fn trim_events(conn: &Connection, now: i64, days: i64) -> Result<usize> {
     conn.execute("DELETE FROM events WHERE at < ?1", [now - days * 86_400])
 }
 
+/// How long the voice command log is kept.
+pub const COMMAND_DAYS: i64 = 365;
+
+/// Drop voice commands older than [`COMMAND_DAYS`].
+pub fn trim_commands(conn: &Connection, now: i64) -> Result<usize> {
+    conn.execute("DELETE FROM commands WHERE at < ?1", [now - COMMAND_DAYS * 86_400])
+}
+
 fn sync_rooms(
     tx: &Connection,
     source: &str,

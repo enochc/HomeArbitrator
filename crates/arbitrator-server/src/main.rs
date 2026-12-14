@@ -129,6 +129,7 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
                 token: ha.token.clone(),
                 domains: ha.domains.clone(),
                 push: ha.push,
+                ignore_platforms: ha.ignore_platforms.clone(),
             })));
         }
         None => tracing::warn!("ARB_HA_TOKEN not set, the Home Assistant connector is off"),

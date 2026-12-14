@@ -26,6 +26,21 @@ pub const DEFAULT_DOMAINS: [&str; 14] = [
     "weather",
 ];
 
+/// Integrations left out when none are configured. Proximity reports the
+/// phone's distance from home on every location update; it is for Home
+/// Assistant's own automations, not for Arbitrator.
+pub const DEFAULT_IGNORE_PLATFORMS: [&str; 1] = ["proximity"];
+
+/// Entity IDs the registry says belong to one of `platforms` (the
+/// integrations to ignore).
+pub fn ignored_entities(entities: &Value, platforms: &[String]) -> std::collections::HashSet<String> {
+    list(entities)
+        .iter()
+        .filter(|e| str_of(e, "platform").is_some_and(|p| platforms.iter().any(|w| w == p)))
+        .filter_map(|e| str_of(e, "entity_id").map(str::to_string))
+        .collect()
+}
+
 /// Attributes worth keeping. Home Assistant's full attribute dump is large and
 /// changes constantly (media positions, pictures); this is what a control or a
 /// state question needs.
@@ -159,6 +174,7 @@ pub fn build_discovery(
     devices: &Value,
     entities: &Value,
     domains: &[String],
+    ignore_platforms: &[String],
 ) -> Discovery {
     let floor_names: HashMap<&str, &str> = floors
         .map(list)
@@ -201,7 +217,10 @@ pub fn build_discovery(
                     hidden: !e["hidden_by"].is_null(),
                     // Config and diagnostic entities are settings and signal
                     // strength, not things a person controls.
-                    skip: !e["disabled_by"].is_null() || !e["entity_category"].is_null(),
+                    // Ignored integrations (proximity by default) too.
+                    skip: !e["disabled_by"].is_null()
+                        || !e["entity_category"].is_null()
+                        || str_of(e, "platform").is_some_and(|p| ignore_platforms.iter().any(|w| w == p)),
                 },
             ))
         })
@@ -287,6 +306,7 @@ mod tests {
             { "entity_id": "switch.stat_b_led", "state": "on", "attributes": { "friendly_name": "Stat B LED" } },
             { "entity_id": "sensor.outside", "state": "4", "attributes": {} },
             { "entity_id": "update.core", "state": "off", "attributes": {} },
+            { "entity_id": "sensor.home_distance", "state": "12", "attributes": {} },
             { "entity_id": "switch.loose", "state": "off", "attributes": {} }
         ]);
         let areas = json!([
@@ -306,9 +326,11 @@ mod tests {
             { "entity_id": "switch.stat_b_away", "device_id": "dev_stat", "area_id": "office", "hidden_by": "user",
               "disabled_by": null, "entity_category": null },
             { "entity_id": "switch.stat_b_led", "device_id": "dev_stat", "area_id": null, "hidden_by": null,
-              "disabled_by": null, "entity_category": "config" }
+              "disabled_by": null, "entity_category": "config" },
+            { "entity_id": "sensor.home_distance", "device_id": null, "area_id": null, "hidden_by": null,
+              "disabled_by": null, "entity_category": null, "platform": "proximity" }
         ]);
-        build_discovery(&states, &areas, Some(&floors), &devices, &entities, &[])
+        build_discovery(&states, &areas, Some(&floors), &devices, &entities, &[], &["proximity".to_string()])
     }
 
     #[test]
@@ -371,9 +393,21 @@ mod tests {
             &json!([]),
             &json!([]),
             &["sensor".to_string()],
+            &[],
         );
         assert_eq!(d.entities.len(), 1);
         assert_eq!(d.entities[0].external_id, "sensor.t");
+    }
+
+    #[test]
+    fn ignored_integrations_are_listed_and_left_out() {
+        let reg = json!([
+            { "entity_id": "sensor.home_distance", "platform": "proximity" },
+            { "entity_id": "light.lamp_a", "platform": "hue" }
+        ]);
+        let ids = ignored_entities(&reg, &["proximity".to_string()]);
+        assert!(ids.contains("sensor.home_distance") && !ids.contains("light.lamp_a"));
+        assert!(!sample().entities.iter().any(|e| e.external_id == "sensor.home_distance"));
     }
 
     #[test]

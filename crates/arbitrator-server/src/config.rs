@@ -35,6 +35,9 @@ pub struct HaSettings {
     /// `ARB_HA_PUSH`, default on: keep a subscription to Home Assistant's
     /// state changes open. `0` turns it off (state then only updates on refresh).
     pub push: bool,
+    /// `ARB_HA_IGNORE`, comma separated Home Assistant integrations whose
+    /// entities are left out. Empty means `proximity`.
+    pub ignore_platforms: Vec<String>,
 }
 
 fn var(key: &str) -> Option<String> {
@@ -52,6 +55,9 @@ impl Config {
                 .map(|d| d.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
                 .unwrap_or_default(),
             push: var("ARB_HA_PUSH").is_none_or(|v| v != "0"),
+            ignore_platforms: var("ARB_HA_IGNORE")
+                .map(|d| d.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+                .unwrap_or_default(),
         });
         // Voice:
         // ARB_LLM_URL, default http://10.43.1.211:8080 (the EVK); `off` turns the model off.

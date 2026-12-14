@@ -83,7 +83,7 @@ async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceive
 }
 
 fn connector(url: String, token: &str) -> HomeAssistant {
-    HomeAssistant::new(Config { id: "ha_main".into(), url, token: token.into(), domains: vec![], push: true })
+    HomeAssistant::new(Config { id: "ha_main".into(), url, token: token.into(), domains: vec![], push: true, ignore_platforms: vec![] })
 }
 
 #[tokio::test]

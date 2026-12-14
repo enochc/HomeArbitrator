@@ -163,6 +163,8 @@ become rooms, Home Assistant devices group entities into one Arbitrator
 device, and config and diagnostic entities are skipped. Besides the devices
 you control, sensors, binary sensors, `sun.sun` and weather entities come in
 too, so state questions and the sun times are answered from the database.
+Entities of the integrations in `ARB_HA_IGNORE` (default `proximity`, the
+phone's distance from home) are left out of discovery and push.
 
 Push keeps state current between refreshes. Any connector can offer it by
 returning true from `Connector::supports_push` and implementing `subscribe`,
