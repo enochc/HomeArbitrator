@@ -1,0 +1,44 @@
+[package]
+name = "arbitrator-app"
+description = "The Home Arbitrator app: rooms, devices and controls, for desktop and (with a thin Kotlin shell) Android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# cdylib is what Android loads (M5); rlib lets the desktop binary link the same code.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "arbitrator-app"
+path = "src/main.rs"
+
+[dependencies]
+arbitrator-api.workspace = true
+log = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+slint = "1.19"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+env_logger = "0.11"
+
+# OS secret stores for the server URL and token (src/secrets.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(all(target_os = "linux", not(target_os = "android")))'.dependencies]
+# Pure-Rust D-Bus, so no libdbus is needed to build.
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+
+[dev-dependencies]
+png = "0.17"
+slint = { version = "1.19", features = ["renderer-software", "software-renderer-systemfonts"] }
+
+[build-dependencies]
+slint-build = "1.19"

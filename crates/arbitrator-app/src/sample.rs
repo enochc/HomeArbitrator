@@ -1,0 +1,93 @@
+//! A small made-up home for tests and the screenshot example. Not real entity
+//! IDs from any house.
+
+use arbitrator_api::{Device, Entity, Floor, Home, House, Room, State};
+use serde_json::{json, Map, Value};
+
+fn entity(id: &str, actions: &[&str], value: &str, attrs: Value) -> Entity {
+    let domain = id.split_once('.').map(|(d, _)| d).unwrap_or("").to_string();
+    let attributes: Map<String, Value> = attrs.as_object().cloned().unwrap_or_default();
+    Entity {
+        id: id.into(),
+        source: "ha_main".into(),
+        name: id.into(),
+        domain,
+        actions: actions.iter().map(|a| a.to_string()).collect(),
+        state: Some(State { value: value.into(), attributes, changed: None }),
+    }
+}
+
+fn device(id: i64, name: &str, room: Option<i64>, kind: &str, entities: Vec<Entity>) -> Device {
+    Device { id, name: name.into(), aliases: vec![], room_id: room, kind: kind.into(), hidden: false, entities }
+}
+
+fn room(id: i64, name: &str, floor: Option<(i64, &str)>) -> Room {
+    Room {
+        id,
+        name: name.into(),
+        house_id: 1,
+        floor_id: floor.map(|f| f.0),
+        floor: floor.map(|f| f.1.to_string()),
+        aliases: vec![],
+    }
+}
+
+const LIGHT: &[&str] = &["turn_on", "turn_off", "toggle", "set_brightness"];
+const SWITCH: &[&str] = &["turn_on", "turn_off", "toggle"];
+
+pub fn home() -> Home {
+    let main = Some((1, "Main"));
+    let up = Some((2, "Upstairs"));
+    let mut hidden = device(9, "Old Plug", Some(2), "switch", vec![entity("switch.old", SWITCH, "off", json!({}))]);
+    hidden.hidden = true;
+    Home {
+        houses: vec![House { id: 1, name: "Home".into() }],
+        floors: vec![
+            Floor { id: 1, house_id: 1, name: "Main".into(), level: Some(0) },
+            Floor { id: 2, house_id: 1, name: "Upstairs".into(), level: Some(1) },
+        ],
+        rooms: vec![
+            room(2, "Living Room", main),
+            room(1, "Kitchen", main),
+            room(3, "Bedroom", up),
+            room(4, "Garage", None),
+        ],
+        devices: vec![
+            device(1, "Ceiling Light", Some(1), "light", vec![entity("light.ceiling", LIGHT, "off", json!({}))]),
+            device(2, "Range Fan", Some(1), "fan", vec![entity("fan.range", SWITCH, "on", json!({}))]),
+            device(3, "Lamp", Some(2), "light", vec![entity("light.lamp", LIGHT, "on", json!({ "brightness": 128 }))]),
+            device(
+                4,
+                "Thermostat",
+                Some(2),
+                "climate",
+                vec![entity(
+                    "climate.main",
+                    &["set_temperature", "turn_on", "turn_off"],
+                    "heat",
+                    json!({ "temperature": 21, "current_temperature": 20.5 }),
+                )],
+            ),
+            device(5, "Movie Time", Some(2), "scene", vec![entity("scene.movie", &["turn_on"], "unknown", json!({}))]),
+            device(
+                6,
+                "Living Room Temperature",
+                Some(2),
+                "sensor",
+                vec![entity("sensor.living_temp", &[], "21.4", json!({ "unit_of_measurement": "°C" }))],
+            ),
+            hidden,
+            device(
+                7,
+                "Blinds",
+                Some(3),
+                "cover",
+                vec![entity("cover.blinds", &["open", "close"], "open", json!({ "current_position": 40 }))],
+            ),
+            device(8, "Bedside Lamp", Some(3), "light", vec![entity("light.bedside", LIGHT, "off", json!({}))]),
+            device(10, "Side Door", Some(4), "lock", vec![entity("lock.side", &["lock", "unlock"], "locked", json!({}))]),
+            device(11, "Backyard Motion", None, "binary_sensor", vec![entity("binary_sensor.yard", &[], "off", json!({}))]),
+        ],
+        synced_at: Some(1_765_670_400),
+    }
+}

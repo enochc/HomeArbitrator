@@ -1,0 +1,267 @@
+import { AboutSlint, Button, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { DeviceItem, DeviceGrid, FloorItem, HouseItem, Labels, RoomChip, RoomItem, RoomRow } from "widgets.slint";
+
+export { DeviceItem, FloorItem, HouseItem, RoomItem }
+
+component Header inherits Rectangle {
+    in property <string> title;
+    in property <[string]> house-names;
+    in property <int> house-index;
+    in property <bool> busy;
+    in property <bool> settings-open;
+    callback house-chosen(int);
+    callback refresh();
+    callback settings();
+
+    height: 56px;
+    background: Theme.surface;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 8px;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 18px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        // Most homes have one house; the picker only shows for more.
+        if house-names.length > 1: ComboBox {
+            model: root.house-names;
+            current-index: root.house-index;
+            selected => { root.house-chosen(self.current-index); }
+        }
+        if busy: Spinner {
+            indeterminate: true;
+            width: 22px;
+        }
+        if !settings-open: Button {
+            text: @tr("Refresh");
+            enabled: !root.busy;
+            clicked => { root.refresh(); }
+        }
+        Button {
+            text: root.settings-open ? @tr("Done") : @tr("Settings");
+            clicked => { root.settings(); }
+        }
+    }
+}
+
+component Settings inherits ScrollView {
+    in-out property <string> url;
+    in-out property <string> token;
+    in property <bool> busy;
+    callback save(string, string);
+    callback refresh-sources();
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+        alignment: start;
+
+        Text { text: @tr("Server"); color: Theme.text; font-size: 16px; font-weight: 600; }
+        Text {
+            text: @tr("The address MeatHandler serves Arbitrator on, and a client token made with: arbitrator client add NAME");
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        url-edit := LineEdit {
+            text: root.url;
+            placeholder-text: "https://meathandler.ddns.net:8443";
+        }
+        token-edit := LineEdit {
+            text: root.token;
+            input-type: password;
+            placeholder-text: @tr("Client token");
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Button {
+                text: @tr("Save and connect");
+                primary: true;
+                enabled: !root.busy;
+                clicked => { root.save(url-edit.text, token-edit.text); }
+            }
+            Button {
+                text: @tr("Find new devices");
+                enabled: !root.busy;
+                clicked => { root.refresh-sources(); }
+            }
+        }
+        Rectangle { height: 16px; }
+        HorizontalLayout {
+            alignment: start;
+            AboutSlint { width: 240px; }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: @tr("Home Arbitrator");
+    preferred-width: 1000px;
+    preferred-height: 680px;
+    min-width: 320px;
+    min-height: 480px;
+    background: Theme.bg;
+
+    in property <[HouseItem]> houses;
+    in property <[string]> house-names;
+    in property <int> house-index;
+    in property <[FloorItem]> floors;
+    in property <int> room-id;
+    in property <string> room-title;
+    in property <[DeviceItem]> devices;
+    in property <bool> busy;
+    in property <bool> loaded;
+    in property <string> error-code;
+    in-out property <string> server-url;
+    in-out property <string> token;
+    in-out property <bool> settings-open;
+
+    // Phones and narrow windows get room chips above one column of tiles;
+    // wider windows get a room list beside the grid.
+    out property <bool> narrow: self.width < 640px;
+
+    callback refresh();
+    callback refresh-sources();
+    callback select-house(int);
+    callback select-room(int);
+    callback device-action(int, string, float);
+    callback save-settings(string, string);
+
+    VerticalLayout {
+        Header {
+            title: houses.length > 1 ? @tr("Home Arbitrator") : houses.length == 1 ? houses[0].name : @tr("Home Arbitrator");
+            house-names: root.house-names;
+            house-index: root.house-index;
+            busy: root.busy;
+            settings-open: root.settings-open;
+            house-chosen(i) => { root.select-house(i); }
+            refresh => { root.refresh(); }
+            settings => { root.settings-open = !root.settings-open; }
+        }
+
+        if error-code != "": Rectangle {
+            background: Theme.danger.with-alpha(0.18);
+            height: banner.preferred-height + 16px;
+            banner := Text {
+                x: 16px;
+                width: parent.width - 32px;
+                text: Labels.error(root.error-code);
+                color: Theme.text;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+
+        // The responsive branches sit in a plain Rectangle with explicit
+        // minimums, so the window's layout never depends on its own width.
+        Rectangle {
+            min-width: 320px;
+            min-height: 300px;
+            vertical-stretch: 1;
+
+            if settings-open: Settings {
+                width: parent.width;
+                height: parent.height;
+                url <=> root.server-url;
+                token <=> root.token;
+                busy: root.busy;
+                save(u, t) => { root.save-settings(u, t); }
+                refresh-sources => { root.refresh-sources(); }
+            }
+
+            if !settings-open && !loaded: Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.busy ? @tr("Loading your home…") : @tr("Nothing to show yet.");
+                color: Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if !settings-open && loaded && narrow: VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                Flickable {
+                    height: 52px;
+                    content-width: chips.preferred-width;
+                    chips := HorizontalLayout {
+                        padding: 9px;
+                        spacing: 8px;
+                        for f in root.floors: HorizontalLayout {
+                            spacing: 8px;
+                            for r in f.rooms: RoomChip {
+                                room: r;
+                                selected: r.id == root.room-id;
+                                clicked => { root.select-room(r.id); }
+                            }
+                        }
+                    }
+                }
+                DeviceGrid {
+                    devices: root.devices;
+                    busy: root.busy;
+                    action(id, name, value) => { root.device-action(id, name, value); }
+                }
+            }
+
+            if !settings-open && loaded && !narrow: HorizontalLayout {
+                width: parent.width;
+                height: parent.height;
+                Rectangle {
+                    width: 230px;
+                    background: Theme.surface.darker(20%);
+                    ScrollView {
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 2px;
+                            alignment: start;
+                            for f in root.floors: VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: Labels.floor(f.name);
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    height: 30px;
+                                    vertical-alignment: bottom;
+                                }
+                                for r in f.rooms: RoomRow {
+                                    room: r;
+                                    selected: r.id == root.room-id;
+                                    clicked => { root.select-room(r.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    HorizontalLayout {
+                        padding-left: Theme.gap;
+                        Text {
+                            text: Labels.room(root.room-title);
+                            color: Theme.text;
+                            font-size: 20px;
+                            font-weight: 600;
+                            height: 44px;
+                            vertical-alignment: bottom;
+                        }
+                    }
+                    DeviceGrid {
+                        devices: root.devices;
+                        busy: root.busy;
+                        action(id, name, value) => { root.device-action(id, name, value); }
+                    }
+                }
+            }
+        }
+    }
+}
