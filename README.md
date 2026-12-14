@@ -246,7 +246,7 @@ binary and, in M5, the Android shell load the same code:
 - `client.rs`: a small blocking client for `/v1`.
 - `worker.rs`: the network thread, so the UI thread never waits on a request.
 - `view.rs`: turns a `Home` into floors, rooms and device tiles. Pure and tested.
-- `secrets.rs`: keeps the server URL and token in the OS keychain.
+- `secrets.rs`: keeps the server URL and token in a settings file only you can read.
 - `ui/`: the window. Under 640 px wide it shows room chips over one column of
   tiles (the phone layout); wider, a room list sits beside a tile grid.
 
@@ -273,8 +273,11 @@ cargo run -p arbitrator-app --release
 cargo run -p arbitrator-app --example screenshot -- target/shots
 ```
 
-On Linux the keychain is the Secret Service (GNOME Keyring or KWallet).
-If none is running, the app still works but asks for the token each launch.
+The server URL and token live in `~/Library/Application Support/home-arbitrator/login`
+on macOS (`~/.config/home-arbitrator/login` on Linux, `%APPDATA%` on
+Windows), readable only by you. Not the keychain: macOS asks for the login
+password again after every rebuild of an unsigned app. To retire a token,
+run `arbitrator client revoke NAME` on the Pi.
 
 ## The voice LLM
 
