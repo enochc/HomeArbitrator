@@ -126,8 +126,11 @@ ever read from the environment.
 | `GET /v1/home` | bearer | Rooms, devices and current state, with an `ETag`. Send `If-None-Match` to get `304` when nothing changed. `?include_hidden=true` adds hidden devices. |
 | `POST /v1/refresh` | bearer | Re-run discovery on every source and report what changed per source |
 | `GET /v1/devices/{id}` | bearer | One device, hidden or not |
-| `PATCH /v1/devices/{id}` | bearer | Set `name`, `aliases`, `room_id`, `hidden`. Leave a field out to keep it. `"name": null` goes back to the source's name; `"room_id": null` takes it out of any room. |
+| `PATCH /v1/devices/{id}` | bearer | Set `name`, `aliases`, `room_id`, `hidden`, `preferred_entity` (the entity id whose route is tried first). Leave a field out to keep it. `"name": null` goes back to the source's name; `"room_id": null` takes it out of any room. |
 | `POST /v1/devices/{id}/action` | bearer | `{"action": "turn_on", "value": 40, "entity_id": "..."}`. Runs it through the device's connector and answers with the device once the source reports the new state (2 s at most). `entity_id` is optional: the entity matching the device's kind is used. |
+| `POST /v1/devices/{id}/merge` | bearer | `{"from": 11}`: one thing reached two ways. `from`'s entities move into this device, its name becomes an alias, and it is deleted. Syncs keep them together. |
+| `GET /v1/duplicates` | bearer | Device pairs that look like one thing: same room and kind, and the same name (`same_name`) or the same state and levels such as brightness and color temperature (`same_state`) |
+| `POST /v1/duplicates/dismiss` | bearer | `{"a": 10, "b": 11}`: not the same, stop suggesting it |
 | `PATCH /v1/rooms/{id}` | bearer | Set `name`, `aliases`, `floor_id`, same rules |
 | `POST /v1/floors` | bearer | Add a floor: `name`, optional `level` (0 ground, 1 up, -1 basement) and `house_id` |
 | `PATCH /v1/floors/{id}` | bearer | Set `name`, `level`. Values set here win over the source. |
@@ -246,6 +249,12 @@ binary and, in M5, the Android shell load the same code:
 - `secrets.rs`: keeps the server URL and token in the OS keychain.
 - `ui/`: the window. Under 640 px wide it shows room chips over one column of
   tiles (the phone layout); wider, a room list sits beside a tile grid.
+
+The "⋯" on a tile shows how the device is reached (for example "Home
+Assistant → Control4 → Philips"), lets you pick the route used first, and
+hides it. Hidden devices are listed in Settings. When two devices in a room
+look like one thing reached two ways, a banner asks "Same device" or "Not
+the same".
 
 It fetches the home when it opens and when you press Refresh, sending the
 last ETag so an unchanged home costs a `304`. It never polls. Controls call

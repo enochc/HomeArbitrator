@@ -1,7 +1,7 @@
 //! Changes people make: names, aliases, rooms, hiding. Anything set here is
 //! flagged so a later sync leaves it alone.
 
-use arbitrator_api::{codes, Device, DevicePatch, Floor, FloorPatch, House, HousePatch, Room, RoomPatch};
+use arbitrator_api::{codes, Device, DevicePatch, Duplicate, Floor, FloorPatch, House, HousePatch, Room, RoomPatch};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::home::{load_device, load_floor, load_houses, room_row, ROOM_COLUMNS};
@@ -12,6 +12,8 @@ pub enum EditError {
     UnknownRoom,
     UnknownFloor,
     EmptyName,
+    UnknownEntity,
+    SameDevice,
     Db(rusqlite::Error),
 }
 
@@ -23,6 +25,8 @@ impl EditError {
             EditError::UnknownRoom => codes::UNKNOWN_ROOM,
             EditError::UnknownFloor => codes::UNKNOWN_FLOOR,
             EditError::EmptyName => codes::EMPTY_NAME,
+            EditError::UnknownEntity => codes::UNKNOWN_ENTITY,
+            EditError::SameDevice => codes::SAME_DEVICE,
             EditError::Db(_) => codes::INTERNAL,
         }
     }
@@ -89,6 +93,13 @@ pub fn patch_device(conn: &mut Connection, id: i64, p: &DevicePatch) -> Result<D
     }
     if let Some(hidden) = p.hidden {
         tx.execute("UPDATE devices SET hidden = ?2 WHERE id = ?1", params![id, hidden])?;
+    }
+    if let Some(ext) = &p.preferred_entity {
+        let entity: Option<i64> = tx
+            .query_row("SELECT id FROM entities WHERE device_id = ?1 AND external_id = ?2", params![id, ext], |r| r.get(0))
+            .optional()?;
+        let entity = entity.ok_or(EditError::UnknownEntity)?;
+        tx.execute("UPDATE devices SET preferred_entity = ?2 WHERE id = ?1", params![id, entity])?;
     }
     tx.commit()?;
     load_device(conn, id)?.ok_or(EditError::NotFound)
@@ -191,4 +202,128 @@ pub fn patch_house(conn: &Connection, id: i64, p: &HousePatch) -> Result<House, 
         conn.execute("UPDATE houses SET name = ?2 WHERE id = ?1", params![id, clean_name(name)?])?;
     }
     load_houses(conn)?.into_iter().find(|h| h.id == id).ok_or(EditError::NotFound)
+}
+
+fn device_exists(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    Ok(conn.query_row("SELECT 1 FROM devices WHERE id = ?1", [id], |_| Ok(())).optional()?.is_some())
+}
+
+/// Fold `from` into `into`: its entities move over, its aliases join, and it
+/// is deleted. `into` keeps its name, room and preferred route, so the route
+/// it already had stays first. Later syncs keep the entities where they are.
+pub fn merge_devices(conn: &mut Connection, into: i64, from: i64) -> Result<Device, EditError> {
+    if into == from {
+        return Err(EditError::SameDevice);
+    }
+    let tx = conn.transaction()?;
+    if !device_exists(&tx, into)? || !device_exists(&tx, from)? {
+        return Err(EditError::NotFound);
+    }
+    let aliases = |id: i64| -> rusqlite::Result<Vec<String>> {
+        let json: String = tx.query_row("SELECT aliases FROM devices WHERE id = ?1", [id], |r| r.get(0))?;
+        Ok(serde_json::from_str(&json).unwrap_or_default())
+    };
+    let mut all = aliases(into)?;
+    all.extend(aliases(from)?);
+    let from_name: String = tx.query_row("SELECT name FROM devices WHERE id = ?1", [from], |r| r.get(0))?;
+    all.push(from_name);
+    let into_name: String = tx.query_row("SELECT name FROM devices WHERE id = ?1", [into], |r| r.get(0))?;
+    let merged: Vec<String> = clean_aliases(&all).into_iter().filter(|a| !a.eq_ignore_ascii_case(&into_name)).collect();
+    tx.execute(
+        "UPDATE devices SET aliases = ?2 WHERE id = ?1",
+        params![into, serde_json::to_string(&merged).unwrap_or_else(|_| "[]".into())],
+    )?;
+    // Keep the current route first even though the moved entities may be older.
+    tx.execute(
+        "UPDATE devices SET preferred_entity = coalesce(preferred_entity,
+            (SELECT min(id) FROM entities WHERE device_id = ?1)) WHERE id = ?1",
+        [into],
+    )?;
+    tx.execute("UPDATE entities SET device_id = ?1 WHERE device_id = ?2", params![into, from])?;
+    tx.execute("DELETE FROM devices WHERE id = ?1", [from])?;
+    tx.commit()?;
+    load_device(conn, into)?.ok_or(EditError::NotFound)
+}
+
+/// Remember that two devices are not the same thing.
+pub fn dismiss_duplicate(conn: &Connection, a: i64, b: i64) -> Result<(), EditError> {
+    if a == b {
+        return Err(EditError::SameDevice);
+    }
+    if !device_exists(conn, a)? || !device_exists(conn, b)? {
+        return Err(EditError::NotFound);
+    }
+    conn.execute("INSERT OR IGNORE INTO not_duplicates (a, b) VALUES (?1, ?2)", params![a.min(b), a.max(b)])?;
+    Ok(())
+}
+
+/// Kinds where two routes to one physical thing are likely (lights through
+/// both Hue and Control4, say). Sensors are left out: two temperature
+/// sensors in one room reading the same is normal.
+const DUPLICATE_KINDS: [&str; 7] = ["light", "switch", "fan", "cover", "lock", "climate", "media_player"];
+
+/// Attributes that move with what a device is doing. Two routes to one bulb
+/// can describe its abilities differently (supported modes, kelvin range),
+/// but report the same brightness and color.
+const LEVELS: [&str; 8] = [
+    "brightness",
+    "color_temp_kelvin",
+    "hs_color",
+    "current_position",
+    "temperature",
+    "current_temperature",
+    "percentage",
+    "volume_level",
+];
+
+/// At least one level is reported by both, and every level both report is
+/// the same. A level only one route reports says nothing either way.
+fn same_levels(x: &arbitrator_api::State, y: &arbitrator_api::State) -> bool {
+    let mut shared = 0;
+    for k in LEVELS {
+        match (x.attributes.get(k), y.attributes.get(k)) {
+            (Some(p), Some(q)) if p == q => shared += 1,
+            (Some(_), Some(_)) => return false,
+            _ => {}
+        }
+    }
+    shared > 0
+}
+
+/// Device pairs that look like one thing reached two ways: same room and
+/// kind, and either the same name or an identical state with attributes
+/// (brightness, color temperature...) that would rarely match by chance.
+/// Pairs someone dismissed are left out. Visible devices only.
+pub fn find_duplicates(conn: &Connection) -> rusqlite::Result<Vec<Duplicate>> {
+    let home = crate::home::load_home(conn, false)?;
+    let mut dismissed = std::collections::HashSet::new();
+    let mut stmt = conn.prepare("SELECT a, b FROM not_duplicates")?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        dismissed.insert(row?);
+    }
+    let main = |d: &Device| {
+        d.entities.iter().find(|e| e.domain == d.kind && e.state.is_some()).and_then(|e| e.state.clone())
+    };
+    let mut out = Vec::new();
+    let devices: Vec<&Device> =
+        home.devices.iter().filter(|d| d.room_id.is_some() && DUPLICATE_KINDS.contains(&d.kind.as_str())).collect();
+    for (i, a) in devices.iter().enumerate() {
+        for b in &devices[i + 1..] {
+            if a.room_id != b.room_id || a.kind != b.kind || dismissed.contains(&(a.id.min(b.id), a.id.max(b.id))) {
+                continue;
+            }
+            let reason = if a.name.eq_ignore_ascii_case(&b.name) {
+                "same_name"
+            } else {
+                match (main(a), main(b)) {
+                    (Some(x), Some(y)) if x.value == y.value && x.value != "unavailable" && same_levels(&x, &y) => {
+                        "same_state"
+                    }
+                    _ => continue,
+                }
+            };
+            out.push(Duplicate { a: a.id.min(b.id), b: a.id.max(b.id), reason: reason.into() });
+        }
+    }
+    Ok(out)
 }

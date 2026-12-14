@@ -667,6 +667,7 @@ mod tests {
             name: name.into(),
             domain: id.split('.').next().unwrap().into(),
             actions: vec![],
+            via: vec![],
             state: None,
         }
     }

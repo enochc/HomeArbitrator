@@ -12,7 +12,7 @@ pub mod worker;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use arbitrator_api::{ActionRequest, Home};
+use arbitrator_api::{ActionRequest, DevicePatch, Duplicate, Home};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use secrets::Login;
@@ -30,6 +30,7 @@ pub struct Screen {
     pub home: Option<Home>,
     pub house: Option<i64>,
     pub room: Option<i64>,
+    pub duplicates: Vec<Duplicate>,
 }
 
 impl Screen {
@@ -61,7 +62,41 @@ impl Screen {
         let title = floors.iter().flat_map(|f| &f.rooms).find(|r| r.id == room).map(|r| r.name.clone()).unwrap_or_default();
         ui.set_room_title(title.into());
         ui.set_devices(model(view::tiles(home, room).iter().map(device_item)));
+        match view::duplicate_in(home, &self.duplicates, room) {
+            Some((keep, keep_name, from, from_name)) => {
+                ui.set_dup_keep(keep as i32);
+                ui.set_dup_keep_name(keep_name.into());
+                ui.set_dup_from(from as i32);
+                ui.set_dup_from_name(from_name.into());
+                ui.set_dup_shown(true);
+            }
+            None => ui.set_dup_shown(false),
+        }
+        ui.set_hidden_devices(model(
+            view::hidden(home).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
+        ));
+        // Keep an open device menu current (a route change reloads the home).
+        if ui.get_menu_open() {
+            self.open_menu(ui, ui.get_menu_device() as i64);
+        }
         ui.set_loaded(true);
+    }
+
+    /// Fill the device menu: name and routes.
+    pub fn open_menu(&self, ui: &AppWindow, device: i64) {
+        let Some(d) = self.home.as_ref().and_then(|h| h.devices.iter().find(|d| d.id == device)) else {
+            ui.set_menu_open(false);
+            return;
+        };
+        ui.set_menu_device(device as i32);
+        ui.set_menu_name(d.name.as_str().into());
+        ui.set_menu_hidden(d.hidden);
+        ui.set_menu_routes(model(view::routes(d).into_iter().map(|r| RouteItem {
+            entity: r.entity_id.into(),
+            label: r.label.into(),
+            first: r.first,
+        })));
+        ui.set_menu_open(true);
     }
 }
 
@@ -93,6 +128,11 @@ fn device_item(t: &view::Tile) -> DeviceItem {
         can_warmth: t.warmth.is_some(),
         warm_kelvin: t.warmth.map(|w| w.0).unwrap_or(0),
         cool_kelvin: t.warmth.map(|w| w.1).unwrap_or(0),
+        has_light: t.light.is_some(),
+        light_entity: t.light.as_ref().map(|l| l.entity_id.as_str()).unwrap_or("").into(),
+        light_on: t.light.as_ref().is_some_and(|l| l.on),
+        light_level: t.light.as_ref().and_then(|l| l.level).unwrap_or(0),
+        light_can_dim: t.light.as_ref().is_some_and(|l| l.can_dim),
     }
 }
 
@@ -159,13 +199,46 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     ui.on_device_action({
         let worker = worker.clone();
-        move |device, action, value| {
-            let value = matches!(action.as_str(), "set_brightness" | "set_temperature" | "set_volume" | "set_color" | "set_color_temp").then_some(value as f64);
+        move |device, entity, action, value| {
+            let value = matches!(action.as_str(), "set_brightness" | "set_temperature" | "set_volume" | "set_color" | "set_color_temp")
+                .then_some(value as f64);
+            let entity_id = (!entity.is_empty()).then(|| entity.to_string());
             worker.send(Command::Action {
                 device: device as i64,
-                req: ActionRequest { action: action.to_string(), value, ..Default::default() },
+                req: ActionRequest { action: action.to_string(), value, entity_id, ..Default::default() },
             });
         }
+    });
+    ui.on_open_menu({
+        let (ui, screen) = (ui.as_weak(), screen.clone());
+        move |id| {
+            let Some(ui) = ui.upgrade() else { return };
+            screen.borrow().open_menu(&ui, id as i64);
+        }
+    });
+    ui.on_use_route({
+        let worker = worker.clone();
+        move |id, entity| {
+            let patch = DevicePatch { preferred_entity: Some(entity.to_string()), ..Default::default() };
+            worker.send(Command::Patch { device: id as i64, patch });
+        }
+    });
+    ui.on_set_hidden({
+        let (ui, worker) = (ui.as_weak(), worker.clone());
+        move |id, hidden| {
+            if let Some(ui) = ui.upgrade() {
+                ui.set_menu_open(false);
+            }
+            worker.send(Command::Patch { device: id as i64, patch: DevicePatch { hidden: Some(hidden), ..Default::default() } });
+        }
+    });
+    ui.on_merge({
+        let worker = worker.clone();
+        move |into, from| worker.send(Command::Merge { into: into as i64, from: from as i64 })
+    });
+    ui.on_dismiss({
+        let worker = worker.clone();
+        move |a, b| worker.send(Command::Dismiss { a: a as i64, b: b as i64 })
     });
     ui.on_save_settings({
         let (ui, worker) = (ui.as_weak(), worker.clone());
@@ -197,8 +270,9 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
                 ui.set_error_code("".into());
             }
         }
-        Event::Home(home) => {
+        Event::Home(home, duplicates) => {
             screen.home = Some(*home);
+            screen.duplicates = duplicates;
             screen.render(ui);
             if ui.get_settings_open() && screen.home.is_some() {
                 ui.set_settings_open(false);
@@ -206,10 +280,8 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
         }
         Event::Unchanged => {}
         Event::Device(device) => {
-            if let Some(home) = screen.home.as_mut() {
-                if let Some(d) = home.devices.iter_mut().find(|d| d.id == device.id) {
-                    *d = *device;
-                }
+            if let Some(d) = screen.home.as_mut().and_then(|h| h.devices.iter_mut().find(|d| d.id == device.id)) {
+                *d = *device;
             }
             screen.render(ui);
         }

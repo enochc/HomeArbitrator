@@ -220,6 +220,7 @@ fn upsert_entity(
     report: &mut SourceReport,
 ) -> Result<(i64, i64, bool)> {
     let actions = serde_json::to_string(&e.actions).unwrap_or_else(|_| "[]".into());
+    let via = serde_json::to_string(&e.via).unwrap_or_else(|_| "[]".into());
     let ext_device = e.device.as_ref().map(|d| d.external_id.as_str());
     let device_name = e.device.as_ref().map_or(e.name.as_str(), |d| d.name.as_str());
     // The device's area wins for the device; an entity in another area than
@@ -237,20 +238,25 @@ fn upsert_entity(
 
     if let Some((id, device_id)) = existing {
         tx.execute(
-            "UPDATE entities SET name = ?2, domain = ?3, actions = ?4, external_device = ?5, present = 1 WHERE id = ?1",
-            params![id, e.name, e.domain, actions, ext_device],
+            "UPDATE entities SET name = ?2, domain = ?3, actions = ?4, external_device = ?5, via = ?6, present = 1 WHERE id = ?1",
+            params![id, e.name, e.domain, actions, ext_device, via],
+        )?;
+        // A merged device holds entities from more than one route. Only the
+        // route it started from (its oldest entity's grouping) names and
+        // places it, so two sources don't take turns renaming it.
+        const LEADS: &str = "NOT EXISTS (SELECT 1 FROM entities o WHERE o.device_id = ?1 AND o.id < ?3
+                                AND (o.source_id <> ?4 OR o.external_device IS NOT ?5 OR o.external_device IS NULL))";
+        tx.execute(
+            &format!("UPDATE devices SET source_name = ?2 WHERE id = ?1 AND source_name IS NOT ?2 AND {LEADS}"),
+            params![device_id, device_name, id, source, ext_device],
         )?;
         tx.execute(
-            "UPDATE devices SET source_name = ?2 WHERE id = ?1 AND source_name IS NOT ?2",
-            params![device_id, device_name],
+            &format!("UPDATE devices SET name = ?2 WHERE id = ?1 AND name_set_by_user = 0 AND name <> ?2 AND {LEADS}"),
+            params![device_id, device_name, id, source, ext_device],
         )?;
         tx.execute(
-            "UPDATE devices SET name = ?2 WHERE id = ?1 AND name_set_by_user = 0 AND name <> ?2",
-            params![device_id, device_name],
-        )?;
-        tx.execute(
-            "UPDATE devices SET room_id = ?2 WHERE id = ?1 AND room_set_by_user = 0 AND room_id IS NOT ?2",
-            params![device_id, room],
+            &format!("UPDATE devices SET room_id = ?2 WHERE id = ?1 AND room_set_by_user = 0 AND room_id IS NOT ?2 AND {LEADS}"),
+            params![device_id, room, id, source, ext_device],
         )?;
         return Ok((id, device_id, true));
     }
@@ -278,9 +284,9 @@ fn upsert_entity(
         }
     };
     tx.execute(
-        "INSERT INTO entities (device_id, source_id, external_id, external_device, name, domain, actions)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![device_id, source, e.external_id, ext_device, e.name, e.domain, actions],
+        "INSERT INTO entities (device_id, source_id, external_id, external_device, name, domain, actions, via)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![device_id, source, e.external_id, ext_device, e.name, e.domain, actions, via],
     )?;
     report.entities_added += 1;
     Ok((tx.last_insert_rowid(), device_id, false))
@@ -346,6 +352,7 @@ mod tests {
             device: device.map(|(d, n)| DiscoveredDevice { external_id: d.into(), name: n.into(), area: None }),
             area: area.map(Into::into),
             actions: vec!["turn_on".into()],
+            via: vec![],
             hidden: false,
             state: Some(EntityState { value: value.into(), attributes: Default::default(), changed: None }),
         }
@@ -498,6 +505,7 @@ mod edit_tests {
                 device: Some(DiscoveredDevice { external_id: "d".into(), name: device_name.into(), area: Some("office".into()) }),
                 area: None,
                 actions: vec![],
+                via: vec![],
                 hidden: false,
                 state: None,
             }],
@@ -510,6 +518,84 @@ mod edit_tests {
         apply_discovery(&mut c, "ha_main", &discovery("Philips Hue Light (OS 3.3.0+) Hue lamp", &[]), 1).unwrap();
         let home = load_home(&c, false).unwrap();
         (c, home.devices[0].id, home.rooms[0].id)
+    }
+
+    /// Home Assistant seeing one Hue bulb twice: once through the Hue
+    /// integration and once through Control4, as happened in a real office.
+    fn two_routes(control4_name: &str, brightness: i64) -> Discovery {
+        let light = |id: &str, dev: &str, name: &str, via: &[&str]| DiscoveredEntity {
+            external_id: id.into(),
+            name: name.into(),
+            domain: "light".into(),
+            device: Some(DiscoveredDevice { external_id: dev.into(), name: name.into(), area: Some("office".into()) }),
+            area: None,
+            actions: vec!["turn_on".into()],
+            via: via.iter().map(|s| s.to_string()).collect(),
+            hidden: false,
+            state: Some(EntityState {
+                value: "on".into(),
+                attributes: serde_json::json!({ "brightness": brightness, "color_temp_kelvin": 3205 })
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+                changed: None,
+            }),
+        };
+        let mut d = discovery("unused", &[]);
+        d.entities = vec![
+            light("light.office_color_lamp", "hue_dev", "Color lamp", &["hue", "Signify"]),
+            light("light.office_office", "c4_dev", control4_name, &["control4", "Philips"]),
+        ];
+        d
+    }
+
+    #[test]
+    fn duplicates_are_found_merged_and_stay_merged() {
+        use crate::edit::{find_duplicates, merge_devices};
+        let mut c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        apply_discovery(&mut c, "ha_main", &two_routes("Office", 207), 1).unwrap();
+        let home = load_home(&c, false).unwrap();
+        let id = |n: &str| home.devices.iter().find(|d| d.name == n).unwrap().id;
+        let (lamp, office) = (id("Color lamp"), id("Office"));
+        assert_eq!(home.devices[0].entities[0].via.len(), 2, "routes are stored");
+
+        let dups = find_duplicates(&c).unwrap();
+        assert_eq!(dups.len(), 1);
+        assert_eq!((dups[0].a, dups[0].b, dups[0].reason.as_str()), (lamp.min(office), lamp.max(office), "same_state"));
+
+        let merged = merge_devices(&mut c, lamp, office).unwrap();
+        assert_eq!(merged.name, "Color lamp");
+        assert_eq!(merged.aliases, ["Office"]);
+        assert_eq!(merged.entities.len(), 2);
+        assert_eq!(merged.entities[0].id, "light.office_color_lamp", "the kept device's route stays first");
+        assert!(load_device(&c, office).unwrap().is_none());
+        assert!(find_duplicates(&c).unwrap().is_empty());
+
+        // A later sync neither splits it again nor lets Control4 rename it.
+        apply_discovery(&mut c, "ha_main", &two_routes("Office Lamp C4", 100), 2).unwrap();
+        let home = load_home(&c, false).unwrap();
+        assert_eq!(home.devices.len(), 1);
+        assert_eq!(home.devices[0].name, "Color lamp");
+
+        // Prefer the other route.
+        let p = DevicePatch { preferred_entity: Some("light.office_office".into()), ..Default::default() };
+        let d = patch_device(&mut c, lamp, &p).unwrap();
+        assert_eq!(d.entities[0].id, "light.office_office");
+        let bad = DevicePatch { preferred_entity: Some("light.nope".into()), ..Default::default() };
+        assert_eq!(patch_device(&mut c, lamp, &bad).unwrap_err().code(), "unknown_entity");
+        assert_eq!(merge_devices(&mut c, lamp, lamp).unwrap_err().code(), "same_device");
+    }
+
+    #[test]
+    fn dismissed_duplicates_stay_dismissed() {
+        use crate::edit::{dismiss_duplicate, find_duplicates};
+        let mut c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        apply_discovery(&mut c, "ha_main", &two_routes("Office", 207), 1).unwrap();
+        let d = find_duplicates(&c).unwrap().remove(0);
+        dismiss_duplicate(&c, d.b, d.a).unwrap();
+        assert!(find_duplicates(&c).unwrap().is_empty());
     }
 
     #[test]

@@ -8,7 +8,7 @@
 use std::sync::mpsc::{channel, Sender};
 use std::thread;
 
-use arbitrator_api::{ActionRequest, Device, Home};
+use arbitrator_api::{ActionRequest, Device, DevicePatch, Duplicate, Home};
 
 use crate::client::{Client, HomeReply};
 use crate::secrets::Login;
@@ -21,12 +21,19 @@ pub enum Command {
     /// Have the server re-read its sources (finds new devices), then load.
     RefreshSources,
     Action { device: i64, req: ActionRequest },
+    /// Change a device (hide, show, preferred route), then reload.
+    Patch { device: i64, patch: DevicePatch },
+    /// Fold `from` into `into`, then reload.
+    Merge { into: i64, from: i64 },
+    /// Say two devices are different, then reload.
+    Dismiss { a: i64, b: i64 },
 }
 
 #[derive(Debug)]
 pub enum Event {
     Busy(bool),
-    Home(Box<Home>),
+    /// A changed home and the duplicates the server now suggests.
+    Home(Box<Home>, Vec<Duplicate>),
     /// The home was already current.
     Unchanged,
     Device(Box<Device>),
@@ -66,6 +73,18 @@ impl Worker {
                             Some(c) => c.action(device, &req).map(|d| emit(Event::Device(Box::new(d)))),
                             None => Err(no_server()),
                         },
+                        Command::Patch { device, patch } => match &client {
+                            Some(c) => c.patch_device(device, &patch).and_then(|_| load(Some(c), &mut etag, &emit)),
+                            None => Err(no_server()),
+                        },
+                        Command::Merge { into, from } => match &client {
+                            Some(c) => c.merge(into, from).and_then(|_| load(Some(c), &mut etag, &emit)),
+                            None => Err(no_server()),
+                        },
+                        Command::Dismiss { a, b } => match &client {
+                            Some(c) => c.dismiss(a, b).and_then(|_| load(Some(c), &mut etag, &emit)),
+                            None => Err(no_server()),
+                        },
                     };
                     if let Err(e) = result {
                         log::warn!("request failed: {} ({})", e.code, e.detail);
@@ -94,8 +113,14 @@ fn load(client: Option<&Client>, etag: &mut Option<String>, emit: &impl Fn(Event
     let client = client.ok_or_else(no_server)?;
     match client.home(etag.as_deref())? {
         HomeReply::Changed { home, etag: tag } => {
+            // Only when the home changed, so an unchanged refresh stays one
+            // small request. A server without the route just suggests nothing.
+            let dups = client.duplicates().unwrap_or_else(|e| {
+                log::info!("no duplicate suggestions: {}", e.code);
+                Vec::new()
+            });
             *etag = tag;
-            emit(Event::Home(Box::new(home)));
+            emit(Event::Home(Box::new(home), dups));
         }
         HomeReply::Unchanged => emit(Event::Unchanged),
     }

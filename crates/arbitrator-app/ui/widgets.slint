@@ -24,6 +24,11 @@ export struct DeviceItem {
     can-warmth: bool,
     warm-kelvin: int,
     cool-kelvin: int,
+    has-light: bool,
+    light-entity: string,
+    light-on: bool,
+    light-level: int,
+    light-can-dim: bool,
 }
 
 export struct RoomItem {
@@ -36,6 +41,17 @@ export struct RoomItem {
 export struct FloorItem {
     name: string,
     rooms: [RoomItem],
+}
+
+export struct RouteItem {
+    entity: string,
+    label: string,
+    first: bool,
+}
+
+export struct HiddenItem {
+    id: int,
+    name: string,
 }
 
 export struct HouseItem {
@@ -98,7 +114,7 @@ export global Labels {
     }
 }
 
-component Pill inherits Rectangle {
+export component Pill inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     callback clicked();
@@ -140,7 +156,9 @@ component Swatch inherits Rectangle {
 export component DeviceTile inherits Rectangle {
     in property <DeviceItem> device;
     in property <bool> busy;
-    callback action(string, float);
+    // (entity id or "" for the device's own, action, value)
+    callback action(string, string, float);
+    callback menu();
 
     property <bool> unavailable: device.status == "unavailable";
 
@@ -176,18 +194,56 @@ export component DeviceTile inherits Rectangle {
             if device.can-toggle: Switch {
                 checked: device.on;
                 enabled: !unavailable && !busy;
-                toggled => { root.action(self.checked ? "turn_on" : "turn_off", 0); }
+                toggled => { root.action("", self.checked ? "turn_on" : "turn_off", 0); }
+            }
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: dots.has-hover ? Theme.border : transparent;
+                Text {
+                    text: "⋯";
+                    color: Theme.muted;
+                    font-size: 18px;
+                }
+                dots := TouchArea { clicked => { root.menu(); } }
             }
         }
 
         Rectangle { vertical-stretch: 1; }
+
+        // A light inside a device of another kind, such as a ceiling fan's.
+        if device.has-light: HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: device.light-on && device.light-level > 0 ? @tr("Light, {}%", device.light-level) : device.light-on ? @tr("Light on") : @tr("Light off");
+                color: device.light-on ? Theme.active : Theme.muted;
+                font-size: 13px;
+                vertical-alignment: center;
+                min-width: 80px;
+            }
+            if device.light-can-dim: Slider {
+                minimum: 1;
+                maximum: 100;
+                value: device.light-level;
+                enabled: !unavailable && !busy;
+                horizontal-stretch: 1;
+                released(v) => { root.action(device.light-entity, "set_brightness", Math.round(v)); }
+            }
+            if !device.light-can-dim: Rectangle { horizontal-stretch: 1; }
+            Switch {
+                checked: device.light-on;
+                enabled: !busy;
+                toggled => { root.action(device.light-entity, self.checked ? "turn_on" : "turn_off", 0); }
+            }
+        }
 
         if device.can-dim: Slider {
             minimum: 1;
             maximum: 100;
             value: device.has-level ? device.level : 0;
             enabled: !unavailable && !busy;
-            released(v) => { root.action("set_brightness", Math.round(v)); }
+            released(v) => { root.action("", "set_brightness", Math.round(v)); }
         }
         if device.can-color || device.can-warmth: HorizontalLayout {
             spacing: 6px;
@@ -197,22 +253,22 @@ export component DeviceTile inherits Rectangle {
             if device.can-warmth: Swatch {
                 fill: #ffc078;
                 enabled: ok;
-                clicked => { root.action("set_color_temp", device.warm-kelvin); }
+                clicked => { root.action("", "set_color_temp", device.warm-kelvin); }
             }
             if device.can-warmth: Swatch {
                 fill: #fff1dc;
                 enabled: ok;
-                clicked => { root.action("set_color_temp", (device.warm-kelvin + device.cool-kelvin) / 2); }
+                clicked => { root.action("", "set_color_temp", (device.warm-kelvin + device.cool-kelvin) / 2); }
             }
             if device.can-warmth: Swatch {
                 fill: #dfeaff;
                 enabled: ok;
-                clicked => { root.action("set_color_temp", device.cool-kelvin); }
+                clicked => { root.action("", "set_color_temp", device.cool-kelvin); }
             }
             for hue in (device.can-color ? [0, 30, 55, 120, 190, 230, 280, 320] : []): Swatch {
                 fill: hsv(hue, 0.85, 1.0);
                 enabled: ok;
-                clicked => { root.action("set_color", hue); }
+                clicked => { root.action("", "set_color", hue); }
             }
         }
         if device.can-set-temp: HorizontalLayout {
@@ -221,31 +277,31 @@ export component DeviceTile inherits Rectangle {
             Pill {
                 text: "−";
                 enabled: !unavailable && !busy && device.has-target;
-                clicked => { root.action("set_temperature", device.target - 0.5); }
+                clicked => { root.action("", "set_temperature", device.target - 0.5); }
             }
             Pill {
                 text: "+";
                 enabled: !unavailable && !busy && device.has-target;
-                clicked => { root.action("set_temperature", device.target + 0.5); }
+                clicked => { root.action("", "set_temperature", device.target + 0.5); }
             }
         }
         if device.can-open-close: HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            Pill { text: @tr("Open"); enabled: !unavailable && !busy; clicked => { root.action("open", 0); } }
-            Pill { text: @tr("Close"); enabled: !unavailable && !busy; clicked => { root.action("close", 0); } }
+            Pill { text: @tr("Open"); enabled: !unavailable && !busy; clicked => { root.action("", "open", 0); } }
+            Pill { text: @tr("Close"); enabled: !unavailable && !busy; clicked => { root.action("", "close", 0); } }
         }
         if device.can-lock: HorizontalLayout {
             alignment: start;
             Pill {
                 text: device.status == "locked" ? @tr("Unlock") : @tr("Lock");
                 enabled: !unavailable && !busy;
-                clicked => { root.action(device.status == "locked" ? "unlock" : "lock", 0); }
+                clicked => { root.action("", device.status == "locked" ? "unlock" : "lock", 0); }
             }
         }
         if device.can-run: HorizontalLayout {
             alignment: start;
-            Pill { text: @tr("Run"); enabled: !busy; clicked => { root.action("turn_on", 0); } }
+            Pill { text: @tr("Run"); enabled: !busy; clicked => { root.action("", "turn_on", 0); } }
         }
     }
 }
@@ -254,7 +310,8 @@ export component DeviceTile inherits Rectangle {
 export component DeviceGrid inherits Flickable {
     in property <[DeviceItem]> devices;
     in property <bool> busy;
-    callback action(int, string, float);
+    callback action(int, string, string, float);
+    callback menu(int);
 
     property <int> cols: Math.max(1, Math.floor((self.width - Theme.gap) / (Theme.tile-width + Theme.gap)));
     property <length> tile-w: (self.width - Theme.gap * (cols + 1)) / cols;
@@ -268,7 +325,8 @@ export component DeviceGrid inherits Flickable {
         height: Theme.tile-height;
         device: d;
         busy: root.busy;
-        action(name, value) => { root.action(d.id, name, value); }
+        action(entity, name, value) => { root.action(d.id, entity, name, value); }
+        menu => { root.menu(d.id); }
     }
 }
 

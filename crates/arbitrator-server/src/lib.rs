@@ -13,7 +13,8 @@ pub mod voice;
 use std::sync::{Arc, Mutex};
 
 use arbitrator_api::{
-    codes, ActionRequest, ApiError, Device, DevicePatch, Facts, FloorPatch, HousePatch, RefreshReport, RoomPatch,
+    codes, ActionRequest, ApiError, Device, DevicePair, DevicePatch, Facts, FloorPatch, HousePatch, MergeRequest,
+    RefreshReport, RoomPatch,
     SourceReport,
 };
 use arbitrator_connectors::Connector;
@@ -134,6 +135,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/refresh", post(post_refresh))
         .route("/v1/devices/{id}", get(get_device).patch(patch_device))
         .route("/v1/devices/{id}/action", post(post_action))
+        .route("/v1/devices/{id}/merge", post(post_merge))
+        .route("/v1/duplicates", get(get_duplicates))
+        .route("/v1/duplicates/dismiss", post(post_dismiss))
         .route("/v1/rooms/{id}", patch(patch_room))
         .route("/v1/floors", post(post_floor))
         .route("/v1/floors/{id}", patch(patch_floor))
@@ -228,7 +232,11 @@ fn bad_body(e: JsonRejection) -> Response {
 fn edit_error(e: edit::EditError) -> Response {
     let status = match e {
         edit::EditError::NotFound => StatusCode::NOT_FOUND,
-        edit::EditError::UnknownRoom | edit::EditError::UnknownFloor | edit::EditError::EmptyName => {
+        edit::EditError::UnknownRoom
+        | edit::EditError::UnknownFloor
+        | edit::EditError::EmptyName
+        | edit::EditError::UnknownEntity
+        | edit::EditError::SameDevice => {
             StatusCode::UNPROCESSABLE_ENTITY
         }
         edit::EditError::Db(ref err) => return internal(err),
@@ -237,17 +245,24 @@ fn edit_error(e: edit::EditError) -> Response {
 }
 
 /// The entity an action is for: the named one, else the one matching the
-/// device's kind that accepts it, else any that accepts it.
+/// device's kind that accepts it, else any that accepts it. Entities come
+/// preferred route first; a route reporting `unavailable` is passed over
+/// while another one works.
 fn entity_for<'a>(d: &'a Device, req: &ActionRequest) -> Option<&'a arbitrator_api::Entity> {
     let accepts = |e: &&arbitrator_api::Entity| e.actions.contains(&req.action);
+    let up = |e: &&arbitrator_api::Entity| e.state.as_ref().is_none_or(|s| s.value != "unavailable");
     match &req.entity_id {
         Some(id) => d.entities.iter().find(|e| &e.id == id).filter(accepts),
-        None => d
-            .entities
-            .iter()
-            .filter(accepts)
-            .find(|e| e.domain == d.kind)
-            .or_else(|| d.entities.iter().find(accepts)),
+        None => {
+            let of_kind = |e: &&arbitrator_api::Entity| e.domain == d.kind;
+            let all = || d.entities.iter().filter(accepts);
+            all()
+                .filter(of_kind)
+                .find(up)
+                .or_else(|| all().find(of_kind))
+                .or_else(|| all().find(up))
+                .or_else(|| all().next())
+        }
     }
 }
 
@@ -325,6 +340,47 @@ async fn patch_device(
     };
     match app.db(move |c| Ok(edit::patch_device(c, id, &p))).await {
         Ok(Ok(d)) => Json(d).into_response(),
+        Ok(Err(e)) => edit_error(e),
+        Err(e) => internal(e),
+    }
+}
+
+/// `POST /v1/devices/{id}/merge`: fold another device into this one.
+async fn post_merge(
+    State(app): State<Arc<App>>,
+    Path(id): Path<i64>,
+    body: Result<Json<MergeRequest>, JsonRejection>,
+) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    match app.db(move |c| Ok(edit::merge_devices(c, id, req.from))).await {
+        Ok(Ok(d)) => {
+            tracing::info!(device = id, from = req.from, "merged devices");
+            Json(d).into_response()
+        }
+        Ok(Err(e)) => edit_error(e),
+        Err(e) => internal(e),
+    }
+}
+
+/// `GET /v1/duplicates`: device pairs that look like one thing.
+async fn get_duplicates(State(app): State<Arc<App>>) -> Response {
+    match app.db(|c| edit::find_duplicates(c)).await {
+        Ok(d) => Json(d).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `POST /v1/duplicates/dismiss`: these two are not the same thing.
+async fn post_dismiss(State(app): State<Arc<App>>, body: Result<Json<DevicePair>, JsonRejection>) -> Response {
+    let Json(p) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    match app.db(move |c| Ok(edit::dismiss_duplicate(c, p.a, p.b))).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(e)) => edit_error(e),
         Err(e) => internal(e),
     }

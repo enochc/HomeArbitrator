@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use arbitrator_api::{ActionRequest, ApiError, Device, Home};
+use arbitrator_api::{ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Home, MergeRequest};
 
 /// Why a request failed. `code` values are the server's machine codes
 /// (`unauthorized`, `source_unreachable`, ...) plus three of the app's own:
@@ -57,8 +57,9 @@ impl Client {
     }
 
     /// `GET /v1/home`, sending `etag` so an unchanged home comes back as 304.
+    /// Hidden devices come too, so Settings can offer to show them again.
     pub fn home(&self, etag: Option<&str>) -> Result<HomeReply, ClientError> {
-        let mut req = self.request("GET", "/v1/home");
+        let mut req = self.request("GET", "/v1/home?include_hidden=true");
         if let Some(e) = etag {
             req = req.set("If-None-Match", e);
         }
@@ -80,6 +81,32 @@ impl Client {
             .send_string(&body)
             .map_err(error)?;
         read_json(res)
+    }
+
+    fn send<T: serde::Serialize>(&self, method: &str, path: &str, body: &T) -> Result<ureq::Response, ClientError> {
+        let body = serde_json::to_string(body).map_err(|e| ClientError::new("bad_reply", e))?;
+        self.request(method, path).set("Content-Type", "application/json").send_string(&body).map_err(error)
+    }
+
+    /// `PATCH /v1/devices/{id}`: hide, show, or pick the route used first.
+    pub fn patch_device(&self, device: i64, patch: &DevicePatch) -> Result<Device, ClientError> {
+        read_json(self.send("PATCH", &format!("/v1/devices/{device}"), patch)?)
+    }
+
+    /// `GET /v1/duplicates`.
+    pub fn duplicates(&self) -> Result<Vec<Duplicate>, ClientError> {
+        read_json(self.request("GET", "/v1/duplicates").call().map_err(error)?)
+    }
+
+    /// `POST /v1/devices/{into}/merge`.
+    pub fn merge(&self, into: i64, from: i64) -> Result<Device, ClientError> {
+        read_json(self.send("POST", &format!("/v1/devices/{into}/merge"), &MergeRequest { from })?)
+    }
+
+    /// `POST /v1/duplicates/dismiss`.
+    pub fn dismiss(&self, a: i64, b: i64) -> Result<(), ClientError> {
+        self.send("POST", "/v1/duplicates/dismiss", &DevicePair { a, b })?;
+        Ok(())
     }
 
     /// `POST /v1/refresh`: have the server re-read its sources. Needed only

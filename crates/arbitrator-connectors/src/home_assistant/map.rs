@@ -148,6 +148,21 @@ struct RegEntry<'a> {
     area_id: Option<&'a str>,
     hidden: bool,
     skip: bool,
+    platform: Option<&'a str>,
+}
+
+/// The route to an entity inside Home Assistant: the integration that
+/// provides it, then the device's maker when that says something more
+/// (`["control4", "Philips"]`, but not `["hue", "Hue"]`).
+pub fn route(platform: Option<&str>, maker: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = platform.map(str::to_string).into_iter().collect();
+    if let Some(m) = maker.map(str::trim).filter(|m| !m.is_empty()) {
+        let first = m.split_whitespace().next().unwrap_or(m).to_lowercase();
+        if !out.iter().any(|p| p.to_lowercase().contains(&first) || first.contains(&p.to_lowercase())) {
+            out.push(m.to_string());
+        }
+    }
+    out
 }
 
 /// One Home Assistant state object (from `get_states` or a `state_changed`
@@ -217,6 +232,8 @@ pub fn build_discovery(
             Some((str_of(d, "id")?, (name, str_of(d, "area_id"))))
         })
         .collect();
+    let maker: HashMap<&str, &str> =
+        list(devices).iter().filter_map(|d| Some((str_of(d, "id")?, str_of(d, "manufacturer")?))).collect();
 
     let reg: HashMap<&str, RegEntry> = list(entities)
         .iter()
@@ -227,6 +244,7 @@ pub fn build_discovery(
                     device_id: str_of(e, "device_id"),
                     area_id: str_of(e, "area_id"),
                     hidden: !e["hidden_by"].is_null(),
+                    platform: str_of(e, "platform"),
                     // Config and diagnostic entities are settings and signal
                     // strength, not things a person controls.
                     // Ignored integrations (proximity by default) too.
@@ -286,6 +304,7 @@ pub fn build_discovery(
             .map(str::to_string);
 
         let state = entity_state(s);
+        let via = route(k.reg.and_then(|r| r.platform), device_id.and_then(|d| maker.get(d).copied()));
 
         out.entities.push(DiscoveredEntity {
             external_id: k.id.to_string(),
@@ -295,6 +314,7 @@ pub fn build_discovery(
             device,
             area,
             hidden: k.reg.is_some_and(|r| r.hidden),
+            via,
             state,
         });
     }
@@ -343,6 +363,14 @@ mod tests {
               "disabled_by": null, "entity_category": null, "platform": "proximity" }
         ]);
         build_discovery(&states, &areas, Some(&floors), &devices, &entities, &[], &["proximity".to_string()])
+    }
+
+    #[test]
+    fn routes_name_the_integration_and_a_different_maker() {
+        assert_eq!(route(Some("control4"), Some("Philips")), ["control4", "Philips"]);
+        assert_eq!(route(Some("hue"), Some("Hue")), ["hue"]);
+        assert_eq!(route(Some("hue"), Some("Signify Netherlands B.V.")), ["hue", "Signify Netherlands B.V."]);
+        assert_eq!(route(None, None), Vec::<String>::new());
     }
 
     #[test]

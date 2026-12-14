@@ -4,6 +4,11 @@
 use arbitrator_api::{Device, Entity, Floor, Home, House, Room, State};
 use serde_json::{json, Map, Value};
 
+fn routed(mut e: Entity, via: &[&str]) -> Entity {
+    e.via = via.iter().map(|s| s.to_string()).collect();
+    e
+}
+
 fn entity(id: &str, actions: &[&str], value: &str, attrs: Value) -> Entity {
     let domain = id.split_once('.').map(|(d, _)| d).unwrap_or("").to_string();
     let attributes: Map<String, Value> = attrs.as_object().cloned().unwrap_or_default();
@@ -13,6 +18,7 @@ fn entity(id: &str, actions: &[&str], value: &str, attrs: Value) -> Entity {
         name: id.into(),
         domain,
         actions: actions.iter().map(|a| a.to_string()).collect(),
+        via: vec![],
         state: Some(State { value: value.into(), attributes, changed: None }),
     }
 }
@@ -55,7 +61,7 @@ pub fn home() -> Home {
         devices: vec![
             device(1, "Ceiling Light", Some(1), "light", vec![entity("light.ceiling", LIGHT, "off", json!({ "supported_color_modes": ["brightness"] }))]),
             device(2, "Range Fan", Some(1), "fan", vec![entity("fan.range", SWITCH, "on", json!({}))]),
-            device(3, "Lamp", Some(2), "light", vec![entity(
+            device(3, "Lamp", Some(2), "light", vec![routed(entity(
                     "light.lamp",
                     LIGHT,
                     "on",
@@ -65,7 +71,28 @@ pub fn home() -> Home {
                         "min_color_temp_kelvin": 2000,
                         "max_color_temp_kelvin": 6500,
                     }),
-                )]),
+                ), &["hue"])]),
+            device(
+                13,
+                "Loft Fan",
+                Some(3),
+                "fan",
+                vec![
+                    entity("fan.loft", SWITCH, "on", json!({ "percentage": 66 })),
+                    entity("light.loft_fan_light", LIGHT, "on", json!({ "brightness": 102, "supported_color_modes": ["brightness"] })),
+                ],
+            ),
+            // The same lamp again, through Control4: a suggested duplicate.
+            device(
+                12,
+                "Office",
+                Some(2),
+                "light",
+                vec![routed(
+                    entity("light.office_office", SWITCH, "on", json!({ "brightness": 128 })),
+                    &["control4", "Philips"],
+                )],
+            ),
             device(
                 4,
                 "Thermostat",

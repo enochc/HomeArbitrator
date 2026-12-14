@@ -45,6 +45,7 @@ impl Connector for Fake {
                 device: Some(DiscoveredDevice { external_id: "d".into(), name: "Kitchen light".into(), area: Some("k".into()) }),
                 area: None,
                 actions: vec!["turn_on".into(), "turn_off".into()],
+                via: vec![],
                 hidden: false,
                 state: Some(EntityState { value: "on".into(), attributes: Default::default(), changed: None }),
             }],
