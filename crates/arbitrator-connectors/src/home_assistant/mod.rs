@@ -22,7 +22,10 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use crate::{Connector, ConnectorError, Push};
-pub use map::{actions_for, build_discovery, entity_state, service_for, tidy_name, wanted_domain, DEFAULT_DOMAINS};
+pub use map::{
+    actions_for, build_discovery, entity_state, ignored_entities, service_for, tidy_name, wanted_domain,
+    DEFAULT_DOMAINS, DEFAULT_IGNORE_PLATFORMS,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -39,11 +42,17 @@ pub struct Config {
     pub domains: Vec<String>,
     /// Keep a `state_changed` subscription open.
     pub push: bool,
+    /// Integrations (registry `platform`) whose entities are left out, in
+    /// discovery and in push. Empty means [`DEFAULT_IGNORE_PLATFORMS`].
+    pub ignore_platforms: Vec<String>,
 }
 
 pub struct HomeAssistant {
     cfg: Config,
     traffic: TrafficCounter,
+    /// Entities of ignored integrations, from the last discovery. Push drops
+    /// their events before anything else looks at them.
+    ignored: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 /// The entity and its kept state from one `state_changed` event, or `None`
@@ -64,7 +73,11 @@ pub fn pushed_state(event: &Value, domains: &[String]) -> Option<(String, Entity
 impl HomeAssistant {
     pub fn new(cfg: Config) -> Self {
         let traffic = TrafficCounter::new(&cfg.id);
-        Self { cfg, traffic }
+        let mut cfg = cfg;
+        if cfg.ignore_platforms.is_empty() {
+            cfg.ignore_platforms = DEFAULT_IGNORE_PLATFORMS.iter().map(|s| s.to_string()).collect();
+        }
+        Self { cfg, traffic, ignored: Default::default() }
     }
 
     fn ws_url(&self) -> String {
@@ -88,7 +101,17 @@ impl HomeAssistant {
         let devices = s.request(json!({ "type": "config/device_registry/list" })).await?;
         let entities = s.request(json!({ "type": "config/entity_registry/list" })).await?;
         s.close().await;
-        Ok(build_discovery(&states, &areas, floors.as_ref(), &devices, &entities, &self.cfg.domains))
+        *self.ignored.lock().unwrap_or_else(|p| p.into_inner()) =
+            ignored_entities(&entities, &self.cfg.ignore_platforms);
+        Ok(build_discovery(
+            &states,
+            &areas,
+            floors.as_ref(),
+            &devices,
+            &entities,
+            &self.cfg.domains,
+            &self.cfg.ignore_platforms,
+        ))
     }
 
     async fn execute_inner(&self, action: &Action) -> Result<Outcome, ConnectorError> {
@@ -121,7 +144,9 @@ impl HomeAssistant {
         loop {
             let (event, bytes) = s.next_event().await?;
             let entity = event.pointer("/event/data/entity_id").and_then(Value::as_str);
-            let Some((id, state)) = pushed_state(&event, &self.cfg.domains) else {
+            let ignored =
+                entity.is_some_and(|id| self.ignored.lock().unwrap_or_else(|p| p.into_inner()).contains(id));
+            let Some((id, state)) = pushed_state(&event, &self.cfg.domains).filter(|_| !ignored) else {
                 self.traffic.record(entity, bytes, false);
                 continue;
             };
@@ -181,7 +206,7 @@ mod tests {
     use super::*;
 
     fn ha(url: &str) -> HomeAssistant {
-        HomeAssistant::new(Config { id: "ha_main".into(), url: url.into(), token: "t".into(), domains: vec![], push: true })
+        HomeAssistant::new(Config { id: "ha_main".into(), url: url.into(), token: "t".into(), domains: vec![], push: true, ignore_platforms: vec![] })
     }
 
     #[test]
