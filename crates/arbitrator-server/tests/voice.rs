@@ -30,7 +30,7 @@ fn entity(id: &str, name: &str, domain: &str, value: &str) -> DiscoveredEntity {
         domain: domain.into(),
         device: Some(DiscoveredDevice { external_id: id.into(), name: name.into(), area: Some("k".into()) }),
         area: None,
-        actions: vec![],
+        actions: if domain == "light" { vec!["turn_on".into(), "turn_off".into()] } else { vec![] },
         hidden: false,
         state: Some(EntityState { value: value.into(), attributes: Default::default(), changed: None }),
     }
@@ -46,6 +46,7 @@ impl Connector for Fake {
     }
     async fn discover(&self) -> Result<Discovery, ConnectorError> {
         Ok(Discovery {
+            floors: vec![],
             areas: vec![DiscoveredArea { external_id: "k".into(), name: "Kitchen".into(), floor: None, aliases: vec![] }],
             entities: vec![
                 entity("light.k", "Kitchen light", "light", "off"),
@@ -190,4 +191,26 @@ async fn pushed_changes_reach_the_database() {
         }
     }
     assert_eq!(value, "on");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_actions_run_and_return_the_device() {
+    let (r, app, fake, token) = setup().await;
+    push::spawn(app.clone());
+    let (_, home) = call(&r, &token, "GET", "/v1/home", None).await;
+    let id_of = |name: &str| home["devices"].as_array().unwrap().iter().find(|d| d["name"] == name).unwrap()["id"].clone();
+    let light = id_of("Kitchen light");
+    let (status, d) =
+        call(&r, &token, "POST", &format!("/v1/devices/{light}/action"), Some(json!({ "action": "turn_on" }))).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert_eq!(d["name"], "Kitchen light");
+    assert_eq!(fake.done.lock().unwrap()[0].external_id, "light.k");
+
+    let door = id_of("Back door");
+    let (status, v) =
+        call(&r, &token, "POST", &format!("/v1/devices/{door}/action"), Some(json!({ "action": "turn_on" }))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(v["code"], "unsupported_action");
+    let (status, _) = call(&r, &token, "POST", "/v1/devices/9999/action", Some(json!({ "action": "turn_on" }))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

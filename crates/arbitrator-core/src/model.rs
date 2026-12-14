@@ -7,8 +7,17 @@ use serde_json::{Map, Value};
 /// Everything one source exposes, from a full discovery run.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Discovery {
+    pub floors: Vec<DiscoveredFloor>,
     pub areas: Vec<DiscoveredArea>,
     pub entities: Vec<DiscoveredEntity>,
+}
+
+/// A floor as the source knows it (Home Assistant's floor registry).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiscoveredFloor {
+    pub external_id: String,
+    pub name: String,
+    pub level: Option<i64>,
 }
 
 /// A room as the source knows it (a Home Assistant area).
@@ -16,6 +25,7 @@ pub struct Discovery {
 pub struct DiscoveredArea {
     pub external_id: String,
     pub name: String,
+    /// `external_id` of its floor.
     pub floor: Option<String>,
     pub aliases: Vec<String>,
 }

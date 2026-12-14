@@ -14,6 +14,12 @@ use serde_json::{Map, Value};
 /// `GET /v1/home`: everything the app needs for its first screen.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Home {
+    /// Usually one. Each source belongs to a house.
+    #[serde(default)]
+    pub houses: Vec<House>,
+    /// Sorted by house, then level (lowest first), then name.
+    #[serde(default)]
+    pub floors: Vec<Floor>,
     pub rooms: Vec<Room>,
     /// Visible devices, sorted by room then name. Hidden devices and devices
     /// whose source no longer reports them are left out.
@@ -23,9 +29,29 @@ pub struct Home {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct House {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Floor {
+    pub id: i64,
+    pub house_id: i64,
+    pub name: String,
+    /// 0 ground, 1 up, -1 basement. None when the source doesn't say.
+    pub level: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Room {
     pub id: i64,
     pub name: String,
+    #[serde(default = "first_house")]
+    pub house_id: i64,
+    #[serde(default)]
+    pub floor_id: Option<i64>,
+    /// The floor's name, for clients that only show it.
     pub floor: Option<String>,
     #[serde(default)]
     pub aliases: Vec<String>,
@@ -93,7 +119,7 @@ pub struct DevicePatch {
 }
 
 /// `PATCH /v1/rooms/{id}`. Leave a field out to keep it; `name: null` goes
-/// back to the source's name.
+/// back to the source's name, `floor_id: null` takes it off any floor.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RoomPatch {
     #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
@@ -101,7 +127,31 @@ pub struct RoomPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aliases: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
-    pub floor: Option<Option<String>>,
+    pub floor_id: Option<Option<i64>>,
+}
+
+/// `POST /v1/floors` makes a floor; `PATCH /v1/floors/{id}` changes one
+/// (leave a field out to keep it, `name: null` goes back to the source's).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FloorPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub name: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub level: Option<Option<i64>>,
+    /// Only for `POST`: which house. Defaults to the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub house_id: Option<i64>,
+}
+
+/// `PATCH /v1/houses/{id}`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HousePatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+fn first_house() -> i64 {
+    1
 }
 
 /// `GET /v1/facts`, and the body of `PUT /v1/facts` (where `max_chars` is ignored).
@@ -141,6 +191,22 @@ pub struct ApiError {
 }
 
 /// Stable error codes. Clients translate these.
+/// `POST /v1/devices/{id}/action`. Answered with the device as it is after
+/// the action (waiting briefly for the source to report the new state).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ActionRequest {
+    /// `turn_on`, `turn_off`, `toggle`, `set_brightness` (percent),
+    /// `set_temperature` (degrees), `set_volume` (percent), `open`, `close`,
+    /// `lock`, `unlock`, `trigger`.
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    /// Which of the device's entities. Left out, the one that matches the
+    /// device's kind and accepts the action is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+}
+
 pub mod codes {
     pub const UNAUTHORIZED: &str = "unauthorized";
     pub const INTERNAL: &str = "internal";
@@ -153,6 +219,8 @@ pub mod codes {
     pub const UNKNOWN_ROOM: &str = "unknown_room";
     pub const EMPTY_NAME: &str = "empty_name";
     pub const FACTS_TOO_LONG: &str = "facts_too_long";
+    pub const UNSUPPORTED_ACTION: &str = "unsupported_action";
+    pub const UNKNOWN_FLOOR: &str = "unknown_floor";
 }
 
 /// Tells a missing field (`None`) apart from an explicit `null` (`Some(None)`).

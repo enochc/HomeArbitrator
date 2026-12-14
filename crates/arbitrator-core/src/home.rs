@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use arbitrator_api::{Device, Entity, Home, Room, State};
+use arbitrator_api::{Device, Entity, Floor, Home, House, Room, State};
 use rusqlite::{Connection, Result};
 use serde_json::Value;
 
@@ -10,18 +10,53 @@ fn json_list(s: &str) -> Vec<String> {
     serde_json::from_str(s).unwrap_or_default()
 }
 
-/// Rooms, devices and their current state. Hidden devices only with `include_hidden`.
+/// The columns [`room_row`] reads, from `rooms r LEFT JOIN floors f`.
+pub(crate) const ROOM_COLUMNS: &str = "r.id, r.name, r.house_id, r.floor_id, f.name, r.aliases";
+
+pub(crate) fn room_row(r: &rusqlite::Row) -> Result<Room> {
+    Ok(Room {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        house_id: r.get(2)?,
+        floor_id: r.get(3)?,
+        floor: r.get(4)?,
+        aliases: json_list(&r.get::<_, String>(5)?),
+    })
+}
+
+pub fn load_houses(conn: &Connection) -> Result<Vec<House>> {
+    let mut stmt = conn.prepare_cached("SELECT id, name FROM houses ORDER BY id")?;
+    let houses = stmt.query_map([], |r| Ok(House { id: r.get(0)?, name: r.get(1)? }))?.collect();
+    houses
+}
+
+pub fn load_floors(conn: &Connection) -> Result<Vec<Floor>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, house_id, name, level FROM floors
+         ORDER BY house_id, level IS NULL, level, name COLLATE NOCASE, id",
+    )?;
+    let floors = stmt
+        .query_map([], |r| Ok(Floor { id: r.get(0)?, house_id: r.get(1)?, name: r.get(2)?, level: r.get(3)? }))?
+        .collect();
+    floors
+}
+
+pub fn load_floor(conn: &Connection, id: i64) -> Result<Option<Floor>> {
+    Ok(load_floors(conn)?.into_iter().find(|f| f.id == id))
+}
+
+/// Houses, floors, rooms, devices and their current state. Hidden devices
+/// only with `include_hidden`.
 pub fn load_home(conn: &Connection, include_hidden: bool) -> Result<Home> {
-    let mut stmt = conn.prepare_cached("SELECT id, name, floor, aliases FROM rooms ORDER BY name COLLATE NOCASE, id")?;
-    let rooms: Vec<Room> = stmt
-        .query_map([], |r| {
-            Ok(Room { id: r.get(0)?, name: r.get(1)?, floor: r.get(2)?, aliases: json_list(&r.get::<_, String>(3)?) })
-        })?
-        .collect::<Result<_>>()?;
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {ROOM_COLUMNS} FROM rooms r LEFT JOIN floors f ON f.id = r.floor_id
+         ORDER BY r.name COLLATE NOCASE, r.id"
+    ))?;
+    let rooms: Vec<Room> = stmt.query_map([], room_row)?.collect::<Result<_>>()?;
 
     let devices = load_devices(conn, None, include_hidden)?;
     let synced_at: Option<i64> = conn.query_row("SELECT max(last_sync) FROM sources", [], |r| r.get(0))?;
-    Ok(Home { rooms, devices, synced_at })
+    Ok(Home { houses: load_houses(conn)?, floors: load_floors(conn)?, rooms, devices, synced_at })
 }
 
 /// One device, hidden or not, if it exists and its source still reports it.

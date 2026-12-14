@@ -114,14 +114,64 @@ pub fn trim_commands(conn: &Connection, now: i64) -> Result<usize> {
     conn.execute("DELETE FROM commands WHERE at < ?1", [now - COMMAND_DAYS * 86_400])
 }
 
+/// Floors from the source, by its floor ID. A floor a person made with the
+/// same name in the same house is adopted rather than duplicated (that is
+/// also how floors carried over from the old text column get linked).
+fn sync_floors(tx: &Connection, source: &str, house: i64, found: &Discovery) -> Result<HashMap<String, i64>> {
+    let mut map = HashMap::new();
+    for f in &found.floors {
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM floors WHERE source_id = ?1 AND external_id = ?2",
+                params![source, f.external_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let adopt = || -> Result<Option<i64>> {
+            tx.query_row(
+                "SELECT id FROM floors WHERE source_id IS NULL AND house_id = ?1 AND lower(name) = lower(?2) ORDER BY id",
+                params![house, f.name],
+                |r| r.get(0),
+            )
+            .optional()
+        };
+        let id = match existing.map(Ok).or_else(|| adopt().transpose()).transpose()? {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE floors SET
+                        source_id = ?2, external_id = ?3, source_name = ?4, house_id = ?6,
+                        name = CASE WHEN name_set_by_user THEN name ELSE ?4 END,
+                        level = CASE WHEN level_set_by_user THEN level ELSE ?5 END
+                     WHERE id = ?1",
+                    params![id, source, f.external_id, f.name, f.level, house],
+                )?;
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO floors (house_id, name, source_name, level, source_id, external_id)
+                     VALUES (?1, ?2, ?2, ?3, ?4, ?5)",
+                    params![house, f.name, f.level, source, f.external_id],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        map.insert(f.external_id.clone(), id);
+    }
+    Ok(map)
+}
+
 fn sync_rooms(
     tx: &Connection,
     source: &str,
     found: &Discovery,
     report: &mut SourceReport,
 ) -> Result<HashMap<String, i64>> {
+    let house: i64 = tx.query_row("SELECT house_id FROM sources WHERE id = ?1", [source], |r| r.get(0))?;
+    let floors = sync_floors(tx, source, house, found)?;
     let mut map = HashMap::new();
     for a in &found.areas {
+        let floor = a.floor.as_ref().and_then(|f| floors.get(f)).copied();
         let aliases = serde_json::to_string(&a.aliases).unwrap_or_else(|_| "[]".into());
         let existing: Option<i64> = tx
             .query_row(
@@ -137,17 +187,19 @@ fn sync_rooms(
                     "UPDATE rooms SET
                         source_name = ?2,
                         name = CASE WHEN name_set_by_user THEN name ELSE ?2 END,
-                        floor = CASE WHEN floor_set_by_user THEN floor ELSE ?3 END,
-                        aliases = CASE WHEN aliases_set_by_user THEN aliases ELSE ?4 END
+                        floor_id = CASE WHEN floor_set_by_user THEN floor_id ELSE ?3 END,
+                        aliases = CASE WHEN aliases_set_by_user THEN aliases ELSE ?4 END,
+                        house_id = ?5
                      WHERE id = ?1",
-                    params![id, a.name, a.floor, aliases],
+                    params![id, a.name, floor, aliases, house],
                 )?;
                 id
             }
             None => {
                 tx.execute(
-                    "INSERT INTO rooms (name, source_name, floor, aliases, source_id, external_id) VALUES (?1, ?1, ?2, ?3, ?4, ?5)",
-                    params![a.name, a.floor, aliases, source, a.external_id],
+                    "INSERT INTO rooms (name, source_name, floor_id, aliases, source_id, external_id, house_id)
+                     VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![a.name, floor, aliases, source, a.external_id, house],
                 )?;
                 report.rooms_added += 1;
                 tx.last_insert_rowid()
@@ -301,6 +353,7 @@ mod tests {
 
     fn discovery(value: &str) -> Discovery {
         Discovery {
+            floors: vec![],
             areas: vec![DiscoveredArea { external_id: "office".into(), name: "Office".into(), floor: None, aliases: vec![] }],
             entities: vec![
                 entity("light.a", Some(("dev1", "Desk")), Some("office"), value),
@@ -425,15 +478,17 @@ mod edit_tests {
     use crate::db::open_in_memory;
     use crate::edit::{patch_device, patch_room, EditError};
     use crate::home::{load_device, load_home};
-    use crate::model::{DiscoveredArea, DiscoveredDevice};
-    use arbitrator_api::{DevicePatch, RoomPatch};
+    use crate::edit::{add_floor, patch_floor};
+    use crate::model::{DiscoveredArea, DiscoveredDevice, DiscoveredFloor};
+    use arbitrator_api::{DevicePatch, FloorPatch, RoomPatch};
 
     fn discovery(device_name: &str, area_aliases: &[&str]) -> Discovery {
         Discovery {
+            floors: vec![DiscoveredFloor { external_id: "main".into(), name: "Main".into(), level: Some(0) }],
             areas: vec![DiscoveredArea {
                 external_id: "office".into(),
                 name: "Office".into(),
-                floor: Some("Main".into()),
+                floor: Some("main".into()),
                 aliases: area_aliases.iter().map(|s| s.to_string()).collect(),
             }],
             entities: vec![DiscoveredEntity {
@@ -498,7 +553,8 @@ mod edit_tests {
         apply_discovery(&mut c, "ha_main", &discovery("Hue", &["study"]), 2).unwrap();
         assert_eq!(load_home(&c, false).unwrap().rooms[0].aliases, ["study"]);
 
-        let p = RoomPatch { name: Some(Some("Den".into())), aliases: Some(vec!["work room".into()]), floor: Some(None) };
+        assert_eq!(load_home(&c, false).unwrap().rooms[0].floor.as_deref(), Some("Main"));
+        let p = RoomPatch { name: Some(Some("Den".into())), aliases: Some(vec!["work room".into()]), floor_id: Some(None) };
         let r = patch_room(&mut c, room, &p).unwrap();
         assert_eq!((r.name.as_str(), r.floor.as_deref()), ("Den", None));
         apply_discovery(&mut c, "ha_main", &discovery("Hue", &["study", "office"]), 3).unwrap();
@@ -507,5 +563,45 @@ mod edit_tests {
 
         let r = patch_room(&mut c, room, &RoomPatch { name: Some(None), ..Default::default() }).unwrap();
         assert_eq!(r.name, "Office");
+    }
+
+    #[test]
+    fn floors_sync_sort_and_keep_what_people_set() {
+        let (mut c, _, room) = setup();
+        let home = load_home(&c, false).unwrap();
+        assert_eq!(home.houses.len(), 1);
+        assert_eq!(home.floors.len(), 1);
+        let main = home.floors[0].clone();
+        assert_eq!((main.name.as_str(), main.level, main.house_id), ("Main", Some(0), 1));
+        assert_eq!(home.rooms[0].floor_id, Some(main.id));
+
+        // A floor a person adds, and a room moved onto it, survive sync.
+        let up = add_floor(&c, &FloorPatch { name: Some(Some("Upstairs".into())), level: Some(Some(1)), house_id: None }).unwrap();
+        let r = patch_room(&mut c, room, &RoomPatch { floor_id: Some(Some(up.id)), ..Default::default() }).unwrap();
+        assert_eq!(r.floor.as_deref(), Some("Upstairs"));
+        apply_discovery(&mut c, "ha_main", &discovery("Hue", &[]), 2).unwrap();
+        let home = load_home(&c, false).unwrap();
+        assert_eq!(home.rooms[0].floor_id, Some(up.id));
+        assert_eq!(home.floors.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Main", "Upstairs"], "by level");
+
+        // A level set here wins over the source.
+        patch_floor(&mut c, main.id, &FloorPatch { level: Some(Some(5)), ..Default::default() }).unwrap();
+        apply_discovery(&mut c, "ha_main", &discovery("Hue", &[]), 3).unwrap();
+        assert_eq!(load_home(&c, false).unwrap().floors[1].level, Some(5));
+
+        let bad = patch_room(&mut c, room, &RoomPatch { floor_id: Some(Some(999)), ..Default::default() });
+        assert_eq!(bad.unwrap_err().code(), "unknown_floor");
+    }
+
+    #[test]
+    fn old_floor_names_become_floors_linked_by_name() {
+        let mut c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        // As if migration 0003 turned a room's old floor text into a floor.
+        c.execute("INSERT INTO floors (house_id, name, source_name) VALUES (1, 'main', 'main')", []).unwrap();
+        apply_discovery(&mut c, "ha_main", &discovery("Hue", &[]), 1).unwrap();
+        let home = load_home(&c, false).unwrap();
+        assert_eq!(home.floors.len(), 1, "adopted, not duplicated");
+        assert_eq!(home.floors[0].name, "Main");
     }
 }

@@ -36,6 +36,7 @@ impl Connector for Fake {
             return Err(ConnectorError::Unreachable("test".into()));
         }
         Ok(Discovery {
+            floors: vec![],
             areas: vec![DiscoveredArea { external_id: "k".into(), name: "Kitchen".into(), floor: None, aliases: vec![] }],
             entities: vec![DiscoveredEntity {
                 external_id: "light.k".into(),

@@ -674,7 +674,9 @@ mod tests {
     #[test]
     fn voice_entities_name_the_main_entity_after_the_device() {
         let home = Home {
-            rooms: vec![Room { id: 1, name: "Bedroom".into(), floor: None, aliases: vec![] }],
+            houses: vec![],
+            floors: vec![],
+            rooms: vec![Room { id: 1, name: "Bedroom".into(), house_id: 1, floor_id: None, floor: None, aliases: vec![] }],
             devices: vec![
                 Device {
                     id: 1,

@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 
-use arbitrator_core::{Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, Discovery, EntityState};
+use arbitrator_core::{
+    Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, DiscoveredFloor, Discovery, EntityState,
+};
 use serde_json::{json, Map, Value};
 
 /// Domains brought in when none are configured: the ones a person can
@@ -176,14 +178,12 @@ pub fn build_discovery(
     domains: &[String],
     ignore_platforms: &[String],
 ) -> Discovery {
-    let floor_names: HashMap<&str, &str> = floors
-        .map(list)
-        .unwrap_or(&[])
-        .iter()
-        .filter_map(|f| Some((str_of(f, "floor_id")?, str_of(f, "name")?)))
-        .collect();
-
     let mut out = Discovery::default();
+    for f in floors.map(list).unwrap_or(&[]) {
+        let (Some(id), Some(name)) = (str_of(f, "floor_id"), str_of(f, "name")) else { continue };
+        out.floors.push(DiscoveredFloor { external_id: id.to_string(), name: name.to_string(), level: f["level"].as_i64() });
+    }
+    let known_floor = |id: &str| out.floors.iter().any(|f| f.external_id == id);
     for a in list(areas) {
         let (Some(id), Some(name)) = (str_of(a, "area_id"), str_of(a, "name")) else { continue };
         let mut aliases: Vec<String> =
@@ -192,7 +192,7 @@ pub fn build_discovery(
         out.areas.push(DiscoveredArea {
             external_id: id.to_string(),
             name: name.to_string(),
-            floor: str_of(a, "floor_id").and_then(|f| floor_names.get(f)).map(|s| s.to_string()),
+            floor: str_of(a, "floor_id").filter(|f| known_floor(f)).map(str::to_string),
             aliases,
         });
     }
@@ -313,7 +313,7 @@ mod tests {
             { "area_id": "office", "name": "Office", "floor_id": "up", "aliases": ["study"] },
             { "area_id": "hall", "name": "Hall", "floor_id": null, "aliases": [] }
         ]);
-        let floors = json!([{ "floor_id": "up", "name": "Upstairs" }]);
+        let floors = json!([{ "floor_id": "up", "name": "Upstairs", "level": 1 }]);
         let devices = json!([
             { "id": "dev_lamp", "name": "Bulb 1234", "name_by_user": null, "area_id": "office" },
             { "id": "dev_stat", "name": "Stat B", "area_id": "hall" }
@@ -337,7 +337,8 @@ mod tests {
     fn areas_carry_floor_names_and_aliases() {
         let d = sample();
         assert_eq!(d.areas.len(), 2);
-        assert_eq!(d.areas[0].floor.as_deref(), Some("Upstairs"));
+        assert_eq!(d.areas[0].floor.as_deref(), Some("up"));
+        assert_eq!(d.floors, [DiscoveredFloor { external_id: "up".into(), name: "Upstairs".into(), level: Some(1) }]);
         assert_eq!(d.areas[0].aliases, vec!["study"]);
         assert_eq!(d.areas[1].floor, None);
     }

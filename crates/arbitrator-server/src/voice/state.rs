@@ -215,9 +215,11 @@ mod tests {
     // Shaped like the real house's /v1/home, trimmed.
     fn home() -> Home {
         Home {
+            houses: vec![],
+            floors: vec![],
             rooms: vec![
-                Room { id: 5, name: "loft".into(), floor: None, aliases: vec![] },
-                Room { id: 7, name: "Master Bedroom".into(), floor: None, aliases: vec![] },
+                Room { id: 5, name: "loft".into(), house_id: 1, floor_id: None, floor: None, aliases: vec![] },
+                Room { id: 7, name: "Master Bedroom".into(), house_id: 1, floor_id: None, floor: None, aliases: vec![] },
             ],
             devices: vec![
                 device(6, "Loft Nest Loft", Some(5), "climate", vec![entity("climate.loft", "heat_cool",
