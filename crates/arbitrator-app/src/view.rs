@@ -4,7 +4,7 @@
 //! Text is not built here: each tile carries a `status` code and numbers, and
 //! the Slint side formats them with `@tr()` so they can be translated.
 
-use arbitrator_api::{Device, Entity, Home};
+use arbitrator_api::{Device, Duplicate, Entity, Home};
 use serde_json::Value;
 
 /// The room id used for devices that have no room.
@@ -198,6 +198,85 @@ pub fn tile(d: &Device) -> Tile {
     t
 }
 
+/// One way the device can be reached, as people read it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteView {
+    pub entity_id: String,
+    /// "Home Assistant → Control4 → Philips". Proper names, not translated.
+    pub label: String,
+    /// The route used first.
+    pub first: bool,
+}
+
+fn pretty_source(source: &str) -> String {
+    if source == "ha" || source.starts_with("ha_") || source.starts_with("home_assistant") {
+        "Home Assistant".into()
+    } else {
+        source.to_string()
+    }
+}
+
+/// Home Assistant integration ids as their makers write them.
+fn pretty_step(step: &str) -> String {
+    match step {
+        "hue" => "Hue".into(),
+        "control4" => "Control4".into(),
+        "zha" => "ZHA".into(),
+        "zwave_js" => "Z-Wave".into(),
+        "mqtt" => "MQTT".into(),
+        "matter" => "Matter".into(),
+        "tuya" => "Tuya".into(),
+        "esphome" => "ESPHome".into(),
+        "homekit_controller" => "HomeKit".into(),
+        "alexa_devices" | "alexa" => "Alexa".into(),
+        s if s.chars().all(|c| c.is_ascii_lowercase() || c == '_') => {
+            let mut c = s.replace('_', " ").chars().collect::<Vec<_>>();
+            if let Some(f) = c.first_mut() {
+                *f = f.to_ascii_uppercase();
+            }
+            c.into_iter().collect()
+        }
+        s => s.to_string(),
+    }
+}
+
+/// The device's routes to what it mainly is (its kind), first route first.
+/// Entities of other kinds on the same device (a fan's light, a battery
+/// sensor) are parts of it, not routes, and are left out.
+pub fn routes(d: &Device) -> Vec<RouteView> {
+    let main: Vec<&Entity> = d.entities.iter().filter(|e| e.domain == d.kind).collect();
+    let main = if main.is_empty() { d.entities.iter().take(1).collect() } else { main };
+    main.iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let mut parts = vec![pretty_source(&e.source)];
+            parts.extend(e.via.iter().map(|s| pretty_step(s)));
+            RouteView { entity_id: e.id.clone(), label: parts.join(" → "), first: i == 0 }
+        })
+        .collect()
+}
+
+/// Hidden devices, for Settings to show again. By name.
+pub fn hidden(home: &Home) -> Vec<(i64, String)> {
+    let mut out: Vec<(i64, String)> = home.devices.iter().filter(|d| d.hidden).map(|d| (d.id, d.name.clone())).collect();
+    out.sort_by_key(|(_, n)| n.to_lowercase());
+    out
+}
+
+/// A suggested duplicate in this room, as (kept id, kept name, merged id,
+/// merged name). The older device is kept: it usually holds the route the
+/// home was first set up with.
+pub fn duplicate_in(home: &Home, dups: &[Duplicate], room: i64) -> Option<(i64, String, i64, String)> {
+    let find = |id: i64| visible(home).find(|d| d.id == id);
+    dups.iter().find_map(|p| {
+        let (a, b) = (find(p.a)?, find(p.b)?);
+        (a.room_id.unwrap_or(NO_ROOM) == room).then(|| {
+            let (keep, from) = if a.id < b.id { (a, b) } else { (b, a) };
+            (keep.id, keep.name.clone(), from.id, from.name.clone())
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,7 +290,7 @@ mod tests {
         assert_eq!(names, ["Main", "Upstairs", ""]);
         assert_eq!(f[0].rooms.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Kitchen", "Living Room"]);
         let living = &f[0].rooms[1];
-        assert_eq!((living.devices, living.active), (4, 2), "hidden devices are left out; heating counts as active");
+        assert_eq!((living.devices, living.active), (5, 3), "hidden devices are left out; heating counts as active");
         assert_eq!(f[2].rooms.last().unwrap().id, NO_ROOM);
         assert_eq!(current_room(&f, None), Some(f[0].rooms[0].id));
         assert_eq!(current_room(&f, Some(999)), Some(f[0].rooms[0].id));
@@ -239,6 +318,24 @@ mod tests {
 
         let living = tiles(&h, 2);
         assert_eq!(living.last().unwrap().status, "value", "sensors sort after controls");
+    }
+
+    #[test]
+    fn routes_duplicates_and_hidden_devices() {
+        let mut h = home();
+        let lamp = h.devices.iter_mut().find(|d| d.name == "Lamp").unwrap();
+        let mut c4 = lamp.entities[0].clone();
+        c4.id = "light.office_office".into();
+        c4.via = vec!["control4".into(), "Philips".into()];
+        lamp.entities.push(c4);
+        let r = routes(h.devices.iter().find(|d| d.name == "Lamp").unwrap());
+        assert_eq!(r.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Home Assistant → Hue", "Home Assistant → Control4 → Philips"]);
+        assert!(r[0].first && !r[1].first);
+
+        let dups = vec![Duplicate { a: 12, b: 3, reason: "same_state".into() }];
+        assert_eq!(duplicate_in(&h, &dups, 2), Some((3, "Lamp".into(), 12, "Office".into())));
+        assert_eq!(duplicate_in(&h, &dups, 1), None);
+        assert_eq!(hidden(&h), [(9, "Old Plug".to_string())]);
     }
 
     #[test]

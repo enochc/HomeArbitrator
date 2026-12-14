@@ -52,10 +52,26 @@ fn main() {
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
 
     let ui = AppWindow::new().unwrap();
-    let mut screen = Screen { home: Some(sample::home()), house: None, room: Some(2) };
+    let mut screen = Screen {
+        home: Some(sample::home()),
+        house: None,
+        room: Some(2),
+        duplicates: vec![arbitrator_api::Duplicate { a: 3, b: 12, reason: "same_state".into() }],
+    };
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("desktop.png"));
     shot(&window, &ui, 400, 820, &dir.join("phone.png"));
+
+    // After a merge: one lamp, two routes.
+    let mut merged = sample::home();
+    let office = merged.devices.iter().position(|d| d.id == 12).unwrap();
+    let c4 = merged.devices.remove(office).entities.remove(0);
+    merged.devices.iter_mut().find(|d| d.id == 3).unwrap().entities.push(c4);
+    let mut after = Screen { home: Some(merged), house: None, room: Some(2), duplicates: vec![] };
+    after.render(&ui);
+    after.open_menu(&ui, 3);
+    shot(&window, &ui, 1000, 640, &dir.join("menu.png"));
+    ui.set_menu_open(false);
 
     ui.set_settings_open(true);
     ui.set_server_url(arbitrator_app::DEFAULT_SERVER.into());

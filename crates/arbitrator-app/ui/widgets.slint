@@ -38,6 +38,17 @@ export struct FloorItem {
     rooms: [RoomItem],
 }
 
+export struct RouteItem {
+    entity: string,
+    label: string,
+    first: bool,
+}
+
+export struct HiddenItem {
+    id: int,
+    name: string,
+}
+
 export struct HouseItem {
     id: int,
     name: string,
@@ -98,7 +109,7 @@ export global Labels {
     }
 }
 
-component Pill inherits Rectangle {
+export component Pill inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     callback clicked();
@@ -141,6 +152,7 @@ export component DeviceTile inherits Rectangle {
     in property <DeviceItem> device;
     in property <bool> busy;
     callback action(string, float);
+    callback menu();
 
     property <bool> unavailable: device.status == "unavailable";
 
@@ -177,6 +189,18 @@ export component DeviceTile inherits Rectangle {
                 checked: device.on;
                 enabled: !unavailable && !busy;
                 toggled => { root.action(self.checked ? "turn_on" : "turn_off", 0); }
+            }
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: dots.has-hover ? Theme.border : transparent;
+                Text {
+                    text: "⋯";
+                    color: Theme.muted;
+                    font-size: 18px;
+                }
+                dots := TouchArea { clicked => { root.menu(); } }
             }
         }
 
@@ -255,6 +279,7 @@ export component DeviceGrid inherits Flickable {
     in property <[DeviceItem]> devices;
     in property <bool> busy;
     callback action(int, string, float);
+    callback menu(int);
 
     property <int> cols: Math.max(1, Math.floor((self.width - Theme.gap) / (Theme.tile-width + Theme.gap)));
     property <length> tile-w: (self.width - Theme.gap * (cols + 1)) / cols;
@@ -269,6 +294,7 @@ export component DeviceGrid inherits Flickable {
         device: d;
         busy: root.busy;
         action(name, value) => { root.action(d.id, name, value); }
+        menu => { root.menu(d.id); }
     }
 }
 

@@ -1,8 +1,38 @@
 import { AboutSlint, Button, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DeviceItem, DeviceGrid, FloorItem, HouseItem, Labels, RoomChip, RoomItem, RoomRow } from "widgets.slint";
+import { DeviceItem, DeviceGrid, FloorItem, HiddenItem, HouseItem, Labels, Pill, RoomChip, RoomItem, RoomRow, RouteItem } from "widgets.slint";
 
-export { DeviceItem, FloorItem, HouseItem, RoomItem }
+export { DeviceItem, FloorItem, HiddenItem, HouseItem, RoomItem, RouteItem }
+
+// "These two look like one device", with the answer buttons.
+component DuplicateBanner inherits Rectangle {
+    in property <string> keep-name;
+    in property <string> from-name;
+    in property <bool> busy;
+    callback same();
+    callback different();
+    background: Theme.accent.with-alpha(0.14);
+    border-radius: Theme.radius;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 8px;
+        Text {
+            text: @tr("“{}” and “{}” look like the same device reached two ways.", root.keep-name, root.from-name);
+            color: Theme.text;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                Pill { text: @tr("Same device"); enabled: !root.busy; clicked => { root.same(); } }
+                Pill { text: @tr("Not the same"); enabled: !root.busy; clicked => { root.different(); } }
+            }
+        }
+    }
+}
 
 component Header inherits Rectangle {
     in property <string> title;
@@ -57,8 +87,10 @@ component Settings inherits ScrollView {
     in-out property <string> url;
     in-out property <string> token;
     in property <bool> busy;
+    in property <[HiddenItem]> hidden;
     callback save(string, string);
     callback refresh-sources();
+    callback show(int);
 
     VerticalLayout {
         padding: 20px;
@@ -95,6 +127,16 @@ component Settings inherits ScrollView {
                 clicked => { root.refresh-sources(); }
             }
         }
+        if hidden.length > 0: VerticalLayout {
+            spacing: 6px;
+            padding-top: 12px;
+            Text { text: @tr("Hidden devices"); color: Theme.text; font-size: 16px; font-weight: 600; }
+            for h in root.hidden: HorizontalLayout {
+                spacing: 8px;
+                Text { text: h.name; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                Pill { text: @tr("Show"); enabled: !root.busy; clicked => { root.show(h.id); } }
+            }
+        }
         Rectangle { height: 16px; }
         HorizontalLayout {
             alignment: start;
@@ -125,6 +167,19 @@ export component AppWindow inherits Window {
     in-out property <string> token;
     in-out property <bool> settings-open;
 
+    in property <bool> dup-shown;
+    in property <int> dup-keep;
+    in property <string> dup-keep-name;
+    in property <int> dup-from;
+    in property <string> dup-from-name;
+    in property <[HiddenItem]> hidden-devices;
+
+    in-out property <bool> menu-open;
+    in property <int> menu-device;
+    in property <string> menu-name;
+    in property <bool> menu-hidden;
+    in property <[RouteItem]> menu-routes;
+
     // Phones and narrow windows get room chips above one column of tiles;
     // wider windows get a room list beside the grid.
     out property <bool> narrow: self.width < 640px;
@@ -135,6 +190,11 @@ export component AppWindow inherits Window {
     callback select-room(int);
     callback device-action(int, string, float);
     callback save-settings(string, string);
+    callback open-menu(int);
+    callback use-route(int, string);
+    callback set-hidden(int, bool);
+    callback merge(int, int);
+    callback dismiss(int, int);
 
     VerticalLayout {
         Header {
@@ -174,6 +234,8 @@ export component AppWindow inherits Window {
                 url <=> root.server-url;
                 token <=> root.token;
                 busy: root.busy;
+                hidden: root.hidden-devices;
+                show(id) => { root.set-hidden(id, false); }
                 save(u, t) => { root.save-settings(u, t); }
                 refresh-sources => { root.refresh-sources(); }
             }
@@ -206,10 +268,22 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                if dup-shown: HorizontalLayout {
+                    padding-left: Theme.gap;
+                    padding-right: Theme.gap;
+                    DuplicateBanner {
+                        keep-name: root.dup-keep-name;
+                        from-name: root.dup-from-name;
+                        busy: root.busy;
+                        same => { root.merge(root.dup-keep, root.dup-from); }
+                        different => { root.dismiss(root.dup-keep, root.dup-from); }
+                    }
+                }
                 DeviceGrid {
                     devices: root.devices;
                     busy: root.busy;
                     action(id, name, value) => { root.device-action(id, name, value); }
+                    menu(id) => { root.open-menu(id); }
                 }
             }
 
@@ -255,10 +329,84 @@ export component AppWindow inherits Window {
                             vertical-alignment: bottom;
                         }
                     }
+                    if dup-shown: HorizontalLayout {
+                        padding-left: Theme.gap;
+                        padding-right: Theme.gap;
+                        padding-top: 8px;
+                        DuplicateBanner {
+                            keep-name: root.dup-keep-name;
+                            from-name: root.dup-from-name;
+                            busy: root.busy;
+                            same => { root.merge(root.dup-keep, root.dup-from); }
+                            different => { root.dismiss(root.dup-keep, root.dup-from); }
+                        }
+                    }
                     DeviceGrid {
                         devices: root.devices;
                         busy: root.busy;
                         action(id, name, value) => { root.device-action(id, name, value); }
+                        menu(id) => { root.open-menu(id); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Device menu: its routes, which one is used first, and hiding.
+    if menu-open: Rectangle {
+        background: #000000a0;
+        TouchArea { clicked => { root.menu-open = false; } }
+        Rectangle {
+            width: Math.min(parent.width - 32px, 420px);
+            height: menu-layout.preferred-height;
+            background: Theme.surface;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.border;
+            TouchArea { }
+            menu-layout := VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                Text { text: root.menu-name; color: Theme.text; font-size: 17px; font-weight: 600; wrap: word-wrap; }
+                Text {
+                    text: root.menu-routes.length > 1 ? @tr("Reached {} ways. The first is used unless it is unavailable.", root.menu-routes.length) : @tr("Reached through");
+                    color: Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                for r in root.menu-routes: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: r.label;
+                        color: r.first ? Theme.text : Theme.muted;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    if r.first && root.menu-routes.length > 1: Text {
+                        text: @tr("In use");
+                        color: Theme.accent;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    if !r.first: Pill {
+                        text: @tr("Use this");
+                        enabled: !root.busy;
+                        clicked => { root.use-route(root.menu-device, r.entity); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button {
+                        text: root.menu-hidden ? @tr("Show device") : @tr("Hide device");
+                        enabled: !root.busy;
+                        clicked => { root.set-hidden(root.menu-device, !root.menu-hidden); }
+                    }
+                    Button {
+                        text: @tr("Close");
+                        clicked => { root.menu-open = false; }
                     }
                 }
             }
