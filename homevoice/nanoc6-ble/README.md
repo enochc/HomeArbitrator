@@ -93,6 +93,11 @@ returns `{"room", "mac", "version"}` with no token, plus how the board is doing:
 | `last_ok_s`, `last_fail_s` | Seconds since the last of each, `null` for never. |
 | `last_fail_status` | HTTP status of the last failure; `0` means MeatHandler never answered (wrong address, or https). |
 
+To watch a board's log over USB without building or flashing, run
+`./nanoc6-logs.sh` (it is `espflash monitor --chip esp32c6`; add
+`-p <port>` when several boards are plugged in). Opening the port restarts
+the board, so the log starts from boot.
+
 So `curl http://<board-ip>/` answers "is it working": `phone_heard_s` small and
 `sent` climbing means yes. The People view in the Home Arbitrator app shows the
 same from MeatHandler's side.
