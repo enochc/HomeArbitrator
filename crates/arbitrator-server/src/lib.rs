@@ -6,6 +6,7 @@
 //! and on `POST /v1/refresh`, which is also how new devices arrive. Nothing
 //! polls. Clients still pull; nothing is pushed to the phone.
 
+pub mod alexa;
 pub mod config;
 pub mod layout;
 pub mod presence;
@@ -155,7 +156,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/presence/room", post(presence::post_room))
         .merge(voice::routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
-    Router::new().route("/v1/health", get(|| async { "ok" })).merge(authed).with_state(app)
+    // Alexa can't send a bearer token; /v1/alexa checks Amazon's signature instead.
+    Router::new().route("/v1/health", get(|| async { "ok" })).merge(alexa::routes()).merge(authed).with_state(app)
 }
 
 /// Every `/v1` route except health needs `Authorization: Bearer <token>` for a
@@ -228,7 +230,7 @@ async fn post_refresh(State(app): State<Arc<App>>) -> Response {
     }
 }
 
-fn internal(e: impl std::fmt::Display) -> Response {
+pub(crate) fn internal(e: impl std::fmt::Display) -> Response {
     tracing::error!("{e}");
     error(StatusCode::INTERNAL_SERVER_ERROR, codes::INTERNAL)
 }

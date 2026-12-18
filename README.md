@@ -149,6 +149,7 @@ ever read from the environment.
 | `POST /v1/voice/refresh` | bearer | Refresh every source, then warm the model if the device list changed. `devices`, `added`, `removed`, `warmed` |
 | `GET /v1/voice/rooms` | bearer | Room names, `{"rooms": [...]}` |
 | `GET`, `PUT /v1/voice/facts` | bearer | The same facts as one text, a fact per line, for the phone's editor |
+| `POST /v1/alexa` | Alexa signature, or bearer for a relay | The endpoint of a private Alexa skill ("Alexa, tell Arbi to ..."). Runs the words through the voice pipeline and answers in Alexa's format. Off (404) unless `ARB_ALEXA_SKILL_ID` is set. Setup: [docs/alexa/README.md](docs/alexa/README.md) |
 
 Names, rooms, aliases and floors set through the API are never overwritten by
 sync. Everything else keeps following the source.

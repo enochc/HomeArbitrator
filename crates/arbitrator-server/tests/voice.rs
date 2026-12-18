@@ -215,3 +215,66 @@ async fn device_actions_run_and_return_the_device() {
     let (status, _) = call(&r, &token, "POST", "/v1/devices/9999/action", Some(json!({ "action": "turn_on" }))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// `POST /v1/alexa` from a relay (bearer token), the way an AWS Lambda would
+/// forward Alexa's request. The signed path is covered in alexa/verify.rs.
+#[tokio::test(flavor = "multi_thread")]
+async fn alexa_runs_commands_through_voice() {
+    let conn = db::open_in_memory().unwrap();
+    let token = clients::add_client(&conn, "relay", 0).unwrap();
+    let fake = Arc::new(Fake::default());
+    let voice = arbitrator_server::voice::VoiceConfig {
+        alexa: Some(arbitrator_server::alexa::AlexaConfig::new(
+            "amzn1.ask.skill.ours".into(),
+            Some("amzn1.ask.device.kitchen=Kitchen"),
+            None,
+        )),
+        ..Default::default()
+    };
+    let app = App::new(conn, vec![fake.clone() as Arc<dyn Connector>], 30, voice).unwrap();
+    app.refresh().await.unwrap();
+    let r = router(app);
+
+    let request = |skill: &str, intent: &str, rest: &str| {
+        json!({
+            "version": "1.0",
+            "context": { "System": {
+                "application": { "applicationId": skill },
+                "device": { "deviceId": "amzn1.ask.device.kitchen" },
+            } },
+            "request": {
+                "type": "IntentRequest",
+                "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                "intent": { "name": intent, "slots": { "rest": { "name": "rest", "value": rest } } },
+            },
+        })
+    };
+
+    let (status, v) =
+        call(&r, &token, "POST", "/v1/alexa", Some(request("amzn1.ask.skill.ours", "Say_turn", "on the kitchen light"))).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["response"]["outputSpeech"]["text"], "Turning on Kitchen light.");
+    assert_eq!(v["response"]["shouldEndSession"], true);
+    assert_eq!(fake.done.lock().unwrap()[0].external_id, "light.k");
+
+    let (status, _) =
+        call(&r, &token, "POST", "/v1/alexa", Some(request("amzn1.ask.skill.other", "Say_turn", "on the light"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) =
+        call(&r, "arb_nope", "POST", "/v1/alexa", Some(request("amzn1.ask.skill.ours", "Say_turn", "on the light"))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // No token and no signature.
+    let res = r
+        .clone()
+        .oneshot(Request::post("/v1/alexa").body(Body::from(request("amzn1.ask.skill.ours", "Say_turn", "x").to_string())).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn alexa_is_off_without_a_skill_id() {
+    let (r, _, _, token) = setup().await;
+    let (status, _) = call(&r, &token, "POST", "/v1/alexa", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

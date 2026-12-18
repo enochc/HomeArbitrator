@@ -82,6 +82,8 @@ pub struct VoiceConfig {
     pub keep_warm: bool,
     /// MeatHandler's BLE room presence, for `GET /v1/presence`.
     pub presence: Option<crate::presence::PresenceSource>,
+    /// The Alexa skill endpoint, `POST /v1/alexa` (alexa/mod.rs).
+    pub alexa: Option<crate::alexa::AlexaConfig>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,11 +99,17 @@ pub struct Voice {
     /// (prompt fingerprint, epoch) the LLM's cache holds. Held while warming,
     /// so two warm-ups never run at once.
     warmed: Mutex<Option<(u64, u64)>>,
+    alexa: Option<crate::alexa::Alexa>,
 }
 
 impl Voice {
     pub fn new(cfg: VoiceConfig) -> Self {
-        Voice { cfg, llm_epoch: AtomicU64::new(0), warmed: Mutex::new(None) }
+        let alexa = cfg.alexa.clone().map(crate::alexa::Alexa::new);
+        Voice { cfg, llm_epoch: AtomicU64::new(0), warmed: Mutex::new(None), alexa }
+    }
+
+    pub(crate) fn alexa(&self) -> Option<&crate::alexa::Alexa> {
+        self.alexa.as_ref()
     }
 
     pub fn config(&self) -> &VoiceConfig {
@@ -289,7 +297,7 @@ async fn put_facts(State(app): State<Arc<App>>, body: Result<Json<FactsText>, Js
 // ---------- The pipeline ----------
 
 /// Run a command and log what came of it.
-fn run(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
+pub(crate) fn run(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
     let out = run_inner(app, rt, heard, room);
     tracing::info!(
         heard,

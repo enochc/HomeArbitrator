@@ -333,8 +333,11 @@ dependencies = [
  "arbitrator-core",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "rusqlite",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2",
@@ -343,6 +346,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "url",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
