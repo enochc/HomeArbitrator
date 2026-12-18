@@ -13,12 +13,13 @@
 
 mod beacon;
 mod http;
+mod logbuf;
 mod room;
 mod settings;
 
 use core::cell::RefCell;
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use beacon::{BeaconId, Tracker};
 use bt_hci::controller::ExternalController;
@@ -169,6 +170,43 @@ static LAST_OK_SECS: AtomicU32 = AtomicU32::new(0);
 static LAST_FAIL_SECS: AtomicU32 = AtomicU32::new(0);
 /// HTTP status of the last failed report, or 0 when it never got an answer.
 static LAST_FAIL_STATUS: AtomicU32 = AtomicU32::new(0);
+/// Wi-Fi is associated (set by `wifi_task`), for the no-IP heartbeat.
+static WIFI_UP: AtomicBool = AtomicBool::new(false);
+/// Give up on one Wi-Fi connect attempt after this long and try again.
+const WIFI_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// With no IP address for this long, restart rather than sit silent.
+const NO_IP_REBOOT_SECS: u64 = 120;
+/// How often to log while there is no IP address.
+const NO_IP_LOG_EVERY: Duration = Duration::from_secs(30);
+
+/// Recent log lines for `GET /log`.
+const LOG_BYTES: usize = 4096;
+static LOG_RING: Mutex<RefCell<logbuf::Ring<LOG_BYTES>>> = Mutex::new(RefCell::new(logbuf::Ring::new()));
+
+/// Logs to the USB serial port as before, and keeps a copy for `GET /log`.
+struct NetLogger;
+
+impl log::Log for NetLogger {
+    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+        m.level() <= log::Level::Info
+    }
+
+    fn log(&self, r: &log::Record<'_>) {
+        if !self.enabled(r.metadata()) {
+            return;
+        }
+        esp_println::println!("{} - {}", r.level(), r.args());
+        let mut line: heapless::String<256> = heapless::String::new();
+        let _ = write!(line, "[{:>6}s] {} - {}", Instant::now().as_secs(), r.level(), r.args());
+        let _ = line.push('\n');
+        critical_section::with(|cs| LOG_RING.borrow_ref_mut(cs).push(line.as_bytes()));
+    }
+
+    fn flush(&self) {}
+}
+
+static LOGGER: NetLogger = NetLogger;
+
 /// How long the last report took, in milliseconds, for `GET /status`.
 static LAST_POST_MS: AtomicU32 = AtomicU32::new(0);
 
@@ -184,7 +222,9 @@ macro_rules! mk_static {
 #[allow(clippy::large_stack_frames, reason = "buffers live in main for the program's lifetime")]
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
-    esp_println::logger::init_logger_from_env();
+    // Set once, before any other task runs.
+    let _ = log::set_logger(&LOGGER);
+    log::set_max_level(log::LevelFilter::Info);
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
 
     // Wi-Fi and BLE together need more heap than either alone.
@@ -247,6 +287,7 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(net_task(runner).expect("spawn net"));
     spawner.spawn(ble_task(ble).expect("spawn ble"));
     spawner.spawn(settings_task(stack, flash, mac).expect("spawn settings"));
+    spawner.spawn(no_ip_watchdog(stack).expect("spawn watchdog"));
 
     stack.wait_config_up().await;
     if let Some(cfg) = stack.config_v4() {
@@ -547,6 +588,7 @@ async fn settings_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, 
     let mut rx = [0u8; 1024];
     let mut tx = [0u8; 512];
     let mut buf = [0u8; 1024];
+    let mut log_copy = [0u8; LOG_BYTES];
     loop {
         let mut sock = TcpSocket::new(stack, &mut rx, &mut tx);
         sock.set_timeout(Some(Duration::from_secs(5)));
@@ -565,6 +607,24 @@ async fn settings_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, 
                 Ok(k) => n += k,
             }
         };
+        if let (true, http::Parse::Done(req)) = (complete, http::parse(&buf[..n]))
+            && req.method == "GET"
+            && req.path == "/log"
+        {
+            let len = critical_section::with(|cs| LOG_RING.borrow_ref(cs).copy_to(&mut log_copy));
+            let mut head: heapless::String<128> = heapless::String::new();
+            let _ = write!(
+                head,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+            );
+            use embedded_io_async::Write as _;
+            let _ = sock.write_all(head.as_bytes()).await;
+            let _ = sock.write_all(&log_copy[..len]).await;
+            let _ = sock.flush().await;
+            sock.close();
+            Timer::after(Duration::from_millis(50)).await;
+            continue;
+        }
         let (status, body, restart) = match (complete, http::parse(&buf[..n])) {
             (true, http::Parse::Done(req)) => handle_settings(&req, &mut flash, mac),
             _ => ("400 Bad Request", json_error("bad_request"), false),
@@ -702,6 +762,40 @@ fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [
     ("200 OK", s, restart)
 }
 
+/// The report loop (and its once-a-minute line) only runs with an IP address.
+/// Until then, and whenever the address is lost, this logs every 30 s what it
+/// is waiting on, and restarts the board after two minutes without one.
+#[embassy_executor::task]
+async fn no_ip_watchdog(stack: Stack<'static>) {
+    let mut without_since: Option<Instant> = Some(Instant::now());
+    loop {
+        Timer::after(NO_IP_LOG_EVERY).await;
+        let now = Instant::now();
+        if stack.config_v4().is_some() {
+            without_since = None;
+            continue;
+        }
+        let since = *without_since.get_or_insert(now);
+        let waited = (now - since).as_secs();
+        let up = now.as_secs() as u32;
+        let ago = |at: &AtomicU32| match at.load(Ordering::Relaxed) {
+            0 => u32::MAX,
+            t => up.saturating_sub(t),
+        };
+        warn!(
+            "No IP address for {waited}s (Wi-Fi {}); Bluetooth heard {}s ago, a phone {}s ago",
+            if WIFI_UP.load(Ordering::Relaxed) { "associated, waiting for DHCP" } else { "not connected" },
+            ago(&LAST_ADV_SECS),
+            ago(&LAST_PHONE_SECS),
+        );
+        if waited >= NO_IP_REBOOT_SECS {
+            warn!("No IP address for {waited}s; restarting");
+            Timer::after(Duration::from_millis(200)).await;
+            esp_hal::system::software_reset();
+        }
+    }
+}
+
 #[embassy_executor::task]
 /// Keeps Wi-Fi up. `fallback` is the built-in network when saved Wi-Fi
 /// settings are in use: after [`WIFI_FALLBACK_AFTER`] failed connects in a row
@@ -709,14 +803,27 @@ fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [
 async fn wifi_task(mut controller: WifiController<'static>, mut fallback: Option<Config>) {
     let mut failures = 0u32;
     loop {
-        match controller.connect_async().await {
+        info!("Wi-Fi connecting...");
+        let attempt = match embassy_time::with_timeout(WIFI_CONNECT_TIMEOUT, controller.connect_async()).await {
+            Ok(r) => r.map_err(Some),
+            Err(_) => Err(None),
+        };
+        match attempt {
             Ok(info) => {
                 failures = 0;
+                WIFI_UP.store(true, Ordering::Relaxed);
                 info!("Wi-Fi connected: {info:?}");
                 let why = controller.wait_for_disconnect_async().await.ok();
+                WIFI_UP.store(false, Ordering::Relaxed);
                 warn!("Wi-Fi disconnected: {why:?}");
             }
-            Err(e) => {
+            Err(None) => {
+                failures += 1;
+                warn!("Wi-Fi connect gave no answer in {}s; retrying", WIFI_CONNECT_TIMEOUT.as_secs());
+                // Clear the half-finished attempt before the next one.
+                let _ = embassy_time::with_timeout(Duration::from_secs(5), controller.disconnect_async()).await;
+            }
+            Err(Some(e)) => {
                 failures += 1;
                 warn!("Wi-Fi connect failed: {e:?}");
                 if failures >= WIFI_FALLBACK_AFTER
