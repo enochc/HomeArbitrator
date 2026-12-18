@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
-use arbitrator_api::{ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Home, MergeRequest, Presence};
+use arbitrator_api::{
+    ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, Room,
+    RoomPatch,
+};
 
 /// Why a request failed. `code` values are the server's machine codes
 /// (`unauthorized`, `source_unreachable`, ...) plus three of the app's own:
@@ -91,6 +94,21 @@ impl Client {
     /// `PATCH /v1/devices/{id}`: hide, show, or pick the route used first.
     pub fn patch_device(&self, device: i64, patch: &DevicePatch) -> Result<Device, ClientError> {
         read_json(self.send("PATCH", &format!("/v1/devices/{device}"), patch)?)
+    }
+
+    /// `PATCH /v1/rooms/{id}`: rename a room or put it on a floor.
+    pub fn patch_room(&self, room: i64, patch: &RoomPatch) -> Result<Room, ClientError> {
+        read_json(self.send("PATCH", &format!("/v1/rooms/{room}"), patch)?)
+    }
+
+    /// `POST /v1/floors`: a new floor in the room's house.
+    pub fn add_floor(&self, patch: &FloorPatch) -> Result<Floor, ClientError> {
+        read_json(self.send("POST", "/v1/floors", patch)?)
+    }
+
+    /// `PATCH /v1/floors/{id}`: rename a floor or change its level.
+    pub fn patch_floor(&self, floor: i64, patch: &FloorPatch) -> Result<Floor, ClientError> {
+        read_json(self.send("PATCH", &format!("/v1/floors/{floor}"), patch)?)
     }
 
     /// `GET /v1/duplicates`.

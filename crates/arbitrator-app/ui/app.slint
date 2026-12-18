@@ -1,8 +1,8 @@
 import { AboutSlint, Button, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ChangeItem, DebugEventItem, DeviceItem, DeviceGrid, FloorItem, HiddenItem, HouseItem, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar } from "widgets.slint";
+import { ChangeItem, DebugEventItem, DeviceItem, DeviceGrid, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar } from "widgets.slint";
 
-export { ChangeItem, DebugEventItem, DeviceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
+export { ChangeItem, DebugEventItem, DeviceItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
 
 // "These two look like one device", with the answer buttons.
 // First "is it one thing?", then which name to keep.
@@ -717,6 +717,15 @@ export component AppWindow inherits Window {
     in property <[HiddenItem]> menu-mates;
     in-out property <string> menu-edit-name;
 
+    // Room menu: its name and which floor it is on.
+    in-out property <bool> room-menu-open;
+    in property <int> room-menu-room;
+    in property <string> room-menu-name;
+    in property <[FloorChoiceItem]> room-menu-floors;
+    in property <bool> room-menu-on-floor;
+    in-out property <string> room-menu-edit-name;
+    in-out property <string> room-menu-new-floor;
+
     // Phones and narrow windows get room chips above one column of tiles;
     // wider windows get a room list beside the grid.
     out property <bool> narrow: self.width < 640px;
@@ -732,6 +741,12 @@ export component AppWindow inherits Window {
     callback set-hidden(int, bool);
     callback merge(int, int);
     callback rename(int, string);
+    callback open-room-menu(int);
+    callback rename-room(int, string);
+    // Floor id 0 takes the room off any floor.
+    callback set-room-floor(int, int);
+    callback move-floor(int, bool);
+    callback add-floor(int, string);
     callback dismiss(int, int);
     callback live-changed();
     callback poll-presence-now();
@@ -847,6 +862,11 @@ export component AppWindow inherits Window {
                                 clicked => { root.select-room(r.id); }
                             }
                         }
+                        if root.room-id != 0: Pill {
+                            text: @tr("Edit room");
+                            enabled: !root.busy;
+                            clicked => { root.open-room-menu(root.room-id); }
+                        }
                     }
                 }
                 if dup-shown: HorizontalLayout {
@@ -923,6 +943,15 @@ export component AppWindow inherits Window {
                             vertical-alignment: bottom;
                             overflow: elide;
                             horizontal-stretch: 1;
+                        }
+                        if root.room-people == "": Rectangle { horizontal-stretch: 1; }
+                        if root.room-id != 0: VerticalLayout {
+                            alignment: end;
+                            Pill {
+                                text: @tr("Edit room");
+                                enabled: !root.busy;
+                                clicked => { root.open-room-menu(root.room-id); }
+                            }
                         }
                     }
                     if dup-shown: HorizontalLayout {
@@ -1201,6 +1230,101 @@ export component AppWindow inherits Window {
                     Button {
                         text: @tr("Close");
                         clicked => { root.menu-open = false; }
+                    }
+                }
+            }
+        }
+    }
+
+    // Room menu: rename it and choose its floor. The floor order (which is
+    // above which) also tells room presence whether stairs lead up or down.
+    if room-menu-open: Rectangle {
+        background: #000000a0;
+        TouchArea { clicked => { root.room-menu-open = false; } }
+        Rectangle {
+            width: Math.min(parent.width - 32px, 420px);
+            height: Math.min(parent.height - 32px, room-menu-layout.preferred-height);
+            background: Theme.surface;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.border;
+            TouchArea { }
+            room-menu-layout := VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        text <=> root.room-menu-edit-name;
+                        placeholder-text: @tr("Name (empty uses the source's name)");
+                        horizontal-stretch: 1;
+                        accepted => { root.rename-room(root.room-menu-room, self.text); }
+                    }
+                    Button {
+                        text: @tr("Rename");
+                        enabled: !root.busy && root.room-menu-edit-name != root.room-menu-name;
+                        clicked => { root.rename-room(root.room-menu-room, root.room-menu-edit-name); }
+                    }
+                }
+                Text {
+                    text: root.room-menu-floors.length > 0
+                        ? @tr("Floor, top floor first. Keep them in order: room presence uses it to tell up the stairs from down.")
+                        : @tr("This house has no floors yet. Add one:");
+                    color: Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                for f in root.room-menu-floors: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: f.current ? @tr("● {}", f.name) : f.name;
+                        color: f.current ? Theme.accent : Theme.text;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if !f.current: Pill {
+                        text: @tr("Put here");
+                        enabled: !root.busy;
+                        clicked => { root.set-room-floor(root.room-menu-room, f.id); }
+                    }
+                    Pill {
+                        text: "▲";
+                        enabled: !root.busy && f.can-up;
+                        clicked => { root.move-floor(f.id, true); }
+                    }
+                    Pill {
+                        text: "▼";
+                        enabled: !root.busy && f.can-down;
+                        clicked => { root.move-floor(f.id, false); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        text <=> root.room-menu-new-floor;
+                        placeholder-text: @tr("New floor, e.g. Basement");
+                        horizontal-stretch: 1;
+                        accepted => { root.add-floor(root.room-menu-room, self.text); }
+                    }
+                    Button {
+                        text: @tr("Add and put here");
+                        enabled: !root.busy && root.room-menu-new-floor != "";
+                        clicked => { root.add-floor(root.room-menu-room, root.room-menu-new-floor); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    if root.room-menu-on-floor: Button {
+                        text: @tr("No floor");
+                        enabled: !root.busy;
+                        clicked => { root.set-room-floor(root.room-menu-room, 0); }
+                    }
+                    Button {
+                        text: @tr("Close");
+                        clicked => { root.room-menu-open = false; }
                     }
                 }
             }

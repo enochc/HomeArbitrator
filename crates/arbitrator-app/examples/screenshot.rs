@@ -100,6 +100,12 @@ fn main() {
     ui.set_menu_open(false);
 
     screen.render(&ui);
+    screen.open_room_menu(&ui, 3);
+    shot(&window, &ui, 1000, 640, &dir.join("room-menu.png"));
+    shot(&window, &ui, 400, 820, &dir.join("room-menu-phone.png"));
+    ui.set_room_menu_open(false);
+
+    screen.render(&ui);
     ui.set_people_open(true);
     shot(&window, &ui, 1000, 640, &dir.join("people.png"));
     shot(&window, &ui, 400, 820, &dir.join("people-phone.png"));

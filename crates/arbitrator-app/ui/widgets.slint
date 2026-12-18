@@ -105,6 +105,15 @@ export struct FloorItem {
     rooms: [RoomItem],
 }
 
+// One floor in the room menu, top floor first.
+export struct FloorChoiceItem {
+    id: int,
+    name: string,
+    current: bool,
+    can-up: bool,
+    can-down: bool,
+}
+
 export struct RouteItem {
     entity: string,
     label: string,
