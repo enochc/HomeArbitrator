@@ -42,8 +42,9 @@ use esp_bootloader_esp_idf::partitions::{
 use esp_hal::{
     clock::CpuClock,
     gpio::{Level, Output, OutputConfig},
+    peripherals::TIMG1,
     rng::Rng,
-    timer::timg::TimerGroup,
+    timer::timg::{MwdtStage, TimerGroup, Wdt},
 };
 use esp_radio::{
     ble::controller::BleConnector,
@@ -111,12 +112,34 @@ const POST_TIMEOUT: Duration = Duration::from_secs(3);
 const SILENT_REBOOT_SECS: u32 = 300;
 /// Scan timing. Wi-Fi and BLE share one radio, and the coexistence scheduler
 /// splits the time; a window shorter than the interval leaves Wi-Fi room.
-/// 40% of the radio's time for Bluetooth: phones advertise every 0.25 to 1 s,
-/// so this still hears each one several times a second, and Wi-Fi keeps
-/// enough airtime for DHCP and reports to go through promptly. (80% here made
-/// joining Wi-Fi and getting an address take minutes.)
-const SCAN_INTERVAL_MS: u64 = 100;
-const SCAN_WINDOW_MS: u64 = 40;
+/// About 43% of the radio's time for Bluetooth. The interval stays clear of
+/// the access point's 102.4 ms beacon period: at 100 ms the scan window
+/// drifted slowly across Wi-Fi's slots and could go deaf for seconds at a
+/// time, while 70 ms moves it a long way each cycle.
+const SCAN_INTERVAL_MS: u64 = 70;
+const SCAN_WINDOW_MS: u64 = 30;
+/// Hardware watchdog: if the report loop (or, before an IP arrives, the no-IP
+/// heartbeat) stops running for this long, the chip resets itself. A hung
+/// board then comes back on its own instead of sitting silent.
+const WATCHDOG_SECS: u64 = 90;
+static WATCHDOG: Mutex<RefCell<Option<Wdt<TIMG1<'static>>>>> = Mutex::new(RefCell::new(None));
+
+fn feed_watchdog() {
+    critical_section::with(|cs| {
+        if let Some(w) = WATCHDOG.borrow_ref_mut(cs).as_mut() {
+            w.feed();
+        }
+    });
+}
+
+/// Lowest free heap seen, for the status page and the minute line.
+static HEAP_MIN_FREE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+fn heap_free() -> u32 {
+    let free = esp_alloc::HEAP.free() as u32;
+    HEAP_MIN_FREE.fetch_min(free, Ordering::Relaxed);
+    free
+}
 
 /// Port for `GET /` (status) and `PUT /room`.
 const SETTINGS_PORT: u16 = 80;
@@ -236,10 +259,17 @@ async fn main(spawner: Spawner) -> ! {
 
     // Wi-Fi and BLE together need more heap than either alone.
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE);
-    esp_alloc::heap_allocator!(size: 64 * 1024);
+    // A Wi-Fi join beside BLE has been seen to need close to 80 KiB on its own.
+    esp_alloc::heap_allocator!(size: 96 * 1024);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0);
+
+    let mut wdt = TimerGroup::new(peripherals.TIMG1).wdt;
+    wdt.set_timeout(MwdtStage::Stage0, esp_hal::time::Duration::from_secs(WATCHDOG_SECS));
+    wdt.enable();
+    critical_section::with(|cs| *WATCHDOG.borrow_ref_mut(cs) = Some(wdt));
+    info!("Reset reason: {:?}", esp_hal::system::reset_reason());
 
     // The NanoC6's blue LED (GPIO7) blinks on each report MeatHandler accepts.
     let led = Output::new(peripherals.GPIO7, Level::Low, OutputConfig::default());
@@ -269,7 +299,10 @@ async fn main(spawner: Spawner) -> ! {
     let station = custom.clone().unwrap_or_else(|| built_in.clone());
     let wifi_interface = Interface::station();
     let mac = wifi_interface.mac_address();
-    let mut wifi = WifiController::new(peripherals.WIFI, ControllerConfig::default().with_initial_config(station))
+    let mut wifi = WifiController::new(peripherals.WIFI, ControllerConfig::default()
+            .with_initial_config(station)
+            // Keep the modem awake while disconnected, so joining gets every slot it can.
+            .with_sta_disconnected_pm(false))
         .expect("Wi-Fi init");
     // Wi-Fi with BLE needs modem power save so the radio can be shared.
     wifi.set_power_saving(PowerSaveMode::Minimum).expect("Wi-Fi power save");
@@ -328,6 +361,7 @@ async fn report_loop(
 
     loop {
         Timer::after(Duration::from_secs(1)).await;
+        feed_watchdog();
         let now = Instant::now();
 
         let mut due = [(BeaconId { major: 0, minor: 0 }, 0.0f32); MAX_PHONES];
@@ -406,8 +440,11 @@ async fn report_loop(
                 });
             });
             let ip = stack.config_v4().map(|c| c.address.address());
-            if line.is_empty() {
-                info!("last minute ({room}, {ip:?}): no HomeVoice phones heard; {sent} sent, {failed} failed{}", timing(sent + failed, post_ms_total, post_ms_max));
+            let no_phones = line.is_empty();
+            let free = heap_free();
+            let _ = write!(line, "heap {}k free (low {}k); ", free / 1024, HEAP_MIN_FREE.load(Ordering::Relaxed) / 1024);
+            if no_phones {
+                info!("last minute ({room}, {ip:?}): no HomeVoice phones heard; {line}{sent} sent, {failed} failed{}", timing(sent + failed, post_ms_total, post_ms_max));
             } else {
                 info!("last minute ({room}, {ip:?}): {line}{sent} sent, {failed} failed{}", timing(sent + failed, post_ms_total, post_ms_max));
             }
@@ -586,7 +623,7 @@ fn save_settings(flash: &mut FlashStorage<'_>, s: &Settings) -> Result<(), ()> {
 /// - `GET /` returns the settings in use (`room`, `meathandler_url`,
 ///   `rssi_offset`, `wifi_ssid`; never the token or Wi-Fi password), `saved`
 ///   (which of them were changed over the network), `mac`, `version`, and how
-///   it is doing: `uptime_s`, `sent` and `failed` reports since boot,
+///   it is doing: `uptime_s`, `heap_free`, `heap_min_free`, `sent` and `failed` reports since boot,
 ///   `last_ok_s` / `last_fail_s` (seconds ago, null for never),
 ///   `last_fail_status` (HTTP status, 0 for no answer), `phone_heard_s` (seconds
 ///   since a HomeVoice phone was heard) and `adv_heard_s` (any Bluetooth).
@@ -758,7 +795,9 @@ fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [
         };
         write!(
             s,
-            ",\"uptime_s\":{up},\"last_post_ms\":{},\"sent\":{},\"failed\":{},\"last_fail_status\":{}",
+            ",\"uptime_s\":{up},\"heap_free\":{},\"heap_min_free\":{},\"last_post_ms\":{},\"sent\":{},\"failed\":{},\"last_fail_status\":{}",
+            heap_free(),
+            HEAP_MIN_FREE.load(Ordering::Relaxed),
             LAST_POST_MS.load(Ordering::Relaxed),
             SENT_TOTAL.load(Ordering::Relaxed),
             FAILED_TOTAL.load(Ordering::Relaxed),
@@ -783,9 +822,11 @@ async fn no_ip_watchdog(stack: Stack<'static>) {
         Timer::after(NO_IP_LOG_EVERY).await;
         let now = Instant::now();
         if stack.config_v4().is_some() {
+            // The report loop feeds the watchdog from here on.
             without_since = None;
             continue;
         }
+        feed_watchdog();
         let since = *without_since.get_or_insert(now);
         let waited = (now - since).as_secs();
         let up = now.as_secs() as u32;
