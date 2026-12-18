@@ -44,6 +44,10 @@ export struct RoomItem {
 export struct ScannerItem {
     room: string,
     rssi: int,
+    rssi-text: string,
+    delta-text: string,
+    strength: float,
+    winner: bool,
     age-s: int,
     fresh: bool,
 }
@@ -53,8 +57,11 @@ export struct ScannerStatusItem {
     room: string,
     ago-s: int,
     reports: int,
+    delta-reports: int,
     who: string,
     rssi: int,
+    rssi-text: string,
+    strength: float,
     known-room: bool,
 }
 
@@ -64,6 +71,15 @@ export struct ChangeItem {
     who: string,
     from: string,
     to: string,
+}
+
+// Live presence event for the Debug panel feed.
+export struct DebugEventItem {
+    seq: int,
+    stamp: string,
+    kind: string,
+    summary: string,
+    detail: string,
 }
 
 // One tracked phone in "Who's where".
@@ -76,6 +92,9 @@ export struct PersonItem {
     room: string,
     // The room matches one of the home's rooms.
     known-room: bool,
+    // Lead margin over runner-up scanner, e.g. "+6.4 dB over Loft".
+    margin-text: string,
+    flapping-risk: bool,
     // Seconds since any scanner heard the phone; -1 when none has.
     heard-s: int,
     scanners: [ScannerItem],
@@ -171,6 +190,26 @@ export global Labels {
         if code == "not_found" { return @tr("That device is gone. Refresh to update the list."); }
         if code == "save_failed" { return @tr("Couldn't save to this computer's keychain. The server is used until you quit."); }
         return @tr("Something went wrong ({}).", code);
+    }
+}
+
+export component SignalBar inherits Rectangle {
+    in property <float> strength;
+    in property <bool> fresh: true;
+    in property <bool> winner: false;
+    width: 56px;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.border;
+    Rectangle {
+        x: 0;
+        y: 0;
+        height: parent.height;
+        width: parent.width * Math.clamp(root.strength, 0.0, 1.0);
+        border-radius: parent.border-radius;
+        background: !root.fresh ? Theme.muted.with-alpha(0.6)
+            : root.winner ? Theme.ok
+            : Theme.accent;
     }
 }
 
@@ -492,6 +531,12 @@ export component PersonCard inherits Rectangle {
             color: Theme.muted;
             font-size: 12px;
         }
+        if person.margin-text != "": Text {
+            text: person.margin-text;
+            color: person.flapping-risk ? Theme.active : Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
         if person.room != "" && !person.known-room: Text {
             text: @tr("No room in the app is called “{}”. Rename the scanner's room or the app's room so they match.", person.room);
             color: Theme.active;
@@ -506,18 +551,37 @@ export component PersonCard inherits Rectangle {
                 font-size: 13px;
                 overflow: elide;
                 horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                SignalBar {
+                    strength: sc.strength;
+                    fresh: sc.fresh;
+                    winner: sc.winner;
+                }
             }
             Text {
-                text: @tr("{} dBm", sc.rssi);
+                text: sc.rssi-text != "" ? sc.rssi-text : @tr("{} dBm", sc.rssi);
                 color: sc.fresh ? Theme.text : Theme.muted;
                 font-size: 13px;
+                min-width: 68px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            if sc.delta-text != "": Text {
+                text: sc.delta-text;
+                color: Theme.ok;
+                font-size: 12px;
+                vertical-alignment: center;
             }
             Text {
-                width: 90px;
+                width: 72px;
                 horizontal-alignment: right;
-                text: sc.fresh ? @tr("now") : Labels.ago(sc.age-s);
-                color: sc.fresh ? Theme.accent : Theme.muted;
+                text: Labels.ago(sc.age-s);
+                color: sc.age-s <= 10 ? Theme.ok : sc.fresh ? Theme.accent : Theme.muted;
                 font-size: 13px;
+                vertical-alignment: center;
             }
         }
         if person.scanners.length == 0 && person.heard-s >= 0: Text {

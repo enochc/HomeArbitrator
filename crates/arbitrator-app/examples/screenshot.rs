@@ -52,14 +52,30 @@ fn main() {
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
 
     let ui = AppWindow::new().unwrap();
+    let t0 = std::time::Instant::now();
+    let p2 = sample::presence();
+    let mut p1 = p2.clone();
+    p1.people[0].room = Some("Kitchen".into());
+    p1.people[0].scanners[0].rssi = -62.5;
+    if let Some(office) = p1.scanners.iter_mut().find(|s| s.room == "Office") {
+        office.reports = office.reports.saturating_sub(3);
+    }
+    let mut telemetry = arbitrator_app::debug::PresenceTelemetry::with_start(t0);
+    telemetry.record_ok(&p1, 48, t0);
+    telemetry.record_ok(&p2, 42, t0);
+
     let mut screen = Screen {
         home: Some(sample::home()),
         house: None,
         room: Some(2),
         duplicates: vec![arbitrator_api::Duplicate { a: 3, b: 12, reason: "same_state".into() }],
-        presence: Some(sample::presence()),
+        presence: Some(p2),
         presence_note: String::new(),
+        telemetry,
+        debug_filter: "all".into(),
     };
+    ui.set_live_active(true);
+    ui.set_poll_interval_s(2);
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("desktop.png"));
     shot(&window, &ui, 400, 820, &dir.join("phone.png"));
@@ -89,6 +105,11 @@ fn main() {
     shot(&window, &ui, 400, 820, &dir.join("people-phone.png"));
     shot(&window, &ui, 1000, 1200, &dir.join("people-tall.png"));
     ui.set_people_open(false);
+
+    ui.set_debug_open(true);
+    shot(&window, &ui, 1000, 680, &dir.join("debug.png"));
+    shot(&window, &ui, 400, 820, &dir.join("debug-phone.png"));
+    ui.set_debug_open(false);
 
     ui.set_settings_open(true);
     // A stand-in, so a screenshot never shows the real address.
