@@ -288,10 +288,7 @@ async fn main(spawner: Spawner) -> ! {
     let wifi_interface = Interface::station();
     let mac = wifi_interface.mac_address();
     // Initialize Wi-Fi and modem power save before BLE so coex starts with power save enabled.
-    let mut wifi = WifiController::new(peripherals.WIFI, ControllerConfig::default()
-            .with_initial_config(station)
-            // Keep the modem awake while disconnected, so joining gets every slot it can.
-            .with_sta_disconnected_pm(false))
+    let mut wifi = WifiController::new(peripherals.WIFI, ControllerConfig::default().with_initial_config(station))
         .expect("Wi-Fi init");
     // Wi-Fi with BLE needs modem power save so the radio can be shared.
     wifi.set_power_saving(PowerSaveMode::Minimum).expect("Wi-Fi power save");
