@@ -28,7 +28,9 @@ pub fn validate(raw: &str) -> Option<RoomName> {
     RoomName::try_from(name).ok()
 }
 
-/// Encode `room` as a flash record. An empty name means "cleared".
+/// Encode `room` as a flash record. An empty name means "cleared". Only the
+/// host tests write this older format now (to check it still reads).
+#[allow(dead_code, reason = "used by the host tests in beacon-tests")]
 pub fn encode(room: &str) -> [u8; RECORD_LEN] {
     let mut rec = [0u8; RECORD_LEN];
     let bytes = &room.as_bytes()[..room.len().min(MAX_ROOM_LEN)];

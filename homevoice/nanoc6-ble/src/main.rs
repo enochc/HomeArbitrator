@@ -3,9 +3,10 @@
 //! Drop-in replacement for a Pi Zero running `pi-ble/ble_scanner.py`: it
 //! listens for HomeVoice phone beacons and POSTs each phone's smoothed RSSI to
 //! MeatHandler's `POST /api/voice/presence`, with the same JSON body, so the
-//! server needs no changes. Wi-Fi and the token are baked in at build time;
-//! the room is kept in flash and can be changed over the network with
-//! `PUT /room` (see `nanoc6-set-room.sh` and README.md).
+//! server needs no changes. Wi-Fi, the MeatHandler address, the token and the
+//! RSSI offset are built in from `nanoc6.env` as defaults; those and the room
+//! can be changed over the network and are kept in flash (`PUT /settings`,
+//! `PUT /room`; see `nanoc6-config.sh`, `nanoc6-set-room.sh` and README.md).
 
 #![no_std]
 #![no_main]
@@ -13,6 +14,7 @@
 mod beacon;
 mod http;
 mod room;
+mod settings;
 
 use core::cell::RefCell;
 use core::fmt::Write as _;
@@ -48,6 +50,7 @@ use esp_radio::{
 };
 use log::{info, warn};
 use room::RoomName;
+use settings::Settings;
 use reqwless::{
     client::HttpClient,
     headers::ContentType,
@@ -110,8 +113,47 @@ const SCAN_WINDOW_MS: u64 = 80;
 /// Port for `GET /` (status) and `PUT /room`.
 const SETTINGS_PORT: u16 = 80;
 
-/// The room this scanner reports as. `None` until one is set.
-static CURRENT_ROOM: Mutex<RefCell<Option<RoomName>>> = Mutex::new(RefCell::new(None));
+/// Values saved over the network. Each `None` falls back to the built-in one.
+static SETTINGS: Mutex<RefCell<Settings>> = Mutex::new(RefCell::new(Settings {
+    room: None,
+    meathandler_url: None,
+    token: None,
+    rssi_offset: None,
+    wifi_ssid: None,
+    wifi_password: None,
+}));
+/// After this many failed Wi-Fi connects with saved Wi-Fi settings, go back to
+/// the built-in network, so a mistyped password can't strand the board.
+const WIFI_FALLBACK_AFTER: u32 = 6;
+
+fn saved() -> Settings {
+    critical_section::with(|cs| SETTINGS.borrow_ref(cs).clone())
+}
+
+/// The room reports go out as: saved, else the build's `ROOM`.
+fn current_room() -> Option<RoomName> {
+    saved().room.or_else(|| BUILD_ROOM.and_then(room::validate))
+}
+
+fn current_url(s: &Settings) -> &str {
+    s.meathandler_url.as_deref().unwrap_or(MEATHANDLER_URL).trim_end_matches('/')
+}
+
+fn current_token(s: &Settings) -> &str {
+    s.token.as_deref().unwrap_or(MH_VOICE_TOKEN)
+}
+
+fn built_in_offset() -> f32 {
+    RSSI_OFFSET.trim().parse().unwrap_or(0.0)
+}
+
+fn station_config(ssid: &str, password: &str) -> Option<Config> {
+    Some(Config::Station(
+        StationConfig::default()
+            .with_ssid(ssid.try_into().ok()?)
+            .with_authentication(AuthenticationMethodConfig::Wpa2Personal(password.try_into().ok()?)),
+    ))
+}
 static TRACKER: Mutex<RefCell<Tracker<MAX_PHONES>>> = Mutex::new(RefCell::new(Tracker::new()));
 /// Uptime in seconds of the last advertisement from any device, for the watchdog.
 static LAST_ADV_SECS: AtomicU32 = AtomicU32::new(0);
@@ -150,25 +192,29 @@ async fn main(spawner: Spawner) -> ! {
     // The NanoC6's blue LED (GPIO7) blinks on each report MeatHandler accepts.
     let led = Output::new(peripherals.GPIO7, Level::Low, OutputConfig::default());
 
-    // The room saved in flash wins; the build's ROOM is only a starting point.
+    // Settings saved in flash win; the build's values are the defaults.
     let mut flash = FlashStorage::new(peripherals.FLASH, Default::default()).expect("flash init");
-    let room = load_room(&mut flash).or_else(|| BUILD_ROOM.and_then(room::validate));
-    match &room {
-        Some(r) => info!("nanoc6-ble starting: room={r:?} -> {}/api/voice/presence", MEATHANDLER_URL.trim_end_matches('/')),
+    let stored = load_settings(&mut flash);
+    critical_section::with(|cs| *SETTINGS.borrow_ref_mut(cs) = stored.clone());
+    match current_room() {
+        Some(r) => info!("nanoc6-ble starting: room={r:?} -> {}/api/voice/presence", current_url(&stored)),
         None => warn!("nanoc6-ble starting with no room set; reports wait until one is set"),
     }
-    critical_section::with(|cs| *CURRENT_ROOM.borrow_ref_mut(cs) = room);
 
     let connector = BleConnector::new(peripherals.BT, Default::default()).expect("BLE init");
     let ble: ExternalController<_, 1> = ExternalController::new(connector);
 
-    let station = Config::Station(
-        StationConfig::default()
-            .with_ssid(WIFI_SSID.try_into().expect("WIFI_SSID too long"))
-            .with_authentication(AuthenticationMethodConfig::Wpa2Personal(
-                WIFI_PASSWORD.try_into().expect("WIFI_PASSWORD too long"),
-            )),
-    );
+    let built_in = station_config(WIFI_SSID, WIFI_PASSWORD).expect("WIFI_SSID or WIFI_PASSWORD too long");
+    // Saved Wi-Fi, when there is any; the built-in network stays the fallback.
+    let custom = (stored.wifi_ssid.is_some() || stored.wifi_password.is_some())
+        .then(|| {
+            station_config(
+                stored.wifi_ssid.as_deref().unwrap_or(WIFI_SSID),
+                stored.wifi_password.as_deref().unwrap_or(WIFI_PASSWORD),
+            )
+        })
+        .flatten();
+    let station = custom.clone().unwrap_or_else(|| built_in.clone());
     let wifi_interface = Interface::station();
     let mac = wifi_interface.mac_address();
     let mut wifi = WifiController::new(peripherals.WIFI, ControllerConfig::default().with_initial_config(station))
@@ -192,7 +238,7 @@ async fn main(spawner: Spawner) -> ! {
         seed,
     );
 
-    spawner.spawn(wifi_task(wifi).expect("spawn wifi"));
+    spawner.spawn(wifi_task(wifi, custom.map(|_| built_in)).expect("spawn wifi"));
     spawner.spawn(net_task(runner).expect("spawn net"));
     spawner.spawn(ble_task(ble).expect("spawn ble"));
     spawner.spawn(settings_task(stack, flash, mac).expect("spawn settings"));
@@ -215,22 +261,9 @@ async fn report_loop(
     dns: &DnsSocket<'_>,
     mut led: Output<'static>,
 ) -> ! {
-    let offset: f32 = RSSI_OFFSET.trim().parse().unwrap_or_else(|_| {
+    if RSSI_OFFSET.trim().parse::<f32>().is_err() {
         warn!("RSSI_OFFSET {RSSI_OFFSET:?} is not a number; using 0");
-        0.0
-    });
-    let url = {
-        let mut u: heapless::String<128> = heapless::String::new();
-        let _ = write!(u, "{}/api/voice/presence", MEATHANDLER_URL.trim_end_matches('/'));
-        u
-    };
-    let auth = {
-        let mut a: heapless::String<160> = heapless::String::new();
-        let _ = write!(a, "Bearer {MH_VOICE_TOKEN}");
-        a
-    };
-
-    let target = Target { url: &url, auth: &auth, offset };
+    }
     let mut announced: heapless::Vec<BeaconId, MAX_PHONES> = heapless::Vec::new();
     let mut sent = 0u32;
     let mut failed = 0u32;
@@ -246,8 +279,21 @@ async fn report_loop(
             TRACKER.borrow_ref_mut(cs).take_due(now.as_millis(), POST_INTERVAL_MS, &mut due)
         });
 
-        let room = critical_section::with(|cs| CURRENT_ROOM.borrow_ref(cs).clone());
-        let Some(room) = room else {
+        // Read every second, so a change over the network applies at once.
+        let s = saved();
+        let url = {
+            let mut u: heapless::String<128> = heapless::String::new();
+            let _ = write!(u, "{}/api/voice/presence", current_url(&s));
+            u
+        };
+        let auth = {
+            let mut a: heapless::String<160> = heapless::String::new();
+            let _ = write!(a, "Bearer {}", current_token(&s));
+            a
+        };
+        let target = Target { url: &url, auth: &auth, offset: s.rssi_offset.unwrap_or_else(built_in_offset) };
+
+        let Some(room) = current_room() else {
             // Nothing to report as until a room is set; drop the readings.
             if now - last_summary >= Duration::from_secs(60) {
                 last_summary = now;
@@ -431,36 +477,43 @@ async fn ble_task(controller: ExternalController<BleConnector<'static>, 1>) {
     esp_hal::system::software_reset();
 }
 
-/// Read the saved room from the start of the NVS partition (unused otherwise;
-/// this firmware does not use ESP-IDF's NVS format).
-fn load_room(flash: &mut FlashStorage<'_>) -> Option<RoomName> {
-    let mut table = [0u8; PARTITION_TABLE_MAX_LEN];
-    let pt = read_partition_table(flash, &mut table).ok()?;
-    let nvs = pt.find_partition(PartitionType::Data(DataPartitionSubType::Nvs)).ok()??;
-    let mut region = nvs.as_flash_region(flash).ok()?;
-    let mut rec = [0u8; room::RECORD_LEN];
-    region.read(0, &mut rec).ok()?;
-    room::decode(&rec)
+/// Read the saved settings from the start of the NVS partition (unused
+/// otherwise; this firmware does not use ESP-IDF's NVS format).
+fn load_settings(flash: &mut FlashStorage<'_>) -> Settings {
+    (|| {
+        let mut table = [0u8; PARTITION_TABLE_MAX_LEN];
+        let pt = read_partition_table(flash, &mut table).ok()?;
+        let nvs = pt.find_partition(PartitionType::Data(DataPartitionSubType::Nvs)).ok()??;
+        let mut region = nvs.as_flash_region(flash).ok()?;
+        let mut rec = [0u8; settings::RECORD_LEN];
+        region.read(0, &mut rec).ok()?;
+        Some(settings::decode(&rec))
+    })()
+    .unwrap_or_default()
 }
 
-fn save_room(flash: &mut FlashStorage<'_>, name: &str) -> Result<(), ()> {
+fn save_settings(flash: &mut FlashStorage<'_>, s: &Settings) -> Result<(), ()> {
     let mut table = [0u8; PARTITION_TABLE_MAX_LEN];
     let pt = read_partition_table(flash, &mut table).map_err(|_| ())?;
     let nvs = pt.find_partition(PartitionType::Data(DataPartitionSubType::Nvs)).map_err(|_| ())?.ok_or(())?;
     let mut region = nvs.as_flash_region(flash).map_err(|_| ())?;
     region.erase(0, 4096).map_err(|_| ())?;
-    region.write(0, &room::encode(name)).map_err(|_| ())
+    region.write(0, &settings::encode(s)).map_err(|_| ())
 }
 
-/// Tiny HTTP server for reading and changing the room:
+/// Tiny HTTP server for reading and changing settings:
 ///
-/// - `GET /` returns `{"room": ..., "mac": ..., "version": ...}` plus how it
-///   is doing: `uptime_s`, `sent` and `failed` reports since boot,
+/// - `GET /` returns the settings in use (`room`, `meathandler_url`,
+///   `rssi_offset`, `wifi_ssid`; never the token or Wi-Fi password), `saved`
+///   (which of them were changed over the network), `mac`, `version`, and how
+///   it is doing: `uptime_s`, `sent` and `failed` reports since boot,
 ///   `last_ok_s` / `last_fail_s` (seconds ago, null for never),
 ///   `last_fail_status` (HTTP status, 0 for no answer), `phone_heard_s` (seconds
 ///   since a HomeVoice phone was heard) and `adv_heard_s` (any Bluetooth).
-/// - `PUT /room` (or POST) with the room name as the body and
-///   `Authorization: Bearer <MH_VOICE_TOKEN>` saves it and takes effect at once.
+/// - `PUT /settings` with `key=value` lines (see the settings module) and
+///   `Authorization: Bearer <token in use>` saves them. An empty value goes back
+///   to the built-in one. Wi-Fi changes restart the board; the rest apply at once.
+/// - `PUT /room` with just the room name, as before.
 #[embassy_executor::task]
 async fn settings_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, mac: [u8; 6]) {
     let mut rx = [0u8; 1024];
@@ -484,9 +537,9 @@ async fn settings_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, 
                 Ok(k) => n += k,
             }
         };
-        let (status, body) = match (complete, http::parse(&buf[..n])) {
+        let (status, body, restart) = match (complete, http::parse(&buf[..n])) {
             (true, http::Parse::Done(req)) => handle_settings(&req, &mut flash, mac),
-            _ => ("400 Bad Request", json_error("bad_request")),
+            _ => ("400 Bad Request", json_error("bad_request"), false),
         };
         let mut head: heapless::String<128> = heapless::String::new();
         let _ = write!(
@@ -500,63 +553,105 @@ async fn settings_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, 
         let _ = sock.flush().await;
         sock.close();
         Timer::after(Duration::from_millis(50)).await;
+        if restart {
+            info!("Wi-Fi settings changed; restarting");
+            Timer::after(Duration::from_millis(500)).await;
+            esp_hal::system::software_reset();
+        }
     }
 }
 
-fn json_error(code: &str) -> heapless::String<512> {
-    let mut s = heapless::String::new();
+type Body = heapless::String<768>;
+
+fn json_error(code: &str) -> Body {
+    let mut s = Body::new();
     let _ = write!(s, "{{\"code\":\"{code}\"}}");
     s
 }
 
-fn handle_settings(
-    req: &http::Request<'_>,
-    flash: &mut FlashStorage<'_>,
-    mac: [u8; 6],
-) -> (&'static str, heapless::String<512>) {
+fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [u8; 6]) -> (&'static str, Body, bool) {
+    let mut restart = false;
     match (req.method, req.path) {
         ("GET", "/") | ("GET", "/status") => {}
-        ("PUT", "/room") | ("POST", "/room") => {
-            if !http::token_matches(req.bearer, MH_VOICE_TOKEN) {
-                return ("401 Unauthorized", json_error("unauthorized"));
+        ("PUT", "/room" | "/settings") | ("POST", "/room" | "/settings") => {
+            let mut next = saved();
+            if !http::token_matches(req.bearer, current_token(&next)) {
+                return ("401 Unauthorized", json_error("unauthorized"), false);
             }
-            let Some(name) = core::str::from_utf8(req.body).ok().and_then(room::validate) else {
-                return ("400 Bad Request", json_error("invalid_room"));
+            let Ok(text) = core::str::from_utf8(req.body) else {
+                return ("400 Bad Request", json_error("bad_request"), false);
             };
-            if save_room(flash, &name).is_err() {
-                return ("500 Internal Server Error", json_error("flash_write_failed"));
+            let result = if req.path == "/room" {
+                settings::apply(&mut next, "room", text).map(|_| settings::Changed { wifi: false, other: true })
+            } else {
+                settings::apply_body(&mut next, text)
+            };
+            let changed = match result {
+                Ok(c) => c,
+                Err(e) => return ("400 Bad Request", json_error(e.code()), false),
+            };
+            if save_settings(flash, &next).is_err() {
+                return ("500 Internal Server Error", json_error("flash_write_failed"), false);
             }
-            let old = critical_section::with(|cs| CURRENT_ROOM.borrow_ref_mut(cs).replace(name.clone()));
-            info!("Room changed: {old:?} -> {name:?}");
+            critical_section::with(|cs| *SETTINGS.borrow_ref_mut(cs) = next);
+            info!("Settings saved; room={:?} -> {}", current_room(), current_url(&saved()));
+            restart = changed.wifi;
         }
-        _ => return ("404 Not Found", json_error("not_found")),
+        _ => return ("404 Not Found", json_error("not_found"), false),
     }
-    let room = critical_section::with(|cs| CURRENT_ROOM.borrow_ref(cs).clone());
-    let mut s: heapless::String<512> = heapless::String::new();
+    let st = saved();
+    let room = current_room();
+    let mut s = Body::new();
     let _ = (|| -> core::fmt::Result {
-        s.write_str("{\"room\":")?;
-        match &room {
-            Some(r) => {
-                s.write_char('"')?;
-                beacon::write_json_str(&mut s, r)?;
-                s.write_char('"')?;
+        let str_field = |s: &mut Body, key: &str, v: Option<&str>| -> core::fmt::Result {
+            write!(s, "\"{key}\":")?;
+            match v {
+                Some(v) => {
+                    s.write_char('"')?;
+                    beacon::write_json_str(s, v)?;
+                    s.write_char('"')
+                }
+                None => s.write_str("null"),
             }
-            None => s.write_str("null")?,
+        };
+        s.write_char('{')?;
+        str_field(&mut s, "room", room.as_deref())?;
+        s.write_char(',')?;
+        str_field(&mut s, "meathandler_url", Some(current_url(&st)))?;
+        write!(s, ",\"rssi_offset\":{}", st.rssi_offset.unwrap_or_else(built_in_offset))?;
+        s.write_char(',')?;
+        str_field(&mut s, "wifi_ssid", Some(st.wifi_ssid.as_deref().unwrap_or(WIFI_SSID)))?;
+        s.write_str(",\"saved\":[")?;
+        let mut first = true;
+        for (name, on) in [
+            ("room", st.room.is_some()),
+            ("meathandler_url", st.meathandler_url.is_some()),
+            ("token", st.token.is_some()),
+            ("rssi_offset", st.rssi_offset.is_some()),
+            ("wifi_ssid", st.wifi_ssid.is_some()),
+            ("wifi_password", st.wifi_password.is_some()),
+        ] {
+            if on {
+                if !first {
+                    s.write_char(',')?;
+                }
+                first = false;
+                write!(s, "\"{name}\"")?;
+            }
         }
+        s.write_char(']')?;
         write!(
             s,
-            ",\"mac\":\"{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}\",\"version\":\"{}\"}}",
+            ",\"restarting\":{restart},\"mac\":\"{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}\",\"version\":\"{}\"",
             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
             env!("CARGO_PKG_VERSION")
         )?;
-        // Health, with "}" re-opened: replace the closing brace written above.
-        s.pop();
         let up = Instant::now().as_secs() as u32;
         let ago = |at: &AtomicU32| match at.load(Ordering::Relaxed) {
             0 => None,
             t => Some(up.saturating_sub(t)),
         };
-        let opt = |s: &mut heapless::String<512>, key: &str, v: Option<u32>| -> core::fmt::Result {
+        let opt = |s: &mut Body, key: &str, v: Option<u32>| -> core::fmt::Result {
             match v {
                 Some(v) => write!(s, ",\"{key}\":{v}"),
                 None => write!(s, ",\"{key}\":null"),
@@ -575,19 +670,36 @@ fn handle_settings(
         opt(&mut s, "adv_heard_s", ago(&LAST_ADV_SECS))?;
         s.write_char('}')
     })();
-    ("200 OK", s)
+    ("200 OK", s, restart)
 }
 
 #[embassy_executor::task]
-async fn wifi_task(mut controller: WifiController<'static>) {
+/// Keeps Wi-Fi up. `fallback` is the built-in network when saved Wi-Fi
+/// settings are in use: after [`WIFI_FALLBACK_AFTER`] failed connects in a row
+/// the board switches to it until the next restart.
+async fn wifi_task(mut controller: WifiController<'static>, mut fallback: Option<Config>) {
+    let mut failures = 0u32;
     loop {
         match controller.connect_async().await {
-            Ok(_) => {
-                info!("Wi-Fi connected to {WIFI_SSID:?}");
+            Ok(info) => {
+                failures = 0;
+                info!("Wi-Fi connected: {info:?}");
                 let why = controller.wait_for_disconnect_async().await.ok();
                 warn!("Wi-Fi disconnected: {why:?}");
             }
-            Err(e) => warn!("Wi-Fi connect failed: {e:?}"),
+            Err(e) => {
+                failures += 1;
+                warn!("Wi-Fi connect failed: {e:?}");
+                if failures >= WIFI_FALLBACK_AFTER
+                    && let Some(cfg) = fallback.take()
+                {
+                    warn!("Saved Wi-Fi settings keep failing; using the built-in network {WIFI_SSID:?} until restart");
+                    if let Err(e) = controller.set_config(&cfg) {
+                        warn!("Switching to the built-in network failed: {e:?}");
+                    }
+                    failures = 0;
+                }
+            }
         }
         Timer::after(Duration::from_secs(5)).await;
     }
