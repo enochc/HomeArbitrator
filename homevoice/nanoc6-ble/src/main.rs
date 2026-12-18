@@ -42,8 +42,9 @@ use esp_bootloader_esp_idf::partitions::{
 use esp_hal::{
     clock::CpuClock,
     gpio::{Level, Output, OutputConfig},
+    peripherals::TIMG0,
     rng::Rng,
-    timer::timg::TimerGroup,
+    timer::timg::{MwdtStage, TimerGroup, Wdt},
 };
 use esp_radio::{
     ble::controller::BleConnector,
@@ -111,11 +112,10 @@ const POST_TIMEOUT: Duration = Duration::from_secs(3);
 const SILENT_REBOOT_SECS: u32 = 300;
 /// Scan timing. Wi-Fi and BLE share one radio, and the coexistence scheduler
 /// splits the time; a window shorter than the interval leaves Wi-Fi room.
-/// 40% of the radio's time for Bluetooth: phones advertise every 0.25 to 1 s,
-/// so this still hears each one several times a second, and Wi-Fi keeps
-/// enough airtime for DHCP and reports to go through promptly. (80% here made
-/// joining Wi-Fi and getting an address take minutes.)
-const SCAN_INTERVAL_MS: u64 = 100;
+/// 25% of the radio's time for Bluetooth (40 ms of every 160 ms): phones
+/// advertise every 0.25 to 1 s, so this still hears each one multiple times a
+/// second while leaving 75% of the airtime for Wi-Fi.
+const SCAN_INTERVAL_MS: u64 = 160;
 const SCAN_WINDOW_MS: u64 = 40;
 
 /// Port for `GET /` (status) and `PUT /room`.
@@ -174,17 +174,17 @@ static LAST_OK_SECS: AtomicU32 = AtomicU32::new(0);
 static LAST_FAIL_SECS: AtomicU32 = AtomicU32::new(0);
 /// HTTP status of the last failed report, or 0 when it never got an answer.
 static LAST_FAIL_STATUS: AtomicU32 = AtomicU32::new(0);
-/// Wi-Fi is associated (set by `wifi_task`), for the no-IP heartbeat.
+/// Wi-Fi is associated (set by `wifi_task`), for the no-IP heartbeat and BLE scan gating.
 static WIFI_UP: AtomicBool = AtomicBool::new(false);
-/// Set once the first IP address arrives. The Bluetooth scan waits for it, so
-/// joining Wi-Fi and DHCP get the whole radio.
-static HAVE_IP: AtomicBool = AtomicBool::new(false);
 /// Give up on one Wi-Fi connect attempt after this long and try again.
 const WIFI_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// With no IP address for this long, restart rather than sit silent.
 const NO_IP_REBOOT_SECS: u64 = 120;
 /// How often to log while there is no IP address.
 const NO_IP_LOG_EVERY: Duration = Duration::from_secs(30);
+/// Hardware watchdog timeout and feed interval, so a panic or hung executor reboots.
+const HW_WDT_TIMEOUT_SECS: u64 = 30;
+const HW_WDT_FEED_EVERY: Duration = Duration::from_secs(5);
 
 /// Recent log lines for `GET /log`.
 const LOG_BYTES: usize = 4096;
@@ -241,6 +241,11 @@ async fn main(spawner: Spawner) -> ! {
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0);
 
+    let mut wdt = timg0.wdt;
+    wdt.set_timeout(MwdtStage::Stage0, esp_hal::time::Duration::from_secs(HW_WDT_TIMEOUT_SECS));
+    wdt.enable();
+    wdt.feed();
+
     // The NanoC6's blue LED (GPIO7) blinks on each report MeatHandler accepts.
     let led = Output::new(peripherals.GPIO7, Level::Low, OutputConfig::default());
 
@@ -252,9 +257,6 @@ async fn main(spawner: Spawner) -> ! {
         Some(r) => info!("nanoc6-ble starting: room={r:?} -> {}/api/voice/presence", current_url(&stored)),
         None => warn!("nanoc6-ble starting with no room set; reports wait until one is set"),
     }
-
-    let connector = BleConnector::new(peripherals.BT, Default::default()).expect("BLE init");
-    let ble: ExternalController<_, 1> = ExternalController::new(connector);
 
     let built_in = station_config(WIFI_SSID, WIFI_PASSWORD).expect("WIFI_SSID or WIFI_PASSWORD too long");
     // Saved Wi-Fi, when there is any; the built-in network stays the fallback.
@@ -269,10 +271,15 @@ async fn main(spawner: Spawner) -> ! {
     let station = custom.clone().unwrap_or_else(|| built_in.clone());
     let wifi_interface = Interface::station();
     let mac = wifi_interface.mac_address();
+    // Initialize Wi-Fi and modem power save before BLE so coex starts with power save enabled.
     let mut wifi = WifiController::new(peripherals.WIFI, ControllerConfig::default().with_initial_config(station))
         .expect("Wi-Fi init");
     // Wi-Fi with BLE needs modem power save so the radio can be shared.
     wifi.set_power_saving(PowerSaveMode::Minimum).expect("Wi-Fi power save");
+
+    let connector = BleConnector::new(peripherals.BT, Default::default()).expect("BLE init");
+    let ble: ExternalController<_, 1> = ExternalController::new(connector);
+    wdt.feed();
 
     let rng = Rng::new();
     let seed = (rng.random() as u64) << 32 | rng.random() as u64;
@@ -292,15 +299,14 @@ async fn main(spawner: Spawner) -> ! {
 
     spawner.spawn(wifi_task(wifi, custom.map(|_| built_in)).expect("spawn wifi"));
     spawner.spawn(net_task(runner).expect("spawn net"));
-    spawner.spawn(ble_task(ble).expect("spawn ble"));
+    spawner.spawn(ble_task(ble, stack).expect("spawn ble"));
     spawner.spawn(settings_task(stack, flash, mac).expect("spawn settings"));
-    spawner.spawn(no_ip_watchdog(stack).expect("spawn watchdog"));
+    spawner.spawn(watchdog_task(stack, wdt).expect("spawn watchdog"));
 
     stack.wait_config_up().await;
     if let Some(cfg) = stack.config_v4() {
         info!("Got IP {} as {hostname}", cfg.address);
     }
-    HAVE_IP.store(true, Ordering::Relaxed);
 
     let tcp = TcpClient::new(stack, mk_static!(TcpClientState<1, 1024, 1024>, TcpClientState::new()));
     let dns = DnsSocket::new(stack);
@@ -514,14 +520,15 @@ impl EventHandler for AdvHandler {
 }
 
 #[embassy_executor::task]
-async fn ble_task(controller: ExternalController<BleConnector<'static>, 1>) {
+async fn ble_task(controller: ExternalController<BleConnector<'static>, 1>, stack: Stack<'static>) {
     let mut resources: HostResources<_, DefaultPacketPool, 1, 1> = HostResources::new();
-    let stack = trouble_host::new(controller, &mut resources)
+    let stack_ble = trouble_host::new(controller, &mut resources)
         .set_random_address(Address::random([0xc6, 0x4e, 0x41, 0x4e, 0x4f, 0xc6]))
         .build();
-    let mut runner = stack.runner();
-    let mut scanner = Scanner::new(stack.central());
+    let mut runner = stack_ble.runner();
+    let mut scanner = Scanner::new(stack_ble.central());
     let handler = AdvHandler;
+    let net_ready = || WIFI_UP.load(Ordering::Relaxed) && stack.config_v4().is_some();
 
     let (res, _) = join(runner.run_with_handler(&handler), async {
         // The iBeacon is in the advertisement itself, so a passive scan is enough
@@ -532,17 +539,18 @@ async fn ble_task(controller: ExternalController<BleConnector<'static>, 1>) {
             window: Duration::from_millis(SCAN_WINDOW_MS),
             ..Default::default()
         };
-        while !HAVE_IP.load(Ordering::Relaxed) {
-            Timer::after(Duration::from_millis(250)).await;
-        }
         loop {
+            while !net_ready() {
+                Timer::after(Duration::from_millis(250)).await;
+            }
             match scanner.scan(&config).await {
-                Ok(_session) => {
+                Ok(session) => {
                     info!("BLE scan running");
-                    // Holding the session keeps the scan going.
-                    loop {
-                        Timer::after(Duration::from_secs(3600)).await;
+                    while net_ready() {
+                        Timer::after(Duration::from_millis(500)).await;
                     }
+                    drop(session);
+                    info!("BLE scan paused while Wi-Fi reconnects");
                 }
                 Err(e) => {
                     warn!("Starting the BLE scan failed: {e:?}; retrying");
@@ -773,32 +781,38 @@ fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [
     ("200 OK", s, restart)
 }
 
-/// The report loop (and its once-a-minute line) only runs with an IP address.
-/// Until then, and whenever the address is lost, this logs every 30 s what it
-/// is waiting on, and restarts the board after two minutes without one.
+/// Feeds the hardware watchdog so a panic or hung executor restarts the board.
+/// Also watches the IP lease: while there is no IP address, logs every 30 s
+/// what it is waiting on and restarts the board after two minutes without one.
 #[embassy_executor::task]
-async fn no_ip_watchdog(stack: Stack<'static>) {
+async fn watchdog_task(stack: Stack<'static>, mut wdt: Wdt<TIMG0<'static>>) {
     let mut without_since: Option<Instant> = Some(Instant::now());
+    let mut last_no_ip_log: Option<Instant> = None;
     loop {
-        Timer::after(NO_IP_LOG_EVERY).await;
+        Timer::after(HW_WDT_FEED_EVERY).await;
+        wdt.feed();
         let now = Instant::now();
         if stack.config_v4().is_some() {
             without_since = None;
+            last_no_ip_log = None;
             continue;
         }
         let since = *without_since.get_or_insert(now);
         let waited = (now - since).as_secs();
-        let up = now.as_secs() as u32;
-        let ago = |at: &AtomicU32| match at.load(Ordering::Relaxed) {
-            0 => u32::MAX,
-            t => up.saturating_sub(t),
-        };
-        warn!(
-            "No IP address for {waited}s (Wi-Fi {}); Bluetooth heard {}s ago, a phone {}s ago",
-            if WIFI_UP.load(Ordering::Relaxed) { "associated, waiting for DHCP" } else { "not connected" },
-            ago(&LAST_ADV_SECS),
-            ago(&LAST_PHONE_SECS),
-        );
+        if waited >= NO_IP_LOG_EVERY.as_secs() && last_no_ip_log.is_none_or(|t| now - t >= NO_IP_LOG_EVERY) {
+            last_no_ip_log = Some(now);
+            let up = now.as_secs() as u32;
+            let ago = |at: &AtomicU32| match at.load(Ordering::Relaxed) {
+                0 => u32::MAX,
+                t => up.saturating_sub(t),
+            };
+            warn!(
+                "No IP address for {waited}s (Wi-Fi {}); Bluetooth heard {}s ago, a phone {}s ago",
+                if WIFI_UP.load(Ordering::Relaxed) { "associated, waiting for DHCP" } else { "not connected" },
+                ago(&LAST_ADV_SECS),
+                ago(&LAST_PHONE_SECS),
+            );
+        }
         if waited >= NO_IP_REBOOT_SECS {
             warn!("No IP address for {waited}s; restarting");
             Timer::after(Duration::from_millis(200)).await;

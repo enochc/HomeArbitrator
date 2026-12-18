@@ -168,8 +168,10 @@ cd beacon-tests && cargo test --target "$(rustc -vV | sed -n 's/^host: //p')"
   partition table. This firmware does not use ESP-IDF's NVS format.
 - Anyone on the home network can read a unit's room; changing it needs the
   MeatHandler voice token.
-- `SCAN_INTERVAL_MS` / `SCAN_WINDOW_MS` in `src/main.rs` (100 / 80 ms) set how
-  much radio time BLE gets. Wi-Fi shares the same radio and runs in modem power
-  save, which the chip requires when both are on.
+- `SCAN_INTERVAL_MS` / `SCAN_WINDOW_MS` in `src/main.rs` (160 / 40 ms) set how
+  much radio time BLE gets (25%). Scanning pauses while Wi-Fi reconnects, and a
+  hardware watchdog restarts the board if it hangs or panics. Wi-Fi shares the
+  same radio and runs in modem power save, which the chip requires when both are
+  on.
 - Board pins used: blue LED on GPIO7. The RGB LED (GPIO20), button (GPIO9) and
   IR LED (GPIO3) are unused for now.
