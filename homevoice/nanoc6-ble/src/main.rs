@@ -13,6 +13,7 @@
 
 mod beacon;
 mod http;
+mod logbuf;
 mod room;
 mod settings;
 
@@ -169,6 +170,34 @@ static LAST_OK_SECS: AtomicU32 = AtomicU32::new(0);
 static LAST_FAIL_SECS: AtomicU32 = AtomicU32::new(0);
 /// HTTP status of the last failed report, or 0 when it never got an answer.
 static LAST_FAIL_STATUS: AtomicU32 = AtomicU32::new(0);
+/// Recent log lines for `GET /log`.
+const LOG_BYTES: usize = 4096;
+static LOG_RING: Mutex<RefCell<logbuf::Ring<LOG_BYTES>>> = Mutex::new(RefCell::new(logbuf::Ring::new()));
+
+/// Logs to the USB serial port as before, and keeps a copy for `GET /log`.
+struct NetLogger;
+
+impl log::Log for NetLogger {
+    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+        m.level() <= log::Level::Info
+    }
+
+    fn log(&self, r: &log::Record<'_>) {
+        if !self.enabled(r.metadata()) {
+            return;
+        }
+        esp_println::println!("{} - {}", r.level(), r.args());
+        let mut line: heapless::String<256> = heapless::String::new();
+        let _ = write!(line, "[{:>6}s] {} - {}", Instant::now().as_secs(), r.level(), r.args());
+        let _ = line.push('\n');
+        critical_section::with(|cs| LOG_RING.borrow_ref_mut(cs).push(line.as_bytes()));
+    }
+
+    fn flush(&self) {}
+}
+
+static LOGGER: NetLogger = NetLogger;
+
 /// How long the last report took, in milliseconds, for `GET /status`.
 static LAST_POST_MS: AtomicU32 = AtomicU32::new(0);
 
@@ -184,7 +213,9 @@ macro_rules! mk_static {
 #[allow(clippy::large_stack_frames, reason = "buffers live in main for the program's lifetime")]
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
-    esp_println::logger::init_logger_from_env();
+    // Set once, before any other task runs.
+    let _ = log::set_logger(&LOGGER);
+    log::set_max_level(log::LevelFilter::Info);
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
 
     // Wi-Fi and BLE together need more heap than either alone.
@@ -547,6 +578,7 @@ async fn settings_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, 
     let mut rx = [0u8; 1024];
     let mut tx = [0u8; 512];
     let mut buf = [0u8; 1024];
+    let mut log_copy = [0u8; LOG_BYTES];
     loop {
         let mut sock = TcpSocket::new(stack, &mut rx, &mut tx);
         sock.set_timeout(Some(Duration::from_secs(5)));
@@ -565,6 +597,24 @@ async fn settings_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, 
                 Ok(k) => n += k,
             }
         };
+        if let (true, http::Parse::Done(req)) = (complete, http::parse(&buf[..n]))
+            && req.method == "GET"
+            && req.path == "/log"
+        {
+            let len = critical_section::with(|cs| LOG_RING.borrow_ref(cs).copy_to(&mut log_copy));
+            let mut head: heapless::String<128> = heapless::String::new();
+            let _ = write!(
+                head,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+            );
+            use embedded_io_async::Write as _;
+            let _ = sock.write_all(head.as_bytes()).await;
+            let _ = sock.write_all(&log_copy[..len]).await;
+            let _ = sock.flush().await;
+            sock.close();
+            Timer::after(Duration::from_millis(50)).await;
+            continue;
+        }
         let (status, body, restart) = match (complete, http::parse(&buf[..n])) {
             (true, http::Parse::Done(req)) => handle_settings(&req, &mut flash, mac),
             _ => ("400 Bad Request", json_error("bad_request"), false),

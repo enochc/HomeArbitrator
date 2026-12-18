@@ -95,10 +95,17 @@ returns `{"room", "mac", "version"}` with no token, plus how the board is doing:
 | `last_post_ms` | How long the last report took. Each report gives up after 3 s, so a slow or lost one can't hold up the rest. |
 | `last_fail_status` | HTTP status of the last failure; `0` means MeatHandler never answered (wrong address, or https). |
 
-To watch a board's log over USB without building or flashing, run
-`./nanoc6-logs.sh` (it is `espflash monitor --chip esp32c6`; add
-`-p <port>` when several boards are plugged in). Opening the port restarts
-the board, so the log starts from boot.
+To watch a board's log without building or flashing:
+
+- Over Wi-Fi: `./nanoc6-logs.sh --wifi <address>`. The board keeps its last
+  4 KB of log in memory and serves it at `GET /log`; the script shows that and
+  then new lines every 2 s. The board keeps running.
+- Over USB: `./nanoc6-logs.sh` (it is `espflash monitor --chip esp32c6`; add
+  `-p <port>` when several boards are plugged in). Opening the port restarts
+  the board, so the log starts from boot.
+
+A healthy board logs a `last minute ...` line every 60 s. If those stop, its
+report loop is stuck.
 
 So `curl http://<board-ip>/` answers "is it working": `phone_heard_s` small and
 `sent` climbing means yes. The People view in the Home Arbitrator app shows the

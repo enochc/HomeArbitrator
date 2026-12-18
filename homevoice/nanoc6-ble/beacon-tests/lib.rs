@@ -4,6 +4,8 @@
 pub mod beacon;
 #[path = "../src/http.rs"]
 pub mod http;
+#[path = "../src/logbuf.rs"]
+pub mod logbuf;
 #[path = "../src/room.rs"]
 pub mod room;
 #[path = "../src/settings.rs"]
@@ -183,5 +185,36 @@ mod settings_tests {
         assert_eq!(s.room.as_deref(), Some("Family Room"));
         assert_eq!(s.meathandler_url, None);
         assert_eq!(decode(&[0xffu8; RECORD_LEN]), Settings::default());
+    }
+}
+
+#[cfg(test)]
+mod logbuf_tests {
+    extern crate std;
+    use super::logbuf::Ring;
+
+    fn text<const N: usize>(r: &Ring<N>) -> std::string::String {
+        let mut out = [0u8; 64];
+        let n = r.copy_to(&mut out);
+        std::string::String::from_utf8(out[..n].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn keeps_everything_until_full() {
+        let mut r: Ring<32> = Ring::new();
+        r.push(b"one\ntwo\n");
+        assert_eq!(text(&r), "one\ntwo\n");
+    }
+
+    #[test]
+    fn drops_oldest_and_starts_at_a_whole_line() {
+        let mut r: Ring<16> = Ring::new();
+        r.push(b"first line\n");
+        r.push(b"second\nthird\n");
+        // 24 bytes into 16: the ring holds "ne\nsecond\nthird\n", and the cut
+        // "ne" is skipped.
+        assert_eq!(text(&r), "second\nthird\n");
+        r.push(b"a very long line that is longer than the ring\n");
+        assert_eq!(text(&r).len(), 0, "a single cut line shows nothing rather than half a line");
     }
 }
