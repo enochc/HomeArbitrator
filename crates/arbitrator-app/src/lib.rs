@@ -25,6 +25,9 @@ slint::include_modules!();
 /// `ARB_APP_SERVER` (see build.rs); empty when that is unset.
 pub const DEFAULT_SERVER: &str = env!("ARB_APP_SERVER");
 
+/// How often presence refreshes while the People panel is open.
+const LIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// What is on screen: the last home the server sent and the person's choices.
 #[derive(Default)]
 pub struct Screen {
@@ -71,6 +74,21 @@ impl Screen {
             self.presence.iter().flat_map(view::people_list).map(|p| person_item(home, p)),
         ));
         ui.set_presence_note(self.presence_note.as_str().into());
+        let p = self.presence.as_ref();
+        ui.set_scanners(model(p.into_iter().flat_map(|p| &p.scanners).map(|s| ScannerStatusItem {
+            room: s.room.as_str().into(),
+            ago_s: s.last_report_s.min(i32::MAX as u64) as i32,
+            reports: s.reports.min(i32::MAX as u64) as i32,
+            who: s.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| s.beacon.clone()).into(),
+            rssi: s.rssi.round() as i32,
+            known_room: view::match_room(home, &s.room).is_some(),
+        })));
+        ui.set_changes(model(p.into_iter().flat_map(|p| &p.changes).map(|c| ChangeItem {
+            ago_s: c.ago_s.min(i32::MAX as u64) as i32,
+            who: c.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| c.beacon.clone()).into(),
+            from: c.from.as_deref().unwrap_or("").into(),
+            to: c.to.as_deref().unwrap_or("").into(),
+        })));
         ui.set_room_id(room as i32);
         let title = floors.iter().flat_map(|f| &f.rooms).find(|r| r.id == room).map(|r| r.name.clone()).unwrap_or_default();
         ui.set_room_title(title.into());
@@ -217,6 +235,21 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.on_refresh({
         let worker = worker.clone();
         move || worker.send(Command::Load)
+    });
+    // While People is open, presence refreshes every few seconds so a scanner
+    // can be checked live. Closed, nothing runs.
+    let live = Rc::new(slint::Timer::default());
+    ui.on_people_toggled({
+        let (worker, live) = (worker.clone(), live.clone());
+        move |open| {
+            if open {
+                worker.send(Command::Presence);
+                let worker = worker.clone();
+                live.start(slint::TimerMode::Repeated, LIVE_EVERY, move || worker.send(Command::Presence));
+            } else {
+                live.stop();
+            }
+        }
     });
     ui.on_refresh_sources({
         let worker = worker.clone();

@@ -1,8 +1,8 @@
 import { AboutSlint, Button, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DeviceItem, DeviceGrid, FloorItem, HiddenItem, HouseItem, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem } from "widgets.slint";
+import { ChangeItem, DeviceItem, DeviceGrid, FloorItem, HiddenItem, HouseItem, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem } from "widgets.slint";
 
-export { DeviceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem }
+export { ChangeItem, DeviceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
 
 // "These two look like one device", with the answer buttons.
 // First "is it one thing?", then which name to keep.
@@ -197,7 +197,10 @@ export component AppWindow inherits Window {
     in property <string> room-people;
     // Why presence is missing (a machine code), empty when it loaded.
     in property <string> presence-note;
+    in property <[ScannerStatusItem]> scanners;
+    in property <[ChangeItem]> changes;
     in-out property <bool> people-open;
+    changed people-open => { root.people-toggled(self.people-open); }
 
     in-out property <bool> menu-open;
     in property <int> menu-device;
@@ -223,6 +226,7 @@ export component AppWindow inherits Window {
     callback merge(int, int);
     callback rename(int, string);
     callback dismiss(int, int);
+    callback people-toggled(bool);
 
     VerticalLayout {
         Header {
@@ -426,10 +430,11 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
-                    Button {
-                        text: @tr("Refresh");
-                        enabled: !root.busy;
-                        clicked => { root.refresh(); }
+                    Text {
+                        text: @tr("Live");
+                        color: Theme.accent;
+                        font-size: 12px;
+                        vertical-alignment: center;
                     }
                     Button {
                         text: @tr("Close");
@@ -462,6 +467,79 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         alignment: start;
                         for p in root.people: PersonCard { person: p; }
+                        if root.presence-note == "": Text {
+                            text: @tr("Scanners");
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: 600;
+                        }
+                        if root.presence-note == "": Text {
+                            text: root.scanners.length == 0
+                                ? @tr("No scanner has reported since MeatHandler started. A scanner reports only while it hears a HomeVoice phone.")
+                                : @tr("A scanner missing here has not reached MeatHandler since it started.");
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        for sc in root.scanners: VerticalLayout {
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: sc.room;
+                                    color: sc.ago-s <= 30 ? Theme.text : Theme.muted;
+                                    font-size: 13px;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                Text {
+                                    text: @tr("{} reports", sc.reports);
+                                    color: Theme.muted;
+                                    font-size: 13px;
+                                }
+                                Text {
+                                    width: 90px;
+                                    horizontal-alignment: right;
+                                    text: sc.ago-s <= 30 ? @tr("now") : Labels.ago(sc.ago-s);
+                                    color: sc.ago-s <= 30 ? Theme.accent : Theme.muted;
+                                    font-size: 13px;
+                                }
+                            }
+                            Text {
+                                text: @tr("Last heard {} at {} dBm", sc.who, sc.rssi);
+                                color: Theme.muted;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                            if !sc.known-room: Text {
+                                text: @tr("No room in the app is called “{}”.", sc.room);
+                                color: Theme.active;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        if root.changes.length > 0: Text {
+                            text: @tr("Recent moves");
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: 600;
+                        }
+                        for c in root.changes: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: c.to == "" ? @tr("{} left {}", c.who, c.from)
+                                    : c.from == "" ? @tr("{} entered {}", c.who, c.to)
+                                    : @tr("{}: {} → {}", c.who, c.from, c.to);
+                                color: Theme.text;
+                                font-size: 13px;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: Labels.ago(c.ago-s);
+                                color: Theme.muted;
+                                font-size: 13px;
+                            }
+                        }
                     }
                 }
             }

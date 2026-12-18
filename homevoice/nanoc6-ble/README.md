@@ -83,7 +83,24 @@ the serial log shows `Presence report accepted: room="Family Room" ...`.
 
 Under the hood this is `PUT /room` on the board's own small web server, with
 the room as the body and `Authorization: Bearer <MH_VOICE_TOKEN>`; `GET /`
-returns `{"room", "mac", "version"}` with no token.
+returns `{"room", "mac", "version"}` with no token, plus how the board is doing:
+
+| Field | Means |
+|---|---|
+| `adv_heard_s` | Seconds since it heard any Bluetooth at all. `null` or large: the radio is not scanning. |
+| `phone_heard_s` | Seconds since it heard a HomeVoice phone. `null`: it has never heard one (beacon off, or out of range). |
+| `sent`, `failed` | Reports MeatHandler accepted, and ones that failed, since boot. |
+| `last_ok_s`, `last_fail_s` | Seconds since the last of each, `null` for never. |
+| `last_fail_status` | HTTP status of the last failure; `0` means MeatHandler never answered (wrong address, or https). |
+
+To watch a board's log over USB without building or flashing, run
+`./nanoc6-logs.sh` (it is `espflash monitor --chip esp32c6`; add
+`-p <port>` when several boards are plugged in). Opening the port restarts
+the board, so the log starts from boot.
+
+So `curl http://<board-ip>/` answers "is it working": `phone_heard_s` small and
+`sent` climbing means yes. The People view in the Home Arbitrator app shows the
+same from MeatHandler's side.
 
 If one unit reads your phone noticeably weaker or stronger than its neighbours
 at the same distance, flash it again with an offset, e.g. `RSSI_OFFSET=5 ./flash.sh`

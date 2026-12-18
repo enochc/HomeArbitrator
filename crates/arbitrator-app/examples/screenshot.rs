@@ -87,6 +87,7 @@ fn main() {
     ui.set_people_open(true);
     shot(&window, &ui, 1000, 640, &dir.join("people.png"));
     shot(&window, &ui, 400, 820, &dir.join("people-phone.png"));
+    shot(&window, &ui, 1000, 1200, &dir.join("people-tall.png"));
     ui.set_people_open(false);
 
     ui.set_settings_open(true);

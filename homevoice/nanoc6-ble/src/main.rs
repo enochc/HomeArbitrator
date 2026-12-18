@@ -115,6 +115,15 @@ static CURRENT_ROOM: Mutex<RefCell<Option<RoomName>>> = Mutex::new(RefCell::new(
 static TRACKER: Mutex<RefCell<Tracker<MAX_PHONES>>> = Mutex::new(RefCell::new(Tracker::new()));
 /// Uptime in seconds of the last advertisement from any device, for the watchdog.
 static LAST_ADV_SECS: AtomicU32 = AtomicU32::new(0);
+/// For `GET /status`: when a HomeVoice phone was last heard, report counts
+/// since boot, and the last success and failure (seconds since boot, 0 = never).
+static LAST_PHONE_SECS: AtomicU32 = AtomicU32::new(0);
+static SENT_TOTAL: AtomicU32 = AtomicU32::new(0);
+static FAILED_TOTAL: AtomicU32 = AtomicU32::new(0);
+static LAST_OK_SECS: AtomicU32 = AtomicU32::new(0);
+static LAST_FAIL_SECS: AtomicU32 = AtomicU32::new(0);
+/// HTTP status of the last failed report, or 0 when it never got an answer.
+static LAST_FAIL_STATUS: AtomicU32 = AtomicU32::new(0);
 
 macro_rules! mk_static {
     ($t:ty, $val:expr) => {{
@@ -257,6 +266,8 @@ async fn report_loop(
             match result {
                 Ok(()) => {
                     sent += 1;
+                    SENT_TOTAL.fetch_add(1, Ordering::Relaxed);
+                    LAST_OK_SECS.store(now.as_secs().max(1) as u32, Ordering::Relaxed);
                     if !announced.contains(&id) {
                         let _ = announced.push(id);
                         info!("Presence report accepted: room={room:?} beacon=\"{id}\" rssi={rssi:.1}");
@@ -264,6 +275,10 @@ async fn report_loop(
                 }
                 Err(e) => {
                     failed += 1;
+                    FAILED_TOTAL.fetch_add(1, Ordering::Relaxed);
+                    LAST_FAIL_SECS.store(now.as_secs().max(1) as u32, Ordering::Relaxed);
+                    let status = if let PostError::Status(code) = &e { *code as u32 } else { 0 };
+                    LAST_FAIL_STATUS.store(status, Ordering::Relaxed);
                     if last_err_log.is_none_or(|t| now - t >= Duration::from_secs(60)) {
                         warn!("POST {url} failed: {e}");
                         last_err_log = Some(now);
@@ -366,6 +381,7 @@ impl EventHandler for AdvHandler {
         LAST_ADV_SECS.store(now.as_secs() as u32, Ordering::Relaxed);
         while let Some(Ok(report)) = reports.next() {
             if let Some(id) = beacon::parse_homevoice(report.data) {
+                LAST_PHONE_SECS.store(now.as_secs().max(1) as u32, Ordering::Relaxed);
                 critical_section::with(|cs| {
                     TRACKER.borrow_ref_mut(cs).record(id, report.rssi, now.as_millis());
                 });
@@ -438,7 +454,11 @@ fn save_room(flash: &mut FlashStorage<'_>, name: &str) -> Result<(), ()> {
 
 /// Tiny HTTP server for reading and changing the room:
 ///
-/// - `GET /` returns `{"room": ..., "mac": ..., "version": ...}`.
+/// - `GET /` returns `{"room": ..., "mac": ..., "version": ...}` plus how it
+///   is doing: `uptime_s`, `sent` and `failed` reports since boot,
+///   `last_ok_s` / `last_fail_s` (seconds ago, null for never),
+///   `last_fail_status` (HTTP status, 0 for no answer), `phone_heard_s` (seconds
+///   since a HomeVoice phone was heard) and `adv_heard_s` (any Bluetooth).
 /// - `PUT /room` (or POST) with the room name as the body and
 ///   `Authorization: Bearer <MH_VOICE_TOKEN>` saves it and takes effect at once.
 #[embassy_executor::task]
@@ -483,7 +503,7 @@ async fn settings_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, 
     }
 }
 
-fn json_error(code: &str) -> heapless::String<192> {
+fn json_error(code: &str) -> heapless::String<512> {
     let mut s = heapless::String::new();
     let _ = write!(s, "{{\"code\":\"{code}\"}}");
     s
@@ -493,7 +513,7 @@ fn handle_settings(
     req: &http::Request<'_>,
     flash: &mut FlashStorage<'_>,
     mac: [u8; 6],
-) -> (&'static str, heapless::String<192>) {
+) -> (&'static str, heapless::String<512>) {
     match (req.method, req.path) {
         ("GET", "/") | ("GET", "/status") => {}
         ("PUT", "/room") | ("POST", "/room") => {
@@ -512,7 +532,7 @@ fn handle_settings(
         _ => return ("404 Not Found", json_error("not_found")),
     }
     let room = critical_section::with(|cs| CURRENT_ROOM.borrow_ref(cs).clone());
-    let mut s: heapless::String<192> = heapless::String::new();
+    let mut s: heapless::String<512> = heapless::String::new();
     let _ = (|| -> core::fmt::Result {
         s.write_str("{\"room\":")?;
         match &room {
@@ -528,7 +548,32 @@ fn handle_settings(
             ",\"mac\":\"{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}\",\"version\":\"{}\"}}",
             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
             env!("CARGO_PKG_VERSION")
-        )
+        )?;
+        // Health, with "}" re-opened: replace the closing brace written above.
+        s.pop();
+        let up = Instant::now().as_secs() as u32;
+        let ago = |at: &AtomicU32| match at.load(Ordering::Relaxed) {
+            0 => None,
+            t => Some(up.saturating_sub(t)),
+        };
+        let opt = |s: &mut heapless::String<512>, key: &str, v: Option<u32>| -> core::fmt::Result {
+            match v {
+                Some(v) => write!(s, ",\"{key}\":{v}"),
+                None => write!(s, ",\"{key}\":null"),
+            }
+        };
+        write!(
+            s,
+            ",\"uptime_s\":{up},\"sent\":{},\"failed\":{},\"last_fail_status\":{}",
+            SENT_TOTAL.load(Ordering::Relaxed),
+            FAILED_TOTAL.load(Ordering::Relaxed),
+            LAST_FAIL_STATUS.load(Ordering::Relaxed)
+        )?;
+        opt(&mut s, "last_ok_s", ago(&LAST_OK_SECS))?;
+        opt(&mut s, "last_fail_s", ago(&LAST_FAIL_SECS))?;
+        opt(&mut s, "phone_heard_s", ago(&LAST_PHONE_SECS))?;
+        opt(&mut s, "adv_heard_s", ago(&LAST_ADV_SECS))?;
+        s.write_char('}')
     })();
     ("200 OK", s)
 }

@@ -48,6 +48,24 @@ export struct ScannerItem {
     fresh: bool,
 }
 
+// One scanner's last report to MeatHandler.
+export struct ScannerStatusItem {
+    room: string,
+    ago-s: int,
+    reports: int,
+    who: string,
+    rssi: int,
+    known-room: bool,
+}
+
+// Someone moved rooms; `to` is empty when they left home.
+export struct ChangeItem {
+    ago-s: int,
+    who: string,
+    from: string,
+    to: string,
+}
+
 // One tracked phone in "Who's where".
 export struct PersonItem {
     // The person's name, or the phone's beacon id before it has one.
