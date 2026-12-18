@@ -42,6 +42,56 @@ pub struct HaSettings {
     pub ignore_platforms: Vec<String>,
 }
 
+/// Fills in settings from the nearest `.env` (the current folder or a parent),
+/// for local runs. The file is gitignored, so real addresses stay out of the
+/// repo. Variables already in the environment win, and a missing file is fine:
+/// on the Pi the settings come from systemd's `EnvironmentFile` instead.
+/// Call before any other thread starts.
+pub fn load_dotenv() -> Option<std::path::PathBuf> {
+    let mut dir = std::env::current_dir().ok()?;
+    let path = loop {
+        let candidate = dir.join(".env");
+        if candidate.is_file() {
+            break candidate;
+        }
+        if !dir.pop() {
+            return None;
+        }
+    };
+    let text = std::fs::read_to_string(&path).ok()?;
+    for (key, value) in parse_dotenv(&text) {
+        if std::env::var_os(&key).is_none() {
+            std::env::set_var(key, value);
+        }
+    }
+    Some(path)
+}
+
+/// `KEY=value` lines; `#` comments, blank lines and an optional `export ` are
+/// skipped, and one pair of surrounding quotes is removed.
+fn parse_dotenv(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            let (key, value) = line.split_once('=')?;
+            let key = key.trim();
+            if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return None;
+            }
+            let value = value.trim();
+            let value = ['"', '\'']
+                .iter()
+                .find_map(|q| value.strip_prefix(*q).and_then(|v| v.strip_suffix(*q)))
+                .unwrap_or(value);
+            Some((key.to_string(), value.to_string()))
+        })
+        .collect()
+}
+
 fn var(key: &str) -> Option<String> {
     std::env::var(key).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
@@ -86,5 +136,23 @@ impl Config {
             home_assistant,
             voice,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_dotenv;
+
+    #[test]
+    fn dotenv_lines() {
+        let text = "# comment\n\nARB_LISTEN=127.0.0.1:1234\nexport ARB_HA_URL=\"http://ha.example\"\nbad line\n K = 'v' \n";
+        assert_eq!(
+            parse_dotenv(text),
+            [
+                ("ARB_LISTEN".into(), "127.0.0.1:1234".into()),
+                ("ARB_HA_URL".into(), "http://ha.example".into()),
+                ("K".into(), "v".into()),
+            ]
+        );
     }
 }

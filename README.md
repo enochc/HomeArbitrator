@@ -112,12 +112,12 @@ the scripts and the app build read it from there. Below, `<port>` and the
 
 ```bash
 cargo test
-set -a; . ./.env; set +a          # ARB_LISTEN, ARB_HA_URL, ARB_LLM_URL, ...
+# The server reads ARB_LISTEN, ARB_HA_URL, ARB_LLM_URL, ... from .env itself.
 export ARB_HA_TOKEN=...            # a Home Assistant long-lived access token
 cargo run -p arbitrator-server -- client add laptop   # prints a token once
 cargo run -p arbitrator-server                         # serves on ARB_LISTEN
-curl -H "Authorization: Bearer <token>" "http://$ARB_LISTEN/v1/home"
-curl -X POST -H "Authorization: Bearer <token>" "http://$ARB_LISTEN/v1/refresh"
+curl -H "Authorization: Bearer <token>" "http://127.0.0.1:<port>/v1/home"
+curl -X POST -H "Authorization: Bearer <token>" "http://127.0.0.1:<port>/v1/refresh"
 ```
 
 All settings come from `ARB_*` environment variables; see
