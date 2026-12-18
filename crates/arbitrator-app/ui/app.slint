@@ -520,6 +520,28 @@ component DebugPanel inherits VerticalLayout {
     }
 }
 
+// A small up/down arrow beside a floor's name in the room list.
+component FloorArrow inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    background: touch.pressed ? Theme.border : touch.has-hover && root.enabled ? Theme.surface-alt : transparent;
+    Text {
+        text: root.text;
+        color: root.enabled ? Theme.muted : Theme.border;
+        font-size: 10px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
 component Header inherits Rectangle {
     in property <string> title;
     in property <[string]> house-names;
@@ -913,13 +935,30 @@ export component AppWindow inherits Window {
                             alignment: start;
                             for f in root.floors: VerticalLayout {
                                 spacing: 2px;
-                                Text {
-                                    text: Labels.floor(f);
-                                    color: Theme.muted;
-                                    font-size: 12px;
-                                    font-weight: 600;
+                                // Floor order decides which rooms the stairs
+                                // lead to, so it can be fixed right here.
+                                HorizontalLayout {
                                     height: 30px;
-                                    vertical-alignment: bottom;
+                                    spacing: 2px;
+                                    Text {
+                                        text: Labels.floor(f);
+                                        color: Theme.muted;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: bottom;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    if f.id != 0: FloorArrow {
+                                        text: "▲";
+                                        enabled: !root.busy && f.can-up;
+                                        clicked => { root.move-floor(f.id, true); }
+                                    }
+                                    if f.id != 0: FloorArrow {
+                                        text: "▼";
+                                        enabled: !root.busy && f.can-down;
+                                        clicked => { root.move-floor(f.id, false); }
+                                    }
                                 }
                                 for r in f.rooms: RoomRow {
                                     room: r;

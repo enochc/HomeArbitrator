@@ -101,9 +101,13 @@ export struct PersonItem {
 }
 
 export struct FloorItem {
+    // 0 for rooms on no floor.
+    id: int,
     name: string,
     // Automations, scripts and scenes in no room: not rooms, listed last.
     routines: bool,
+    can-up: bool,
+    can-down: bool,
     rooms: [RoomItem],
 }
 
