@@ -1,0 +1,502 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "arbi",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        },
+        {
+          "name": "Command",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "to {rest}",
+            "please {rest}",
+            "{rest} please",
+            "can you {rest}",
+            "could you {rest}"
+          ]
+        },
+        {
+          "name": "Say_turn",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "turn {rest}"
+          ]
+        },
+        {
+          "name": "Say_switch",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "switch {rest}"
+          ]
+        },
+        {
+          "name": "Say_set",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "set {rest}"
+          ]
+        },
+        {
+          "name": "Say_open",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "open {rest}"
+          ]
+        },
+        {
+          "name": "Say_close",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "close {rest}"
+          ]
+        },
+        {
+          "name": "Say_lock",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "lock {rest}"
+          ]
+        },
+        {
+          "name": "Say_unlock",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "unlock {rest}"
+          ]
+        },
+        {
+          "name": "Say_dim",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "dim {rest}"
+          ]
+        },
+        {
+          "name": "Say_brighten",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "brighten {rest}"
+          ]
+        },
+        {
+          "name": "Say_raise",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "raise {rest}"
+          ]
+        },
+        {
+          "name": "Say_lower",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "lower {rest}"
+          ]
+        },
+        {
+          "name": "Say_start",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "start {rest}"
+          ]
+        },
+        {
+          "name": "Say_run",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "run {rest}"
+          ]
+        },
+        {
+          "name": "Say_activate",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "activate {rest}"
+          ]
+        },
+        {
+          "name": "Say_play",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "play {rest}"
+          ]
+        },
+        {
+          "name": "Say_pause",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "pause {rest}"
+          ]
+        },
+        {
+          "name": "Say_make",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "make {rest}"
+          ]
+        },
+        {
+          "name": "Say_put",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "put {rest}"
+          ]
+        },
+        {
+          "name": "Say_change",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "change {rest}"
+          ]
+        },
+        {
+          "name": "Say_is",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "is {rest}"
+          ]
+        },
+        {
+          "name": "Say_are",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "are {rest}"
+          ]
+        },
+        {
+          "name": "Say_what",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "what {rest}"
+          ]
+        },
+        {
+          "name": "Say_whats",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "what's {rest}"
+          ]
+        },
+        {
+          "name": "Say_where",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "where {rest}"
+          ]
+        },
+        {
+          "name": "Say_wheres",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "where's {rest}"
+          ]
+        },
+        {
+          "name": "Say_who",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "who {rest}"
+          ]
+        },
+        {
+          "name": "Say_whos",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "who's {rest}"
+          ]
+        },
+        {
+          "name": "Say_how",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "how {rest}"
+          ]
+        },
+        {
+          "name": "Say_hows",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "how's {rest}"
+          ]
+        },
+        {
+          "name": "Say_when",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "when {rest}"
+          ]
+        },
+        {
+          "name": "Say_did",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "did {rest}"
+          ]
+        },
+        {
+          "name": "Say_does",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "does {rest}"
+          ]
+        },
+        {
+          "name": "Say_do",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "do {rest}"
+          ]
+        },
+        {
+          "name": "Say_dont",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "don't {rest}"
+          ]
+        },
+        {
+          "name": "Say_remember",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "remember {rest}"
+          ]
+        },
+        {
+          "name": "Say_forget",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "forget {rest}"
+          ]
+        },
+        {
+          "name": "Say_good_night",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "good night {rest}"
+          ]
+        },
+        {
+          "name": "Say_good_morning",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "good morning {rest}"
+          ]
+        }
+      ],
+      "types": []
+    }
+  }
+}

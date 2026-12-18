@@ -135,6 +135,16 @@ impl Config {
             presence: var("ARB_MEATHANDLER_URL").zip(var("ARB_MEATHANDLER_TOKEN")).map(|(url, token)| {
                 crate::presence::PresenceSource { url: url.trim_end_matches('/').to_string(), token }
             }),
+            // ARB_ALEXA_SKILL_ID turns on POST /v1/alexa for that skill.
+            // ARB_ALEXA_ROOMS: `deviceId=Room; deviceId=Room` for the Echos.
+            // ARB_ALEXA_DEADLINE_MS, default 6500: then Alexa says "Working on it".
+            alexa: var("ARB_ALEXA_SKILL_ID").map(|id| {
+                crate::alexa::AlexaConfig::new(
+                    id,
+                    var("ARB_ALEXA_ROOMS").as_deref(),
+                    var("ARB_ALEXA_DEADLINE_MS").and_then(|v| v.parse().ok()),
+                )
+            }),
         };
         Ok(Config {
             db_path: var("ARB_DB").unwrap_or_else(|| "arbitrator.db".into()),
