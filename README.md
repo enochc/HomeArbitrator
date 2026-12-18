@@ -135,7 +135,7 @@ ever read from the environment.
 | `PATCH /v1/devices/{id}` | bearer | Set `name`, `aliases`, `room_id`, `hidden`, `preferred_entity` (the entity id whose route is tried first). Leave a field out to keep it. `"name": null` goes back to the source's name; `"room_id": null` takes it out of any room. |
 | `POST /v1/devices/{id}/action` | bearer | `{"action": "turn_on", "value": 40, "entity_id": "..."}`. Runs it through the device's connector and answers with the device once the source reports the new state (2 s at most). `entity_id` is optional: the entity matching the device's kind is used. |
 | `POST /v1/devices/{id}/merge` | bearer | `{"from": 11}`: one thing reached two ways. `from`'s entities move into this device, its name becomes an alias, and it is deleted. Syncs keep them together. |
-| `GET /v1/duplicates` | bearer | Device pairs that look like one thing: same room and kind, and the same name (`same_name`) or the same state and levels such as brightness and color temperature (`same_state`) |
+| `GET /v1/duplicates` | bearer | Device pairs that look like one thing: same room and kind, and the same name (`same_name`) or, for devices reached through different integrations, the same state and levels such as brightness and color temperature (`same_state`) |
 | `POST /v1/duplicates/dismiss` | bearer | `{"a": 10, "b": 11}`: not the same, stop suggesting it |
 | `PATCH /v1/rooms/{id}` | bearer | Set `name`, `aliases`, `floor_id`, same rules |
 | `POST /v1/floors` | bearer | Add a floor: `name`, optional `level` (0 ground, 1 up, -1 basement) and `house_id` |
