@@ -185,6 +185,19 @@ const NO_IP_LOG_EVERY: Duration = Duration::from_secs(30);
 /// Hardware watchdog timeout and feed interval, so a panic or hung executor reboots.
 const HW_WDT_TIMEOUT_SECS: u64 = 30;
 const HW_WDT_FEED_EVERY: Duration = Duration::from_secs(5);
+/// With an IP address, the watchdog is only fed while the report loop keeps
+/// going round. One pass can take up to 16 reports x 3 s, so allow 60 s.
+const REPORT_LOOP_STALL_SECS: u32 = 60;
+/// Uptime in seconds when the report loop last went round (0 = not started).
+static REPORT_TICK_SECS: AtomicU32 = AtomicU32::new(0);
+/// Lowest free heap seen, for the status page and the minute line.
+static HEAP_MIN_FREE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+fn heap_free() -> u32 {
+    let free = esp_alloc::HEAP.free() as u32;
+    HEAP_MIN_FREE.fetch_min(free, Ordering::Relaxed);
+    free
+}
 
 /// Recent log lines for `GET /log`.
 const LOG_BYTES: usize = 4096;
@@ -236,7 +249,9 @@ async fn main(spawner: Spawner) -> ! {
 
     // Wi-Fi and BLE together need more heap than either alone.
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE);
-    esp_alloc::heap_allocator!(size: 64 * 1024);
+    // A Wi-Fi join beside BLE has been seen to need close to 80 KiB on its own
+    // (esp-hal issue 6397), and the BLE receive path panics when allocation fails.
+    esp_alloc::heap_allocator!(size: 96 * 1024);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0);
@@ -245,6 +260,7 @@ async fn main(spawner: Spawner) -> ! {
     wdt.set_timeout(MwdtStage::Stage0, esp_hal::time::Duration::from_secs(HW_WDT_TIMEOUT_SECS));
     wdt.enable();
     wdt.feed();
+    info!("Reset reason: {:?}", esp_hal::system::reset_reason());
 
     // The NanoC6's blue LED (GPIO7) blinks on each report MeatHandler accepts.
     let led = Output::new(peripherals.GPIO7, Level::Low, OutputConfig::default());
@@ -272,7 +288,10 @@ async fn main(spawner: Spawner) -> ! {
     let wifi_interface = Interface::station();
     let mac = wifi_interface.mac_address();
     // Initialize Wi-Fi and modem power save before BLE so coex starts with power save enabled.
-    let mut wifi = WifiController::new(peripherals.WIFI, ControllerConfig::default().with_initial_config(station))
+    let mut wifi = WifiController::new(peripherals.WIFI, ControllerConfig::default()
+            .with_initial_config(station)
+            // Keep the modem awake while disconnected, so joining gets every slot it can.
+            .with_sta_disconnected_pm(false))
         .expect("Wi-Fi init");
     // Wi-Fi with BLE needs modem power save so the radio can be shared.
     wifi.set_power_saving(PowerSaveMode::Minimum).expect("Wi-Fi power save");
@@ -335,6 +354,8 @@ async fn report_loop(
     loop {
         Timer::after(Duration::from_secs(1)).await;
         let now = Instant::now();
+        REPORT_TICK_SECS.store(now.as_secs().max(1) as u32, Ordering::Relaxed);
+        heap_free();
 
         let mut due = [(BeaconId { major: 0, minor: 0 }, 0.0f32); MAX_PHONES];
         let n = critical_section::with(|cs| {
@@ -412,8 +433,11 @@ async fn report_loop(
                 });
             });
             let ip = stack.config_v4().map(|c| c.address.address());
-            if line.is_empty() {
-                info!("last minute ({room}, {ip:?}): no HomeVoice phones heard; {sent} sent, {failed} failed{}", timing(sent + failed, post_ms_total, post_ms_max));
+            let no_phones = line.is_empty();
+            let free = heap_free();
+            let _ = write!(line, "heap {}k free (low {}k); ", free / 1024, HEAP_MIN_FREE.load(Ordering::Relaxed) / 1024);
+            if no_phones {
+                info!("last minute ({room}, {ip:?}): no HomeVoice phones heard; {line}{sent} sent, {failed} failed{}", timing(sent + failed, post_ms_total, post_ms_max));
             } else {
                 info!("last minute ({room}, {ip:?}): {line}{sent} sent, {failed} failed{}", timing(sent + failed, post_ms_total, post_ms_max));
             }
@@ -594,7 +618,7 @@ fn save_settings(flash: &mut FlashStorage<'_>, s: &Settings) -> Result<(), ()> {
 /// - `GET /` returns the settings in use (`room`, `meathandler_url`,
 ///   `rssi_offset`, `wifi_ssid`; never the token or Wi-Fi password), `saved`
 ///   (which of them were changed over the network), `mac`, `version`, and how
-///   it is doing: `uptime_s`, `sent` and `failed` reports since boot,
+///   it is doing: `uptime_s`, `heap_free`, `heap_min_free`, `sent` and `failed` reports since boot,
 ///   `last_ok_s` / `last_fail_s` (seconds ago, null for never),
 ///   `last_fail_status` (HTTP status, 0 for no answer), `phone_heard_s` (seconds
 ///   since a HomeVoice phone was heard) and `adv_heard_s` (any Bluetooth).
@@ -766,7 +790,9 @@ fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [
         };
         write!(
             s,
-            ",\"uptime_s\":{up},\"last_post_ms\":{},\"sent\":{},\"failed\":{},\"last_fail_status\":{}",
+            ",\"uptime_s\":{up},\"heap_free\":{},\"heap_min_free\":{},\"last_post_ms\":{},\"sent\":{},\"failed\":{},\"last_fail_status\":{}",
+            heap_free(),
+            HEAP_MIN_FREE.load(Ordering::Relaxed),
             LAST_POST_MS.load(Ordering::Relaxed),
             SENT_TOTAL.load(Ordering::Relaxed),
             FAILED_TOTAL.load(Ordering::Relaxed),
@@ -781,7 +807,8 @@ fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [
     ("200 OK", s, restart)
 }
 
-/// Feeds the hardware watchdog so a panic or hung executor restarts the board.
+/// Feeds the hardware watchdog so a panic, a hung executor or a stuck report
+/// loop restarts the board.
 /// Also watches the IP lease: while there is no IP address, logs every 30 s
 /// what it is waiting on and restarts the board after two minutes without one.
 #[embassy_executor::task]
@@ -790,13 +817,22 @@ async fn watchdog_task(stack: Stack<'static>, mut wdt: Wdt<TIMG0<'static>>) {
     let mut last_no_ip_log: Option<Instant> = None;
     loop {
         Timer::after(HW_WDT_FEED_EVERY).await;
-        wdt.feed();
         let now = Instant::now();
         if stack.config_v4().is_some() {
+            // With an address, feed only while the report loop is making
+            // progress, so a report loop stuck somewhere also restarts the board.
+            let tick = REPORT_TICK_SECS.load(Ordering::Relaxed);
+            let stalled = tick != 0 && (now.as_secs() as u32).saturating_sub(tick) > REPORT_LOOP_STALL_SECS;
+            if stalled {
+                warn!("Report loop has not run for over {REPORT_LOOP_STALL_SECS}s; letting the watchdog restart the board");
+            } else {
+                wdt.feed();
+            }
             without_since = None;
             last_no_ip_log = None;
             continue;
         }
+        wdt.feed();
         let since = *without_since.get_or_insert(now);
         let waited = (now - since).as_secs();
         if waited >= NO_IP_LOG_EVERY.as_secs() && last_no_ip_log.is_none_or(|t| now - t >= NO_IP_LOG_EVERY) {
