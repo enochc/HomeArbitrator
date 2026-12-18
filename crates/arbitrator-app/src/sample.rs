@@ -1,7 +1,7 @@
 //! A small made-up home for tests and the screenshot example. Not real entity
 //! IDs from any house.
 
-use arbitrator_api::{Device, Entity, Floor, Home, House, Room, State};
+use arbitrator_api::{Device, Entity, Floor, Home, House, PersonPresence, Presence, Room, ScannerReading, State};
 use serde_json::{json, Map, Value};
 
 fn routed(mut e: Entity, via: &[&str]) -> Entity {
@@ -126,5 +126,36 @@ pub fn home() -> Home {
             device(11, "Backyard Motion", None, "binary_sensor", vec![entity("binary_sensor.yard", &[], "off", json!({}))]),
         ],
         synced_at: Some(1_765_670_400),
+    }
+}
+
+/// Made-up room presence for the screenshot example: two people placed, one
+/// phone with no name yet and a scanner name the home doesn't have.
+pub fn presence() -> Presence {
+    let sc = |room: &str, rssi: f64, age_s: u64| ScannerReading { room: room.into(), rssi, age_s, fresh: age_s <= 30 };
+    Presence {
+        people: vec![
+            PersonPresence {
+                beacon: "1a2b-3c4d".into(),
+                name: Some("Alex".into()),
+                room: Some("Living Room".into()),
+                last_heard_s: Some(2),
+                scanners: vec![sc("Living Room", -58.0, 2), sc("Kitchen", -79.0, 4), sc("Bedroom", -91.0, 140)],
+            },
+            PersonPresence {
+                beacon: "5e6f-7a8b".into(),
+                name: Some("Sam".into()),
+                room: Some("Bedroom".into()),
+                last_heard_s: Some(3400),
+                scanners: vec![sc("Bedroom", -63.0, 3400)],
+            },
+            PersonPresence {
+                beacon: "9c0d-1e2f".into(),
+                name: None,
+                room: Some("Office".into()),
+                last_heard_s: Some(9),
+                scanners: vec![sc("Office", -66.0, 9)],
+            },
+        ],
     }
 }

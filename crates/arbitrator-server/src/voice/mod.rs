@@ -80,6 +80,8 @@ pub struct VoiceConfig {
     pub weather_entity: Option<String>,
     /// Keep the LLM warm in the background.
     pub keep_warm: bool,
+    /// MeatHandler's BLE room presence, for `GET /v1/presence`.
+    pub presence: Option<crate::presence::PresenceSource>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +102,10 @@ pub struct Voice {
 impl Voice {
     pub fn new(cfg: VoiceConfig) -> Self {
         Voice { cfg, llm_epoch: AtomicU64::new(0), warmed: Mutex::new(None) }
+    }
+
+    pub fn config(&self) -> &VoiceConfig {
+        &self.cfg
     }
 }
 

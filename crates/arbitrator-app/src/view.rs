@@ -4,7 +4,9 @@
 //! Text is not built here: each tile carries a `status` code and numbers, and
 //! the Slint side formats them with `@tr()` so they can be translated.
 
-use arbitrator_api::{Device, Duplicate, Entity, Home};
+use std::collections::HashMap;
+
+use arbitrator_api::{Device, Duplicate, Entity, Home, PersonPresence, Presence};
 use serde_json::Value;
 
 /// The room id used for devices that have no room.
@@ -328,6 +330,52 @@ pub fn room_mates(home: &Home, device: i64) -> Vec<(i64, String)> {
     out
 }
 
+/// How a room name compares: case, spaces and punctuation ignored, so a
+/// scanner set to "family room" lands in "Family Room".
+fn room_key(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The Arbitrator room a scanner's room name means, by name or alias.
+pub fn match_room(home: &Home, name: &str) -> Option<i64> {
+    let key = room_key(name);
+    if key.is_empty() {
+        return None;
+    }
+    home.rooms
+        .iter()
+        .find(|r| room_key(&r.name) == key)
+        .or_else(|| home.rooms.iter().find(|r| r.aliases.iter().any(|a| room_key(a) == key)))
+        .map(|r| r.id)
+}
+
+/// What to call a tracked phone: its person's name, else its beacon id.
+pub fn person_label(p: &PersonPresence) -> String {
+    p.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| p.beacon.clone())
+}
+
+/// Who is in each Arbitrator room, names sorted.
+pub fn people_by_room(home: &Home, presence: &Presence) -> HashMap<i64, Vec<String>> {
+    let mut out: HashMap<i64, Vec<String>> = HashMap::new();
+    for p in &presence.people {
+        if let Some(id) = p.room.as_deref().and_then(|r| match_room(home, r)) {
+            out.entry(id).or_default().push(person_label(p));
+        }
+    }
+    for names in out.values_mut() {
+        names.sort_by_key(|n| n.to_lowercase());
+    }
+    out
+}
+
+/// The "Who's where" list: people placed in a room first, named phones
+/// before ones without a name yet, then by name.
+pub fn people_list(presence: &Presence) -> Vec<&PersonPresence> {
+    let mut out: Vec<&PersonPresence> = presence.people.iter().collect();
+    out.sort_by_key(|p| (p.room.is_none(), p.name.as_deref().is_none_or(str::is_empty), person_label(p).to_lowercase()));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,5 +458,35 @@ mod tests {
         let h = home();
         assert_eq!(current_house(&h, Some(42)), 1);
         assert_eq!(current_house(&h, None), 1);
+    }
+
+    #[test]
+    fn people_land_in_rooms_by_name_or_alias() {
+        use arbitrator_api::PersonPresence;
+        let mut h = home();
+        let living = h.rooms.iter().position(|r| r.name == "Living Room").unwrap();
+        h.rooms[living].aliases = vec!["Den".into()];
+        let person = |name: Option<&str>, beacon: &str, room: Option<&str>| PersonPresence {
+            beacon: beacon.into(),
+            name: name.map(str::to_string),
+            room: room.map(str::to_string),
+            ..Default::default()
+        };
+        let presence = Presence {
+            people: vec![
+                person(Some("Sarah"), "3333-4444", Some("den")),
+                person(Some("Enoch"), "1111-2222", Some("living room")),
+                person(None, "5555-6666", Some("kitchen")),
+                person(Some("Guest"), "7777-8888", Some("Attic")),
+                person(Some("Away"), "9999-0000", None),
+            ],
+        };
+        let by_room = people_by_room(&h, &presence);
+        let id = |n: &str| h.rooms.iter().find(|r| r.name == n).unwrap().id;
+        assert_eq!(by_room[&id("Living Room")], ["Enoch", "Sarah"]);
+        assert_eq!(by_room[&id("Kitchen")], ["5555-6666"]);
+        assert_eq!(by_room.len(), 2, "a scanner room Arbitrator doesn't know lands nowhere");
+        let order: Vec<String> = people_list(&presence).into_iter().map(person_label).collect();
+        assert_eq!(order, ["Enoch", "Guest", "Sarah", "5555-6666", "Away"]);
     }
 }

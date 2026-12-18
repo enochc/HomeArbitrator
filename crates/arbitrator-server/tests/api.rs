@@ -212,3 +212,42 @@ async fn facts_round_trip_and_have_a_limit() {
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(body::<serde_json::Value>(res).await["code"], "facts_too_long");
 }
+
+#[tokio::test]
+async fn presence_is_off_without_meathandler() {
+    let (app, _, _, token) = setup();
+    let r = app.oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let e: arbitrator_api::ApiError = body(r).await;
+    assert_eq!(e.code, "presence_off");
+}
+
+#[tokio::test]
+async fn presence_comes_from_meathandler() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let n = s.read(&mut buf).unwrap();
+        let body = r#"{"people":[{"beacon":"1111-2222","person":"Enoch","room":"Office","last_heard_s":2,"scanners":[{"room":"Office","rssi":-55.0,"age_s":2,"fresh":true}]}]}"#;
+        write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        String::from_utf8_lossy(&buf[..n]).to_string()
+    });
+    let conn = db::open_in_memory().unwrap();
+    let token = clients::add_client(&conn, "test", 0).unwrap();
+    let voice = arbitrator_server::voice::VoiceConfig {
+        presence: Some(arbitrator_server::presence::PresenceSource { url, token: "mh-secret".into() }),
+        ..Default::default()
+    };
+    let app = App::new(conn, vec![], 30, voice).unwrap();
+    let r = router(app).oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let p: arbitrator_api::Presence = body(r).await;
+    assert_eq!(p.people[0].name.as_deref(), Some("Enoch"));
+    assert_eq!(p.people[0].scanners[0].rssi, -55.0);
+    let request = served.join().unwrap();
+    assert!(request.starts_with("GET /api/voice/presence?all=1 "));
+    assert!(request.to_lowercase().contains("authorization: bearer mh-secret"));
+}

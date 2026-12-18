@@ -7,6 +7,7 @@
 //! polls. Clients still pull; nothing is pushed to the phone.
 
 pub mod config;
+pub mod presence;
 pub mod push;
 pub mod voice;
 
@@ -56,6 +57,10 @@ impl App {
             event_days,
             voice: voice::Voice::new(voice),
         }))
+    }
+
+    pub fn voice_config(&self) -> &voice::VoiceConfig {
+        self.voice.config()
     }
 
     /// Run `f` against the database on a blocking thread.
@@ -144,6 +149,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/houses/{id}", patch(patch_house))
         .route("/v1/facts", get(get_facts).put(put_facts))
         .route("/v1/push/traffic", get(push::get_traffic))
+        .route("/v1/presence", get(presence::get_presence))
         .merge(voice::routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
     Router::new().route("/v1/health", get(|| async { "ok" })).merge(authed).with_state(app)

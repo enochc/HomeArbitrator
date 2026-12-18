@@ -12,7 +12,7 @@ pub mod worker;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use arbitrator_api::{ActionRequest, DevicePatch, Duplicate, Home};
+use arbitrator_api::{ActionRequest, DevicePatch, Duplicate, Home, Presence};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use secrets::Login;
@@ -32,6 +32,10 @@ pub struct Screen {
     pub house: Option<i64>,
     pub room: Option<i64>,
     pub duplicates: Vec<Duplicate>,
+    /// The last room presence the server sent.
+    pub presence: Option<Presence>,
+    /// Why presence is missing (a machine code); empty when it loaded.
+    pub presence_note: String,
 }
 
 impl Screen {
@@ -49,6 +53,8 @@ impl Screen {
         ui.set_houses(model(home.houses.iter().map(|h| HouseItem { id: h.id as i32, name: h.name.as_str().into() })));
         ui.set_house_names(model(home.houses.iter().map(|h| SharedString::from(h.name.as_str()))));
         ui.set_house_index(home.houses.iter().position(|h| h.id == house).unwrap_or(0) as i32);
+        let by_room = self.presence.as_ref().map(|p| view::people_by_room(home, p)).unwrap_or_default();
+        let here = |id: i64| by_room.get(&id).map(|n| n.join(", ")).unwrap_or_default();
         ui.set_floors(model(floors.iter().map(|f| FloorItem {
             name: f.name.as_str().into(),
             rooms: model(f.rooms.iter().map(|r| RoomItem {
@@ -56,9 +62,15 @@ impl Screen {
                 name: r.name.as_str().into(),
                 devices: r.devices as i32,
                 active: r.active as i32,
+                people: here(r.id).into(),
             })),
         })));
         let room = self.room.unwrap_or(view::NO_ROOM);
+        ui.set_room_people(here(room).into());
+        ui.set_people(model(
+            self.presence.iter().flat_map(view::people_list).map(|p| person_item(home, p)),
+        ));
+        ui.set_presence_note(self.presence_note.as_str().into());
         ui.set_room_id(room as i32);
         let title = floors.iter().flat_map(|f| &f.rooms).find(|r| r.id == room).map(|r| r.name.clone()).unwrap_or_default();
         ui.set_room_title(title.into());
@@ -114,6 +126,23 @@ impl Screen {
 
 fn model<T: Clone + 'static>(items: impl Iterator<Item = T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(items.collect::<Vec<T>>())))
+}
+
+fn person_item(home: &Home, p: &arbitrator_api::PersonPresence) -> PersonItem {
+    PersonItem {
+        name: view::person_label(p).into(),
+        named: p.name.as_deref().is_some_and(|n| !n.is_empty()),
+        beacon: p.beacon.as_str().into(),
+        room: p.room.as_deref().unwrap_or("").into(),
+        known_room: p.room.as_deref().and_then(|r| view::match_room(home, r)).is_some(),
+        heard_s: p.last_heard_s.map(|s| s.min(i32::MAX as u64) as i32).unwrap_or(-1),
+        scanners: model(p.scanners.iter().map(|s| ScannerItem {
+            room: s.room.as_str().into(),
+            rssi: s.rssi.round() as i32,
+            age_s: s.age_s.min(i32::MAX as u64) as i32,
+            fresh: s.fresh,
+        })),
+    }
 }
 
 fn device_item(t: &view::Tile) -> DeviceItem {
@@ -307,6 +336,19 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             }
         }
         Event::Unchanged => {}
+        Event::Presence(result) => {
+            match result {
+                Ok(p) => {
+                    screen.presence = Some(p);
+                    screen.presence_note.clear();
+                }
+                Err(code) => {
+                    screen.presence = None;
+                    screen.presence_note = code;
+                }
+            }
+            screen.render(ui);
+        }
         Event::Device(device) => {
             if let Some(d) = screen.home.as_mut().and_then(|h| h.devices.iter_mut().find(|d| d.id == device.id)) {
                 *d = *device;

@@ -243,6 +243,48 @@ pub struct DevicePair {
     pub b: i64,
 }
 
+/// `GET /v1/presence`: who is in which room, from the BLE room scanners.
+/// MeatHandler tracks presence for now; Arbitrator passes its view through.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Presence {
+    pub people: Vec<PersonPresence>,
+}
+
+/// One tracked phone.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PersonPresence {
+    /// The phone's beacon id (`major-minor`). Empty when the presence source
+    /// only reported a name.
+    #[serde(default)]
+    pub beacon: String,
+    /// The person the phone belongs to, once the phone has registered a name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The room as the scanners call it. `None` when no scanner has placed them
+    /// (or they left home).
+    #[serde(default)]
+    pub room: Option<String>,
+    /// Seconds since any scanner last heard the phone, `None` when none has
+    /// since the presence source started.
+    #[serde(default)]
+    pub last_heard_s: Option<u64>,
+    /// What each scanner last heard, strongest first.
+    #[serde(default)]
+    pub scanners: Vec<ScannerReading>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScannerReading {
+    /// The scanner's room.
+    pub room: String,
+    /// Smoothed signal strength in dBm (closer to 0 is nearer).
+    pub rssi: f64,
+    /// Seconds since this scanner last heard the phone.
+    pub age_s: u64,
+    /// Heard recently enough to count when choosing the room.
+    pub fresh: bool,
+}
+
 pub mod codes {
     pub const UNAUTHORIZED: &str = "unauthorized";
     pub const INTERNAL: &str = "internal";
@@ -259,6 +301,8 @@ pub mod codes {
     pub const UNKNOWN_FLOOR: &str = "unknown_floor";
     pub const UNKNOWN_ENTITY: &str = "unknown_entity";
     pub const SAME_DEVICE: &str = "same_device";
+    /// `GET /v1/presence` with no presence source configured.
+    pub const PRESENCE_OFF: &str = "presence_off";
 }
 
 /// Tells a missing field (`None`) apart from an explicit `null` (`Some(None)`).

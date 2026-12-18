@@ -1,8 +1,8 @@
 import { AboutSlint, Button, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DeviceItem, DeviceGrid, FloorItem, HiddenItem, HouseItem, Labels, Pill, RoomChip, RoomItem, RoomRow, RouteItem } from "widgets.slint";
+import { DeviceItem, DeviceGrid, FloorItem, HiddenItem, HouseItem, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem } from "widgets.slint";
 
-export { DeviceItem, FloorItem, HiddenItem, HouseItem, RoomItem, RouteItem }
+export { DeviceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem }
 
 // "These two look like one device", with the answer buttons.
 // First "is it one thing?", then which name to keep.
@@ -54,6 +54,7 @@ component Header inherits Rectangle {
     callback house-chosen(int);
     callback refresh();
     callback settings();
+    callback people();
 
     height: 56px;
     background: Theme.surface;
@@ -81,6 +82,10 @@ component Header inherits Rectangle {
         if busy: Spinner {
             indeterminate: true;
             width: 22px;
+        }
+        if !settings-open: Button {
+            text: @tr("People");
+            clicked => { root.people(); }
         }
         if !settings-open: Button {
             text: @tr("Refresh");
@@ -187,6 +192,13 @@ export component AppWindow inherits Window {
     in-out property <bool> dup-choosing;
     in property <[HiddenItem]> hidden-devices;
 
+    // Room presence from the BLE scanners, fetched with the home.
+    in property <[PersonItem]> people;
+    in property <string> room-people;
+    // Why presence is missing (a machine code), empty when it loaded.
+    in property <string> presence-note;
+    in-out property <bool> people-open;
+
     in-out property <bool> menu-open;
     in property <int> menu-device;
     in property <string> menu-name;
@@ -222,6 +234,7 @@ export component AppWindow inherits Window {
             house-chosen(i) => { root.select-house(i); }
             refresh => { root.refresh(); }
             settings => { root.settings-open = !root.settings-open; }
+            people => { root.people-open = true; }
         }
 
         if error-code != "": Rectangle {
@@ -340,6 +353,8 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     HorizontalLayout {
                         padding-left: Theme.gap;
+                        padding-right: Theme.gap;
+                        spacing: 12px;
                         Text {
                             text: Labels.room(root.room-title);
                             color: Theme.text;
@@ -347,6 +362,15 @@ export component AppWindow inherits Window {
                             font-weight: 600;
                             height: 44px;
                             vertical-alignment: bottom;
+                        }
+                        if root.room-people != "": Text {
+                            text: @tr("● {} here", root.room-people);
+                            color: Theme.accent;
+                            font-size: 14px;
+                            height: 44px;
+                            vertical-alignment: bottom;
+                            overflow: elide;
+                            horizontal-stretch: 1;
                         }
                     }
                     if dup-shown: HorizontalLayout {
@@ -370,6 +394,74 @@ export component AppWindow inherits Window {
                         busy: root.busy;
                         action(id, entity, name, value) => { root.device-action(id, entity, name, value); }
                         menu(id) => { root.open-menu(id); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Who's where: every phone the room scanners track, with each scanner's
+    // last reading, so a scanner that has gone quiet is easy to spot.
+    if people-open: Rectangle {
+        background: #000000a0;
+        TouchArea { clicked => { root.people-open = false; } }
+        Rectangle {
+            width: Math.min(parent.width - 32px, 460px);
+            height: Math.min(parent.height - 48px, people-layout.preferred-height);
+            background: Theme.surface;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.border;
+            TouchArea { }
+            people-layout := VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: @tr("Who's where");
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: @tr("Refresh");
+                        enabled: !root.busy;
+                        clicked => { root.refresh(); }
+                    }
+                    Button {
+                        text: @tr("Close");
+                        clicked => { root.people-open = false; }
+                    }
+                }
+                if root.presence-note != "": Text {
+                    text: Labels.presence-note(root.presence-note);
+                    color: Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                if root.presence-note == "" && root.people.length == 0: Text {
+                    text: @tr("No phones tracked yet. A phone shows up once a room scanner hears its HomeVoice beacon.");
+                    color: Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                if root.people.length > 0: Text {
+                    text: @tr("Signal is in dBm: closer to 0 is nearer. Grey readings are too old to count.");
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    min-height: Math.min(list.preferred-height, 120px);
+                    preferred-height: list.preferred-height;
+                    list := VerticalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        for p in root.people: PersonCard { person: p; }
                     }
                 }
             }
