@@ -68,6 +68,27 @@ const MH_VOICE_TOKEN: &str = env!("MH_VOICE_TOKEN");
 /// MeatHandler base URL, e.g. `http://<meathandler-host>:<port>`. Comes from
 /// the local `nanoc6.env`, never from the repository.
 const MEATHANDLER_URL: &str = env!("MEATHANDLER_URL");
+
+// The firmware speaks plain HTTP on the home network, like the Pi scanners.
+// Fail the build rather than every report at run time.
+const _: () = assert!(
+    starts_with(MEATHANDLER_URL.as_bytes(), b"http://"),
+    "MEATHANDLER_URL must be MeatHandler's plain http:// LAN address (https is not supported)"
+);
+
+const fn starts_with(s: &[u8], prefix: &[u8]) -> bool {
+    if s.len() < prefix.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < prefix.len() {
+        if s[i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 const RSSI_OFFSET: &str = match option_env!("RSSI_OFFSET") {
     Some(o) => o,
     None => "0",
@@ -124,7 +145,7 @@ async fn main(spawner: Spawner) -> ! {
     let mut flash = FlashStorage::new(peripherals.FLASH, Default::default()).expect("flash init");
     let room = load_room(&mut flash).or_else(|| BUILD_ROOM.and_then(room::validate));
     match &room {
-        Some(r) => info!("nanoc6-ble starting: room={r:?} -> {MEATHANDLER_URL}/api/voice/presence"),
+        Some(r) => info!("nanoc6-ble starting: room={r:?} -> {}/api/voice/presence", MEATHANDLER_URL.trim_end_matches('/')),
         None => warn!("nanoc6-ble starting with no room set; reports wait until one is set"),
     }
     critical_section::with(|cs| *CURRENT_ROOM.borrow_ref_mut(cs) = room);
