@@ -14,6 +14,7 @@ pub enum EditError {
     EmptyName,
     UnknownEntity,
     SameDevice,
+    SameRoom,
     Db(rusqlite::Error),
 }
 
@@ -27,6 +28,7 @@ impl EditError {
             EditError::EmptyName => codes::EMPTY_NAME,
             EditError::UnknownEntity => codes::UNKNOWN_ENTITY,
             EditError::SameDevice => codes::SAME_DEVICE,
+            EditError::SameRoom => codes::SAME_ROOM,
             EditError::Db(_) => codes::INTERNAL,
         }
     }
@@ -151,6 +153,68 @@ pub fn patch_room(conn: &mut Connection, id: i64, p: &RoomPatch) -> Result<Room,
     }
     tx.commit()?;
     load_room(conn, id)?.ok_or(EditError::NotFound)
+}
+
+/// Where a room came from, read before a merge deletes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoomOrigin {
+    pub source: Option<String>,
+    pub external: Option<String>,
+    pub name: String,
+    pub floor_id: Option<i64>,
+}
+
+pub fn room_origin(conn: &Connection, id: i64) -> rusqlite::Result<Option<RoomOrigin>> {
+    conn.query_row("SELECT source_id, external_id, name, floor_id FROM rooms WHERE id = ?1", [id], |r| {
+        Ok(RoomOrigin { source: r.get(0)?, external: r.get(1)?, name: r.get(2)?, floor_id: r.get(3)? })
+    })
+    .optional()
+}
+
+/// Fold room `from` into room `into`, for one room that two sources (or one
+/// source twice) know by different names. Its devices move over, its names
+/// become aliases of `into`, and it is deleted. If `into` has no floor it
+/// takes `from`'s. A later sync puts whatever the source still has in
+/// `from`'s area into `into`, so the merge holds even when the source keeps
+/// the old area.
+pub fn merge_rooms(conn: &mut Connection, into: i64, from: i64, now: i64) -> Result<Room, EditError> {
+    if into == from {
+        return Err(EditError::SameRoom);
+    }
+    let tx = conn.transaction()?;
+    let into_house: Option<i64> =
+        tx.query_row("SELECT house_id FROM rooms WHERE id = ?1", [into], |r| r.get(0)).optional()?;
+    let Some(into_house) = into_house else { return Err(EditError::NotFound) };
+    let from_row: Option<(i64, String, String, Option<i64>)> = tx
+        .query_row("SELECT house_id, name, aliases, floor_id FROM rooms WHERE id = ?1", [from], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()?;
+    let Some((from_house, from_name, from_aliases, from_floor)) = from_row else { return Err(EditError::UnknownRoom) };
+    if from_house != into_house {
+        return Err(EditError::UnknownRoom);
+    }
+    let mut names = vec![from_name];
+    names.extend(serde_json::from_str::<Vec<String>>(&from_aliases).unwrap_or_default());
+    let names = serde_json::to_string(&clean_aliases(&names)).unwrap_or_else(|_| "[]".into());
+
+    tx.execute("UPDATE devices SET room_id = ?1 WHERE room_id = ?2", params![into, from])?;
+    // Rooms merged into `from` earlier now point at `into`.
+    tx.execute("UPDATE room_merges SET room_id = ?1 WHERE room_id = ?2", params![into, from])?;
+    tx.execute(
+        "INSERT OR REPLACE INTO room_merges (room_id, source_id, external_id, names, merged_at)
+         SELECT ?1, source_id, external_id, ?3, ?4 FROM rooms WHERE id = ?2",
+        params![into, from, names, now],
+    )?;
+    if from_floor.is_some() {
+        tx.execute(
+            "UPDATE rooms SET floor_id = ?2, floor_set_by_user = 1 WHERE id = ?1 AND floor_id IS NULL",
+            params![into, from_floor],
+        )?;
+    }
+    tx.execute("DELETE FROM rooms WHERE id = ?1", [from])?;
+    tx.commit()?;
+    load_room(conn, into)?.ok_or(EditError::NotFound)
 }
 
 /// Make a floor (one a person adds, with no source).

@@ -71,6 +71,7 @@ impl Screen {
             let floors = view::floors(home, house);
             ui.set_floors(model(floors.iter().map(|f| FloorItem {
                 name: f.name.as_str().into(),
+                routines: f.routines,
                 rooms: model(f.rooms.iter().map(|r| RoomItem {
                     id: r.id as i32,
                     name: r.name.as_str().into(),
@@ -193,6 +194,7 @@ impl Screen {
         if !ui.get_room_menu_open() || ui.get_room_menu_room() != room as i32 {
             ui.set_room_menu_edit_name(r.name.as_str().into());
             ui.set_room_menu_new_floor("".into());
+            ui.set_room_menu_merge_into(0);
         }
         ui.set_room_menu_room(room as i32);
         ui.set_room_menu_name(r.name.as_str().into());
@@ -205,6 +207,9 @@ impl Screen {
             can_up: f.can_up,
             can_down: f.can_down,
         })));
+        ui.set_room_menu_merge_choices(model(
+            view::merge_choices(home, room).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
+        ));
         ui.set_room_menu_open(true);
     }
 
@@ -535,6 +540,18 @@ pub fn run() -> Result<(), slint::PlatformError> {
             // An empty name goes back to the source's name.
             let patch = RoomPatch { name: Some((!name.is_empty()).then_some(name)), ..Default::default() };
             worker.send(Command::PatchRoom { room: id as i64, patch });
+        }
+    });
+    ui.on_merge_room({
+        let (ui, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
+        move |into, from| {
+            // Show the room that stays once the merge reloads the home.
+            screen.borrow_mut().room = Some(into as i64);
+            if let Some(ui) = ui.upgrade() {
+                ui.set_room_menu_merge_into(0);
+                ui.set_room_menu_open(false);
+            }
+            worker.send(Command::MergeRoom { into: into as i64, from: from as i64 });
         }
     });
     ui.on_set_room_floor({

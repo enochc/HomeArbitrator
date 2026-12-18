@@ -36,6 +36,8 @@ pub enum Command {
     Dismiss { a: i64, b: i64 },
     /// Rename a room or move it to a floor, then reload.
     PatchRoom { room: i64, patch: RoomPatch },
+    /// Fold room `from` into room `into`, then reload.
+    MergeRoom { into: i64, from: i64 },
     /// Make a floor and put `room` on it, then reload.
     AddFloor { name: String, house: i64, room: i64 },
     /// Set several floors' levels (reordering), then reload.
@@ -125,6 +127,10 @@ impl Worker {
                         },
                         Command::PatchRoom { room, patch } => match &client {
                             Some(c) => c.patch_room(room, &patch).and_then(|_| load(Some(c), &mut etag, &emit)),
+                            None => Err(no_server()),
+                        },
+                        Command::MergeRoom { into, from } => match &client {
+                            Some(c) => c.merge_room(into, from).and_then(|_| load(Some(c), &mut etag, &emit)),
                             None => Err(no_server()),
                         },
                         Command::AddFloor { name, house, room } => match &client {

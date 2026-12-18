@@ -173,6 +173,18 @@ fn sync_rooms(
     for a in &found.areas {
         let floor = a.floor.as_ref().and_then(|f| floors.get(f)).copied();
         let aliases = serde_json::to_string(&a.aliases).unwrap_or_else(|_| "[]".into());
+        // An area whose room was merged into another lands in that one.
+        let merged: Option<i64> = tx
+            .query_row(
+                "SELECT room_id FROM room_merges WHERE source_id = ?1 AND external_id = ?2",
+                params![source, a.external_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(room) = merged {
+            map.insert(a.external_id.clone(), room);
+            continue;
+        }
         let existing: Option<i64> = tx
             .query_row(
                 "SELECT id FROM rooms WHERE source_id = ?1 AND external_id = ?2",
@@ -483,7 +495,7 @@ mod tests {
 mod edit_tests {
     use super::*;
     use crate::db::open_in_memory;
-    use crate::edit::{patch_device, patch_room, EditError};
+    use crate::edit::{merge_rooms, patch_device, patch_room, EditError};
     use crate::home::{load_device, load_home};
     use crate::edit::{add_floor, patch_floor};
     use crate::model::{DiscoveredArea, DiscoveredDevice, DiscoveredFloor};
@@ -746,5 +758,76 @@ mod edit_tests {
         let home = load_home(&c, false).unwrap();
         assert_eq!(home.floors.len(), 1, "adopted, not duplicated");
         assert_eq!(home.floors[0].name, "Main");
+    }
+
+    /// Home Assistant with the same room twice: "Family Room" on the main
+    /// floor and "Living Room" on none, each with a light.
+    fn two_rooms() -> Discovery {
+        let light = |id: &str, dev: &str, area: &str| DiscoveredEntity {
+            external_id: id.into(),
+            name: id.into(),
+            domain: "light".into(),
+            device: Some(DiscoveredDevice { external_id: dev.into(), name: id.into(), area: Some(area.into()) }),
+            area: None,
+            actions: vec![],
+            via: vec![],
+            hidden: false,
+            state: None,
+        };
+        Discovery {
+            floors: vec![DiscoveredFloor { external_id: "main".into(), name: "Main".into(), level: Some(0) }],
+            areas: vec![
+                DiscoveredArea { external_id: "family_room".into(), name: "Family Room".into(), floor: None, aliases: vec![] },
+                DiscoveredArea {
+                    external_id: "living_room".into(),
+                    name: "Living Room".into(),
+                    floor: Some("main".into()),
+                    aliases: vec!["lounge".into()],
+                },
+            ],
+            entities: vec![light("light.fan", "d1", "family_room"), light("light.lamp", "d2", "living_room")],
+        }
+    }
+
+    #[test]
+    fn merged_rooms_stay_merged_through_sync() {
+        let mut c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        apply_discovery(&mut c, "ha_main", &two_rooms(), 1).unwrap();
+        let home = load_home(&c, false).unwrap();
+        let id = |n: &str| home.rooms.iter().find(|r| r.name == n).unwrap().id;
+        let (family, living) = (id("Family Room"), id("Living Room"));
+        let main = home.floors[0].id;
+
+        assert!(matches!(merge_rooms(&mut c, family, family, 2), Err(EditError::SameRoom)));
+        assert!(matches!(merge_rooms(&mut c, family, 999, 2), Err(EditError::UnknownRoom)));
+        assert!(matches!(merge_rooms(&mut c, 999, living, 2), Err(EditError::NotFound)));
+
+        let r = merge_rooms(&mut c, family, living, 2).unwrap();
+        assert_eq!(r.aliases, ["Living Room", "lounge"], "old names become aliases");
+        assert_eq!(r.floor_id, Some(main), "a room with no floor takes the merged room's");
+        let check = |c: &Connection| {
+            let home = load_home(c, false).unwrap();
+            assert_eq!(home.rooms.len(), 1);
+            assert_eq!(home.rooms[0].aliases, ["Living Room", "lounge"]);
+            assert!(home.devices.iter().all(|d| d.room_id == Some(family)), "{:?}", home.devices);
+        };
+        check(&c);
+
+        // Home Assistant still has the old area (write-back off or failed):
+        // its devices keep landing in the merged room, which isn't remade.
+        let r = apply_discovery(&mut c, "ha_main", &two_rooms(), 3).unwrap();
+        assert_eq!(r.rooms_added, 0);
+        check(&c);
+
+        // A third room merged in after: earlier merges follow along.
+        c.execute("INSERT INTO rooms (name, source_name, house_id) VALUES ('Den', 'Den', 1)", []).unwrap();
+        let den = c.last_insert_rowid();
+        let r = merge_rooms(&mut c, den, family, 4).unwrap();
+        assert_eq!(r.aliases, ["Living Room", "lounge", "Family Room"]);
+        apply_discovery(&mut c, "ha_main", &two_rooms(), 5).unwrap();
+        let home = load_home(&c, false).unwrap();
+        assert_eq!(home.rooms.len(), 1);
+        assert!(home.devices.iter().all(|d| d.room_id == Some(den)));
     }
 }

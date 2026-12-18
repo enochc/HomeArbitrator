@@ -101,6 +101,11 @@ impl Client {
         read_json(self.send("PATCH", &format!("/v1/rooms/{room}"), patch)?)
     }
 
+    /// `POST /v1/rooms/{into}/merge`: fold room `from` into room `into`.
+    pub fn merge_room(&self, into: i64, from: i64) -> Result<Room, ClientError> {
+        read_json(self.send("POST", &format!("/v1/rooms/{into}/merge"), &MergeRequest { from })?)
+    }
+
     /// `POST /v1/floors`: a new floor in the room's house.
     pub fn add_floor(&self, patch: &FloorPatch) -> Result<Floor, ClientError> {
         read_json(self.send("POST", "/v1/floors", patch)?)

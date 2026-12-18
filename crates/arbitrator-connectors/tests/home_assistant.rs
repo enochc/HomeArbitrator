@@ -54,6 +54,8 @@ async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceive
                 "call_service" => json!({ "context": {} }),
                 "config/floor_registry/create" => json!({ "floor_id": "upstairs", "name": m["name"], "level": m["level"] }),
                 "config/area_registry/update" => json!({ "area_id": m["area_id"] }),
+                "config/entity_registry/update" => json!({ "entity_entry": { "entity_id": m["entity_id"] } }),
+                "config/area_registry/delete" => json!("success"),
                 "subscribe_events" => {
                     assert_eq!(m["event_type"], "state_changed");
                     ws.send(send(json!({ "id": id, "type": "result", "success": true, "result": null })))
@@ -198,13 +200,60 @@ async fn layout_changes_go_to_the_registries() {
     assert!(matches!(err, ConnectorError::Unsupported));
 }
 
+#[tokio::test]
+async fn merging_an_area_moves_its_contents_before_deleting_it() {
+    let (url, mut seen) = fake_ha(true).await;
+    let ha = connector(url, "good");
+    let change = LayoutChange::MergeArea { from: "a1".into(), into: "a2".into(), names: vec!["Den".into()] };
+    ha.change_layout(&change).await.unwrap();
+    let mut writes = Vec::new();
+    while let Ok(m) = seen.try_recv() {
+        if !matches!(m["type"].as_str(), Some("auth" | "config/area_registry/list" | "config/device_registry/list" | "config/entity_registry/list")) {
+            writes.push(m);
+        }
+    }
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!((writes[0]["type"].as_str(), writes[0]["entity_id"].as_str()), (Some("config/entity_registry/update"), Some("light.one")));
+    assert_eq!(writes[0]["area_id"], "a2");
+    assert_eq!((writes[1]["type"].as_str(), writes[1]["area_id"].as_str()), (Some("config/area_registry/delete"), Some("a1")));
+}
+
+#[test]
+fn merge_area_commands_move_devices_entities_and_names() {
+    use arbitrator_connectors::home_assistant::merge_area_commands;
+    let areas = json!([
+        { "area_id": "family_room", "name": "Family Room", "aliases": ["den"] },
+        { "area_id": "living_room", "name": "Living Room", "aliases": [] }
+    ]);
+    let devices = json!([
+        { "id": "d1", "area_id": "living_room" },
+        { "id": "d2", "area_id": "family_room" },
+        { "id": "d3", "area_id": null }
+    ]);
+    let entities = json!([
+        { "entity_id": "light.lamp", "area_id": "living_room" },
+        { "entity_id": "light.fan", "area_id": null }
+    ]);
+    let names = vec!["Living Room".to_string(), "Den".to_string(), "family room".to_string()];
+    let cmds = merge_area_commands("living_room", "family_room", &names, &areas, &devices, &entities);
+    assert_eq!(
+        cmds,
+        [
+            json!({ "type": "config/device_registry/update", "device_id": "d1", "area_id": "family_room" }),
+            json!({ "type": "config/entity_registry/update", "entity_id": "light.lamp", "area_id": "family_room" }),
+            json!({ "type": "config/area_registry/update", "area_id": "family_room", "aliases": ["den", "Living Room"] }),
+            json!({ "type": "config/area_registry/delete", "area_id": "living_room" }),
+        ]
+    );
+}
+
 #[test]
 fn layout_commands_match_home_assistants_registry_api() {
     use arbitrator_connectors::home_assistant::layout_command;
-    let m = layout_command(&LayoutChange::AreaFloor { area: "loft".into(), floor: Some("top".into()) });
+    let m = layout_command(&LayoutChange::AreaFloor { area: "loft".into(), floor: Some("top".into()) }).unwrap();
     assert_eq!(m, json!({ "type": "config/area_registry/update", "area_id": "loft", "floor_id": "top" }));
-    let m = layout_command(&LayoutChange::AreaFloor { area: "loft".into(), floor: None });
+    let m = layout_command(&LayoutChange::AreaFloor { area: "loft".into(), floor: None }).unwrap();
     assert!(m["floor_id"].is_null());
-    let m = layout_command(&LayoutChange::UpdateFloor { floor: "top".into(), name: None, level: Some(2) });
+    let m = layout_command(&LayoutChange::UpdateFloor { floor: "top".into(), name: None, level: Some(2) }).unwrap();
     assert_eq!(m, json!({ "type": "config/floor_registry/update", "floor_id": "top", "level": 2 }));
 }

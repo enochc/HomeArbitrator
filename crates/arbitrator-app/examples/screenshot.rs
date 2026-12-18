@@ -105,6 +105,22 @@ fn main() {
     shot(&window, &ui, 400, 820, &dir.join("room-menu-phone.png"));
     ui.set_room_menu_open(false);
 
+    // Merging: pick the room to merge into, then confirm.
+    screen.open_room_menu(&ui, 2);
+    shot(&window, &ui, 1000, 760, &dir.join("room-merge.png"));
+    ui.set_room_menu_merge_into(1);
+    ui.set_room_menu_merge_name("Kitchen".into());
+    shot(&window, &ui, 1000, 760, &dir.join("room-merge-confirm.png"));
+    ui.set_room_menu_merge_into(0);
+    ui.set_room_menu_open(false);
+
+    // Home Assistant automations, listed apart from rooms.
+    screen.room = Some(arbitrator_app::view::AUTOMATIONS);
+    screen.render(&ui);
+    shot(&window, &ui, 1000, 640, &dir.join("automations.png"));
+    shot(&window, &ui, 400, 820, &dir.join("automations-phone.png"));
+    screen.room = Some(2);
+
     screen.render(&ui);
     ui.set_people_open(true);
     shot(&window, &ui, 1000, 640, &dir.join("people.png"));
