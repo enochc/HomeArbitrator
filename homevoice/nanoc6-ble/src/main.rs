@@ -111,8 +111,12 @@ const POST_TIMEOUT: Duration = Duration::from_secs(3);
 const SILENT_REBOOT_SECS: u32 = 300;
 /// Scan timing. Wi-Fi and BLE share one radio, and the coexistence scheduler
 /// splits the time; a window shorter than the interval leaves Wi-Fi room.
+/// 40% of the radio's time for Bluetooth: phones advertise every 0.25 to 1 s,
+/// so this still hears each one several times a second, and Wi-Fi keeps
+/// enough airtime for DHCP and reports to go through promptly. (80% here made
+/// joining Wi-Fi and getting an address take minutes.)
 const SCAN_INTERVAL_MS: u64 = 100;
-const SCAN_WINDOW_MS: u64 = 80;
+const SCAN_WINDOW_MS: u64 = 40;
 
 /// Port for `GET /` (status) and `PUT /room`.
 const SETTINGS_PORT: u16 = 80;
@@ -172,6 +176,9 @@ static LAST_FAIL_SECS: AtomicU32 = AtomicU32::new(0);
 static LAST_FAIL_STATUS: AtomicU32 = AtomicU32::new(0);
 /// Wi-Fi is associated (set by `wifi_task`), for the no-IP heartbeat.
 static WIFI_UP: AtomicBool = AtomicBool::new(false);
+/// Set once the first IP address arrives. The Bluetooth scan waits for it, so
+/// joining Wi-Fi and DHCP get the whole radio.
+static HAVE_IP: AtomicBool = AtomicBool::new(false);
 /// Give up on one Wi-Fi connect attempt after this long and try again.
 const WIFI_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// With no IP address for this long, restart rather than sit silent.
@@ -293,6 +300,7 @@ async fn main(spawner: Spawner) -> ! {
     if let Some(cfg) = stack.config_v4() {
         info!("Got IP {} as {hostname}", cfg.address);
     }
+    HAVE_IP.store(true, Ordering::Relaxed);
 
     let tcp = TcpClient::new(stack, mk_static!(TcpClientState<1, 1024, 1024>, TcpClientState::new()));
     let dns = DnsSocket::new(stack);
@@ -524,6 +532,9 @@ async fn ble_task(controller: ExternalController<BleConnector<'static>, 1>) {
             window: Duration::from_millis(SCAN_WINDOW_MS),
             ..Default::default()
         };
+        while !HAVE_IP.load(Ordering::Relaxed) {
+            Timer::after(Duration::from_millis(250)).await;
+        }
         loop {
             match scanner.scan(&config).await {
                 Ok(_session) => {
