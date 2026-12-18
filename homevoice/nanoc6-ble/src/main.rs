@@ -102,6 +102,9 @@ const POST_INTERVAL_MS: u64 = 1_000;
 /// Phones remembered at once. Stray HomeVoice installs beyond this push out
 /// the one heard longest ago.
 const MAX_PHONES: usize = 16;
+/// Give up on one report after this long, so a lost packet or a slow server
+/// can't hold up every report after it.
+const POST_TIMEOUT: Duration = Duration::from_secs(3);
 /// Reboot if the radio hears no advertisement from any device for this long.
 /// The Pi scanner power-cycles its adapter for the same reason.
 const SILENT_REBOOT_SECS: u32 = 300;
@@ -166,6 +169,8 @@ static LAST_OK_SECS: AtomicU32 = AtomicU32::new(0);
 static LAST_FAIL_SECS: AtomicU32 = AtomicU32::new(0);
 /// HTTP status of the last failed report, or 0 when it never got an answer.
 static LAST_FAIL_STATUS: AtomicU32 = AtomicU32::new(0);
+/// How long the last report took, in milliseconds, for `GET /status`.
+static LAST_POST_MS: AtomicU32 = AtomicU32::new(0);
 
 macro_rules! mk_static {
     ($t:ty, $val:expr) => {{
@@ -267,6 +272,8 @@ async fn report_loop(
     let mut announced: heapless::Vec<BeaconId, MAX_PHONES> = heapless::Vec::new();
     let mut sent = 0u32;
     let mut failed = 0u32;
+    let mut post_ms_total = 0u32;
+    let mut post_ms_max = 0u32;
     let mut last_summary = Instant::now();
     let mut last_err_log: Option<Instant> = None;
 
@@ -307,7 +314,15 @@ async fn report_loop(
 
         for &(id, rssi) in &due[..n] {
             led.set_high();
-            let result = post_presence(tcp, dns, &target, &room, id, rssi).await;
+            let started = Instant::now();
+            let result = match embassy_time::with_timeout(POST_TIMEOUT, post_presence(tcp, dns, &target, &room, id, rssi)).await {
+                Ok(r) => r,
+                Err(_) => Err(PostError::Timeout),
+            };
+            let took = (Instant::now() - started).as_millis() as u32;
+            LAST_POST_MS.store(took, Ordering::Relaxed);
+            post_ms_total += took;
+            post_ms_max = post_ms_max.max(took);
             led.set_low();
             match result {
                 Ok(()) => {
@@ -343,12 +358,14 @@ async fn report_loop(
             });
             let ip = stack.config_v4().map(|c| c.address.address());
             if line.is_empty() {
-                info!("last minute ({room}, {ip:?}): no HomeVoice phones heard; {sent} sent, {failed} failed");
+                info!("last minute ({room}, {ip:?}): no HomeVoice phones heard; {sent} sent, {failed} failed{}", timing(sent + failed, post_ms_total, post_ms_max));
             } else {
-                info!("last minute ({room}, {ip:?}): {line}{sent} sent, {failed} failed");
+                info!("last minute ({room}, {ip:?}): {line}{sent} sent, {failed} failed{}", timing(sent + failed, post_ms_total, post_ms_max));
             }
             sent = 0;
             failed = 0;
+            post_ms_total = 0;
+            post_ms_max = 0;
         }
 
         let quiet = (now.as_secs() as u32).saturating_sub(LAST_ADV_SECS.load(Ordering::Relaxed));
@@ -365,6 +382,16 @@ enum PostError {
     Http(reqwless::Error),
     Status(u16),
     Body,
+    Timeout,
+}
+
+/// ", reports took 120 ms on average (max 480 ms)" for the minute's log line.
+fn timing(count: u32, total_ms: u32, max_ms: u32) -> heapless::String<64> {
+    let mut s = heapless::String::new();
+    if let Some(avg) = total_ms.checked_div(count) {
+        let _ = write!(s, ", reports took {avg} ms on average (max {max_ms} ms)");
+    }
+    s
 }
 
 impl core::fmt::Display for PostError {
@@ -373,6 +400,7 @@ impl core::fmt::Display for PostError {
             PostError::Http(e) => write!(f, "{e:?}"),
             PostError::Status(s) => write!(f, "HTTP {s}"),
             PostError::Body => f.write_str("request body too long"),
+            PostError::Timeout => f.write_str("no answer within 3 s"),
         }
     }
 }
@@ -659,7 +687,8 @@ fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [
         };
         write!(
             s,
-            ",\"uptime_s\":{up},\"sent\":{},\"failed\":{},\"last_fail_status\":{}",
+            ",\"uptime_s\":{up},\"last_post_ms\":{},\"sent\":{},\"failed\":{},\"last_fail_status\":{}",
+            LAST_POST_MS.load(Ordering::Relaxed),
             SENT_TOTAL.load(Ordering::Relaxed),
             FAILED_TOTAL.load(Ordering::Relaxed),
             LAST_FAIL_STATUS.load(Ordering::Relaxed)

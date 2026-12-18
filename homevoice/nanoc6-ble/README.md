@@ -92,6 +92,7 @@ returns `{"room", "mac", "version"}` with no token, plus how the board is doing:
 | `phone_heard_s` | Seconds since it heard a HomeVoice phone. `null`: it has never heard one (beacon off, or out of range). |
 | `sent`, `failed` | Reports MeatHandler accepted, and ones that failed, since boot. |
 | `last_ok_s`, `last_fail_s` | Seconds since the last of each, `null` for never. |
+| `last_post_ms` | How long the last report took. Each report gives up after 3 s, so a slow or lost one can't hold up the rest. |
 | `last_fail_status` | HTTP status of the last failure; `0` means MeatHandler never answered (wrong address, or https). |
 
 To watch a board's log over USB without building or flashing, run
