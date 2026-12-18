@@ -60,6 +60,12 @@ same distance, re-run the installer with `RSSI_OFFSET=<dB>` (e.g. `RSSI_OFFSET=5
 to add 5 dB). Re-running the installer is also how you update the scanner: it
 always restarts the service.
 
+To change the room a Pi reports without reinstalling, run this from the same folder:
+
+```bash
+homevoice/pi-ble/ble-set-room.sh enoch@pizero-family.local "Family Room"
+```
+
 ## 4. Enable on each phone
 
 1. Install HomeVoice on your phone (or a family member's phone).
