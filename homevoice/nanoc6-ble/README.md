@@ -104,8 +104,10 @@ To watch a board's log without building or flashing:
   `-p <port>` when several boards are plugged in). Opening the port restarts
   the board, so the log starts from boot.
 
-A healthy board logs a `last minute ...` line every 60 s. If those stop, its
-report loop is stuck.
+A healthy board logs a `last minute ...` line every 60 s. Without an IP address
+it logs `No IP address for ...` every 30 s instead (saying whether Wi-Fi joined),
+gives each Wi-Fi connect 20 s, and restarts itself after two minutes with no
+address, so it is never silent.
 
 So `curl http://<board-ip>/` answers "is it working": `phone_heard_s` small and
 `sent` climbing means yes. The People view in the Home Arbitrator app shows the
