@@ -12,6 +12,7 @@ import android.hardware.TriggerEventListener
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.PowerManager
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -24,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Tells MeatHandler whether the person carrying this phone is walking, so the
@@ -36,6 +38,12 @@ import kotlinx.coroutines.launch
  * still. Nothing is polled: the phone sends one small request when walking
  * starts, one when it has stopped for [STILL_AFTER_MS], and a repeat once a
  * minute during a long walk so the server knows it is still current.
+ *
+ * Phones with a barometer also report how far they have climbed since the walk
+ * started ([StairTracker]), so MeatHandler knows whether the stairs were taken
+ * and can rule out rooms on the wrong floor. The barometer samples once a
+ * second in the sensor hub with batched delivery, so it doesn't wake the CPU;
+ * an extra report goes out each time the climb changes by about half a storey.
  *
  * While walking, a short partial wake lock keeps the CPU awake so step events
  * arrive in real time instead of in a batch after the walk. It is released as
@@ -50,6 +58,9 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
     private val power = context.getSystemService(PowerManager::class.java)
     private var stepSensor: Sensor? = null
     private var sigMotion: Sensor? = null
+    private var barometer: Sensor? = null
+    private val stairs = StairTracker()
+    private var lastSentClimb: Float? = null
     private var running = false
     private var moving = false
     private var lastMotionMs = 0L
@@ -60,13 +71,23 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
         power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HomeVoice:walking")?.apply { setReferenceCounted(false) }
 
     private val stepListener = object : SensorEventListener {
-        override fun onSensorChanged(event: SensorEvent) = onMotion("step")
+        override fun onSensorChanged(event: SensorEvent) = onMotion("step", event.timestamp)
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    private val pressureListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            stairs.add(event.timestamp, event.values[0])
+            if (!moving) return
+            val climb = stairs.climbM() ?: return
+            if (abs(climb - (lastSentClimb ?: 0f)) >= CLIMB_REPORT_M) send(true)
+        }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
     private val sigListener = object : TriggerEventListener() {
         override fun onTrigger(event: TriggerEvent?) {
-            onMotion("significant motion")
+            onMotion("significant motion", event?.timestamp ?: SystemClock.elapsedRealtimeNanos())
             // One-shot: arm it again for the next time the phone starts moving.
             if (running) sigMotion?.let { sensors?.requestTriggerSensor(this, it) }
         }
@@ -111,17 +132,27 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
         running = true
         sm.registerListener(stepListener, steps, SensorManager.SENSOR_DELAY_NORMAL, 0)
         sig?.let { sm.requestTriggerSensor(sigListener, it) }
+        barometer = sm.getDefaultSensor(Sensor.TYPE_PRESSURE)?.also {
+            sm.registerListener(pressureListener, it, BARO_PERIOD_US, BARO_BATCH_US)
+        }
         // Assume still until the first step: an idle phone must not flip rooms.
         moving = false
         statusText = "Still"
         send(false)
-        Log.i(TAG, "watching steps (${if (steps.isWakeUpSensor) "wake-up" else "normal"})${if (sig != null) " + significant motion" else ""}")
+        Log.i(
+            TAG,
+            "watching steps (${if (steps.isWakeUpSensor) "wake-up" else "normal"})" +
+                (if (sig != null) " + significant motion" else "") +
+                (if (barometer != null) " + barometer" else ""),
+        )
     }
 
     private fun stopOnMain() {
         if (!running) return
         running = false
         sensors?.unregisterListener(stepListener)
+        sensors?.unregisterListener(pressureListener)
+        stairs.endWalk()
         sigMotion?.let { sensors?.cancelTriggerSensor(sigListener, it) }
         stillJob?.cancel()
         releaseWakeLock()
@@ -129,7 +160,7 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
         statusText = "Off"
     }
 
-    private fun onMotion(source: String) {
+    private fun onMotion(source: String, eventNs: Long) {
         if (!running) return
         val now = System.currentTimeMillis()
         lastMotionMs = now
@@ -138,6 +169,9 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
             moving = true
             statusText = "Moving"
             Log.i(TAG, "moving ($source)")
+            stairs.startWalk(eventNs)
+            // Deliver the readings the hub batched while still: they hold the baseline.
+            if (barometer != null) sensors?.flush(pressureListener)
             send(true)
         } else if (now - lastSentMs >= REPEAT_MOVING_MS) {
             send(true)
@@ -152,8 +186,9 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
                 if (running && moving) {
                     moving = false
                     statusText = "Still"
-                    Log.i(TAG, "still")
                     send(false)
+                    Log.i(TAG, "still (climbed ${lastSentClimb ?: "?"} m)")
+                    stairs.endWalk()
                 }
                 releaseWakeLock()
             }
@@ -167,6 +202,9 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
     /** Send the latest state; a newer state cancels an older one still retrying. */
     private fun send(state: Boolean?) {
         lastSentMs = System.currentTimeMillis()
+        val climb = if (state != null && barometer != null) stairs.climbM() else null
+        lastSentClimb = climb
+        if (climb != null && moving) statusText = "Moving (%+.1f m)".format(climb)
         sendJob?.cancel()
         sendJob = scope.launch(Dispatchers.Main) {
             val prefs = context.getSharedPreferences("homevoice", Context.MODE_PRIVATE)
@@ -176,7 +214,7 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
             val api = VoiceApi(url, token)
             val beacon = BleBeacon.id(context)
             for (attempt in 0 until 3) {
-                val ok = runCatching { api.reportMotion(beacon, state) }
+                val ok = runCatching { api.reportMotion(beacon, state, climb) }
                     .onFailure { Log.w(TAG, "motion report failed: ${it.message}") }
                     .isSuccess
                 if (ok) return@launch
@@ -193,6 +231,10 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
         const val STILL_AFTER_MS = 20_000L
         /** Repeat "moving" this often during a long walk (server forgets it after 150 s). */
         const val REPEAT_MOVING_MS = 60_000L
+        /** Report again when the climb changes this much (a storey is about 3 m). */
+        const val CLIMB_REPORT_M = 1.5f
+        private const val BARO_PERIOD_US = 1_000_000
+        private const val BARO_BATCH_US = 60_000_000
 
         /** Live state for Settings: "Moving", "Still" or why it is off. */
         var statusText by mutableStateOf("Off")

@@ -199,10 +199,13 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
 
     /**
      * Tell MeatHandler whether this phone is moving, so its room only changes
-     * while the person walks. `null` means this phone can't tell.
+     * while the person walks. `null` means this phone can't tell. [climbM] is
+     * metres climbed since the walk started, from the barometer, if it has one.
      */
-    suspend fun reportMotion(beacon: String, moving: Boolean?) = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("beacon", beacon).put("moving", moving ?: JSONObject.NULL).toString()
+    suspend fun reportMotion(beacon: String, moving: Boolean?, climbM: Float? = null) = withContext(Dispatchers.IO) {
+        val json = JSONObject().put("beacon", beacon).put("moving", moving ?: JSONObject.NULL)
+        if (climbM != null) json.put("climb_m", (climbM * 10).toInt() / 10.0)
+        val body = json.toString()
         request("POST", "/api/voice/presence/motion", body, notFound = "Motion not on server yet.", timeoutMs = 4_000)
     }
 
