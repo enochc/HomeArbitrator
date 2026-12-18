@@ -480,6 +480,7 @@ mod tests {
                 person(Some("Guest"), "7777-8888", Some("Attic")),
                 person(Some("Away"), "9999-0000", None),
             ],
+            ..Default::default()
         };
         let by_room = people_by_room(&h, &presence);
         let id = |n: &str| h.rooms.iter().find(|r| r.name == n).unwrap().id;

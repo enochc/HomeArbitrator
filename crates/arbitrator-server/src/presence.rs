@@ -8,7 +8,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use arbitrator_api::{codes, PersonPresence, Presence, ScannerReading};
+use arbitrator_api::{codes, PersonPresence, Presence, RoomChange, ScannerReading, ScannerStatus};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
 use serde_json::Value;
 
@@ -88,7 +88,31 @@ pub fn parse(v: &Value) -> Presence {
                     .unwrap_or_default(),
             })
             .collect();
-        return Presence { people };
+        let list = |key: &str| v.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+        let scanners = list("scanners")
+            .iter()
+            .filter_map(|s| {
+                Some(ScannerStatus {
+                    room: str_of(s, "room")?,
+                    last_report_s: s.get("last_report_s").and_then(Value::as_u64).unwrap_or(0),
+                    reports: s.get("reports").and_then(Value::as_u64).unwrap_or(0),
+                    beacon: str_of(s, "beacon").unwrap_or_default(),
+                    name: str_of(s, "person"),
+                    rssi: s.get("rssi").and_then(Value::as_f64).unwrap_or(0.0),
+                })
+            })
+            .collect();
+        let changes = list("changes")
+            .iter()
+            .map(|c| RoomChange {
+                ago_s: c.get("ago_s").and_then(Value::as_u64).unwrap_or(0),
+                beacon: str_of(c, "beacon").unwrap_or_default(),
+                name: str_of(c, "person"),
+                from: str_of(c, "from"),
+                to: str_of(c, "to"),
+            })
+            .collect();
+        return Presence { people, scanners, changes };
     }
     let mut people: Vec<PersonPresence> = v
         .get("occupants")
@@ -104,7 +128,7 @@ pub fn parse(v: &Value) -> Presence {
         })
         .unwrap_or_default();
     people.sort_by(|a, b| a.name.cmp(&b.name));
-    Presence { people }
+    Presence { people, ..Default::default() }
 }
 
 fn str_of(v: &Value, key: &str) -> Option<String> {
@@ -123,7 +147,11 @@ mod tests {
               "scanners": [ { "room": "Office", "rssi": -54.0, "age_s": 3, "fresh": true },
                             { "room": "Loft", "rssi": -81.5, "age_s": 50, "fresh": false } ] },
             { "beacon": "3333-4444", "person": null, "room": null, "last_heard_s": null, "scanners": [] }
-        ]});
+        ],
+          "scanners": [ { "room": "Office", "last_report_s": 3, "reports": 120, "beacon": "1111-2222", "person": "Enoch", "rssi": -54.0 } ],
+          "changes": [ { "ago_s": 60, "beacon": "1111-2222", "person": "Enoch", "from": "Family Room", "to": "Office" },
+                       { "ago_s": 900, "beacon": "1111-2222", "person": "Enoch", "from": "Office", "to": null } ]
+        });
         let p = parse(&v);
         assert_eq!(p.people.len(), 2);
         assert_eq!(p.people[0].name.as_deref(), Some("Enoch"));
@@ -131,6 +159,10 @@ mod tests {
         assert!(!p.people[0].scanners[1].fresh);
         assert_eq!(p.people[1].name, None);
         assert_eq!(p.people[1].room, None);
+        assert_eq!(p.scanners[0].reports, 120);
+        assert_eq!(p.scanners[0].name.as_deref(), Some("Enoch"));
+        assert_eq!(p.changes[0].to.as_deref(), Some("Office"));
+        assert_eq!(p.changes[1].to, None);
     }
 
     #[test]

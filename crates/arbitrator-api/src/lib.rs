@@ -248,6 +248,44 @@ pub struct DevicePair {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Presence {
     pub people: Vec<PersonPresence>,
+    /// Every scanner that has reported since MeatHandler started, by room
+    /// name. A scanner that is missing here has never reached MeatHandler.
+    #[serde(default)]
+    pub scanners: Vec<ScannerStatus>,
+    /// Recent room changes, newest first.
+    #[serde(default)]
+    pub changes: Vec<RoomChange>,
+}
+
+/// One scanner's last report.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScannerStatus {
+    pub room: String,
+    /// Seconds since its last report.
+    pub last_report_s: u64,
+    /// Reports since MeatHandler started.
+    pub reports: u64,
+    /// The phone in that last report, and its person when known.
+    #[serde(default)]
+    pub beacon: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub rssi: f64,
+}
+
+/// Someone moved rooms (`to` is `None` when they left home).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoomChange {
+    pub ago_s: u64,
+    #[serde(default)]
+    pub beacon: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
 }
 
 /// One tracked phone.

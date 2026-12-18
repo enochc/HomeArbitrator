@@ -1,7 +1,7 @@
 //! A small made-up home for tests and the screenshot example. Not real entity
 //! IDs from any house.
 
-use arbitrator_api::{Device, Entity, Floor, Home, House, PersonPresence, Presence, Room, ScannerReading, State};
+use arbitrator_api::{Device, Entity, Floor, Home, House, PersonPresence, Presence, Room, RoomChange, ScannerReading, ScannerStatus, State};
 use serde_json::{json, Map, Value};
 
 fn routed(mut e: Entity, via: &[&str]) -> Entity {
@@ -156,6 +156,17 @@ pub fn presence() -> Presence {
                 last_heard_s: Some(9),
                 scanners: vec![sc("Office", -66.0, 9)],
             },
+        ],
+        scanners: vec![
+            ScannerStatus { room: "Bedroom".into(), last_report_s: 140, reports: 3120, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), rssi: -91.0 },
+            ScannerStatus { room: "Kitchen".into(), last_report_s: 4, reports: 845, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), rssi: -79.0 },
+            ScannerStatus { room: "Living Room".into(), last_report_s: 2, reports: 2210, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), rssi: -58.0 },
+            ScannerStatus { room: "Office".into(), last_report_s: 9, reports: 12, beacon: "9c0d-1e2f".into(), name: None, rssi: -66.0 },
+        ],
+        changes: vec![
+            RoomChange { ago_s: 75, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), from: Some("Kitchen".into()), to: Some("Living Room".into()) },
+            RoomChange { ago_s: 3500, beacon: "5e6f-7a8b".into(), name: Some("Sam".into()), from: Some("Living Room".into()), to: Some("Bedroom".into()) },
+            RoomChange { ago_s: 7300, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), from: None, to: Some("Kitchen".into()) },
         ],
     }
 }

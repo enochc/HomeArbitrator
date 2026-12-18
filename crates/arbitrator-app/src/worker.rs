@@ -17,8 +17,11 @@ use crate::secrets::Login;
 pub enum Command {
     /// Use this server from now on and load the home.
     SetLogin(Login),
-    /// Fetch the home (304 when unchanged).
+    /// Fetch the home (304 when unchanged), then presence.
     Load,
+    /// Fetch presence only, quietly (no spinner, no error banner). Sent every
+    /// few seconds while the People panel is open, and never otherwise.
+    Presence,
     /// Have the server re-read its sources (finds new devices), then load.
     RefreshSources,
     Action { device: i64, req: ActionRequest },
@@ -58,8 +61,14 @@ impl Worker {
                 let mut client: Option<Client> = None;
                 let mut etag: Option<String> = None;
                 for cmd in rx {
+                    if let Command::Presence = cmd {
+                        let result = client.as_ref().ok_or_else(no_server).and_then(|c| c.presence());
+                        emit(Event::Presence(result.map_err(|e| e.code)));
+                        continue;
+                    }
                     emit(Event::Busy(true));
                     let result = match cmd {
+                        Command::Presence => unreachable!("handled above"),
                         Command::SetLogin(login) => {
                             etag = None;
                             client = None;
