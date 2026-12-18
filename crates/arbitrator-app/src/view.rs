@@ -24,8 +24,13 @@ pub struct RoomView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloorView {
+    /// `None` for rooms on no floor.
+    pub id: Option<i64>,
     /// Empty for rooms on no floor.
     pub name: String,
+    /// Whether it can move up / down in the house's order ([`move_floor`]).
+    pub can_up: bool,
+    pub can_down: bool,
     pub rooms: Vec<RoomView>,
 }
 
@@ -77,8 +82,9 @@ fn visible(home: &Home) -> impl Iterator<Item = &Device> {
     home.devices.iter().filter(|d| !d.hidden)
 }
 
-/// Rooms of one house grouped by floor, in the server's floor order (by
-/// level, then name). Rooms on no floor come after, then devices with no room.
+/// Rooms of one house grouped by floor, top floor first (highest level, as
+/// people picture a house; floors with no level after, in the server's
+/// order). Rooms on no floor come after, then devices with no room.
 pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
     let room_view = |id: i64, name: &str| {
         let tiles: Vec<Tile> = visible(home).filter(|d| d.room_id.unwrap_or(NO_ROOM) == id).map(tile).collect();
@@ -95,11 +101,17 @@ pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
         rooms
     };
 
-    let mut out: Vec<FloorView> = home
-        .floors
-        .iter()
-        .filter(|f| f.house_id == house)
-        .map(|f| FloorView { name: f.name.clone(), rooms: rooms_on(Some(f.id)) })
+    let mut house_floors: Vec<&arbitrator_api::Floor> = home.floors.iter().filter(|f| f.house_id == house).collect();
+    house_floors.sort_by_key(|f| (f.level.is_none(), std::cmp::Reverse(f.level.unwrap_or(0))));
+    let mut out: Vec<FloorView> = house_floors
+        .into_iter()
+        .map(|f| FloorView {
+            id: Some(f.id),
+            name: f.name.clone(),
+            can_up: !move_floor(home, f.id, true).is_empty(),
+            can_down: !move_floor(home, f.id, false).is_empty(),
+            rooms: rooms_on(Some(f.id)),
+        })
         .filter(|f| !f.rooms.is_empty())
         .collect();
     let mut loose = rooms_on(None);
@@ -109,7 +121,7 @@ pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
         loose.push(room_view(NO_ROOM, ""));
     }
     if !loose.is_empty() {
-        out.push(FloorView { name: String::new(), rooms: loose });
+        out.push(FloorView { id: None, name: String::new(), can_up: false, can_down: false, rooms: loose });
     }
     out
 }
@@ -450,9 +462,11 @@ mod tests {
         let h = home();
         let f = floors(&h, 1);
         let names: Vec<&str> = f.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["Main", "Upstairs", ""]);
-        assert_eq!(f[0].rooms.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Kitchen", "Living Room"]);
-        let living = &f[0].rooms[1];
+        assert_eq!(names, ["Upstairs", "Main", ""], "top floor first");
+        assert_eq!((f[0].can_up, f[0].can_down, f[1].can_up, f[1].can_down), (false, true, true, false));
+        assert_eq!((f[2].id, f[2].can_up), (None, false));
+        assert_eq!(f[1].rooms.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Kitchen", "Living Room"]);
+        let living = &f[1].rooms[1];
         assert_eq!((living.devices, living.active), (5, 3), "hidden devices are left out; heating counts as active");
         assert_eq!(f[2].rooms.last().unwrap().id, NO_ROOM);
         assert_eq!(current_room(&f, None), Some(f[0].rooms[0].id));

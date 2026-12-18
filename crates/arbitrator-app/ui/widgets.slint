@@ -101,7 +101,11 @@ export struct PersonItem {
 }
 
 export struct FloorItem {
+    // 0 for rooms on no floor.
+    id: int,
     name: string,
+    can-up: bool,
+    can-down: bool,
     rooms: [RoomItem],
 }
 
