@@ -57,6 +57,8 @@ fn main() {
         house: None,
         room: Some(2),
         duplicates: vec![arbitrator_api::Duplicate { a: 3, b: 12, reason: "same_state".into() }],
+        presence: Some(sample::presence()),
+        presence_note: String::new(),
     };
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("desktop.png"));
@@ -75,11 +77,17 @@ fn main() {
     let office = merged.devices.iter().position(|d| d.id == 12).unwrap();
     let c4 = merged.devices.remove(office).entities.remove(0);
     merged.devices.iter_mut().find(|d| d.id == 3).unwrap().entities.push(c4);
-    let mut after = Screen { home: Some(merged), house: None, room: Some(2), duplicates: vec![] };
+    let mut after = Screen { home: Some(merged), house: None, room: Some(2), ..Default::default() };
     after.render(&ui);
     after.open_menu(&ui, 3);
     shot(&window, &ui, 1000, 640, &dir.join("menu.png"));
     ui.set_menu_open(false);
+
+    screen.render(&ui);
+    ui.set_people_open(true);
+    shot(&window, &ui, 1000, 640, &dir.join("people.png"));
+    shot(&window, &ui, 400, 820, &dir.join("people-phone.png"));
+    ui.set_people_open(false);
 
     ui.set_settings_open(true);
     // A stand-in, so a screenshot never shows the real address.

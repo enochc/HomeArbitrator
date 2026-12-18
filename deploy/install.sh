@@ -39,6 +39,27 @@ if ! grep -q "^ARB_HA_TOKEN=." "$ENV"; then
     echo "No Home Assistant token yet: add ARB_HA_TOKEN=... to $ENV and re-run."
   fi
 fi
+# Room presence (GET /v1/presence) asks MeatHandler on this Pi, over its plain
+# HTTP listener, with its voice token. Both come from MeatHandler's env file the
+# first time; nothing about them is committed.
+if ! grep -q "^ARB_MEATHANDLER_URL=." "$ENV"; then
+  MH_HTTP="$(grep '^MH_HTTP_ADDR=' /etc/meathandler/env 2>/dev/null | cut -d= -f2- || true)"
+  if [ -n "$MH_HTTP" ]; then
+    sed -i '/^ARB_MEATHANDLER_URL=/d' "$ENV"
+    echo "ARB_MEATHANDLER_URL=http://127.0.0.1:${MH_HTTP##*:}" >> "$ENV"
+    echo "Room presence: using MeatHandler's HTTP port (MH_HTTP_ADDR)."
+  else
+    echo "No ARB_MEATHANDLER_URL yet: room presence stays off until you add it to $ENV."
+  fi
+fi
+if ! grep -q "^ARB_MEATHANDLER_TOKEN=." "$ENV"; then
+  MH_TOKEN="$(grep '^MH_VOICE_TOKEN=' /etc/meathandler/env 2>/dev/null | cut -d= -f2- || true)"
+  if [ -n "$MH_TOKEN" ]; then
+    sed -i '/^ARB_MEATHANDLER_TOKEN=/d' "$ENV"
+    echo "ARB_MEATHANDLER_TOKEN=$MH_TOKEN" >> "$ENV"
+    echo "Room presence: using MeatHandler's voice token (MH_VOICE_TOKEN)."
+  fi
+fi
 chown root:arbitrator "$ENV"
 chmod 640 "$ENV"
 

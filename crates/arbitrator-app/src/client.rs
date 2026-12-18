@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use arbitrator_api::{ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Home, MergeRequest};
+use arbitrator_api::{ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Home, MergeRequest, Presence};
 
 /// Why a request failed. `code` values are the server's machine codes
 /// (`unauthorized`, `source_unreachable`, ...) plus three of the app's own:
@@ -107,6 +107,11 @@ impl Client {
     pub fn dismiss(&self, a: i64, b: i64) -> Result<(), ClientError> {
         self.send("POST", "/v1/duplicates/dismiss", &DevicePair { a, b })?;
         Ok(())
+    }
+
+    /// `GET /v1/presence`: who the room scanners place in which room.
+    pub fn presence(&self) -> Result<Presence, ClientError> {
+        read_json(self.request("GET", "/v1/presence").call().map_err(error)?)
     }
 
     /// `POST /v1/refresh`: have the server re-read its sources. Needed only

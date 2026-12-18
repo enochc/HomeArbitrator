@@ -36,6 +36,31 @@ export struct RoomItem {
     name: string,
     devices: int,
     active: int,
+    // Who the room scanners place here, comma separated; empty for nobody.
+    people: string,
+}
+
+// What one scanner last heard from a phone.
+export struct ScannerItem {
+    room: string,
+    rssi: int,
+    age-s: int,
+    fresh: bool,
+}
+
+// One tracked phone in "Who's where".
+export struct PersonItem {
+    // The person's name, or the phone's beacon id before it has one.
+    name: string,
+    named: bool,
+    beacon: string,
+    // The scanners' room name; empty when nobody has placed them.
+    room: string,
+    // The room matches one of the home's rooms.
+    known-room: bool,
+    // Seconds since any scanner heard the phone; -1 when none has.
+    heard-s: int,
+    scanners: [ScannerItem],
 }
 
 export struct FloorItem {
@@ -66,6 +91,23 @@ export global Labels {
     }
     public pure function floor(name: string) -> string {
         return name == "" ? @tr("Other rooms") : name;
+    }
+
+    // "12 s ago", "4 min ago", "3 h ago".
+    public pure function ago(s: int) -> string {
+        if s < 60 { return @tr("{} s ago", s); }
+        if s < 3600 { return @tr("{} min ago", Math.floor(s / 60)); }
+        return @tr("{} h ago", Math.floor(s / 3600));
+    }
+
+    public pure function presence-note(code: string) -> string {
+        if code == "" { return ""; }
+        if code == "presence_off" { return @tr("Room presence isn't set up on the server. Add ARB_MEATHANDLER_URL and ARB_MEATHANDLER_TOKEN to Arbitrator's env, or re-run scripts/arbitrator-deploy.sh."); }
+        if code == "server_outdated" { return @tr("The server is older than this app. Update Arbitrator on the Pi with scripts/arbitrator-deploy.sh."); }
+        if code == "source_unreachable" { return @tr("Arbitrator can't reach MeatHandler, which tracks the room scanners."); }
+        if code == "auth_failed" { return @tr("MeatHandler didn't accept Arbitrator's token (ARB_MEATHANDLER_TOKEN should match MH_VOICE_TOKEN)."); }
+        if code == "network" { return @tr("Can't reach the server."); }
+        return @tr("Couldn't get room presence ({}).", code);
     }
 
     public pure function temp(v: float) -> string {
@@ -337,20 +379,28 @@ export component RoomRow inherits Rectangle {
     in property <RoomItem> room;
     in property <bool> selected;
     callback clicked();
-    height: 38px;
+    height: room.people != "" ? 52px : 38px;
     border-radius: 8px;
     background: selected ? Theme.surface-alt : touch.has-hover ? Theme.surface : transparent;
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
         spacing: 8px;
-        Text {
-            text: Labels.room(room.name);
-            color: selected ? Theme.text : Theme.muted;
-            font-size: 14px;
-            vertical-alignment: center;
-            overflow: elide;
+        VerticalLayout {
             horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: Labels.room(room.name);
+                color: selected ? Theme.text : Theme.muted;
+                font-size: 14px;
+                overflow: elide;
+            }
+            if room.people != "": Text {
+                text: "● " + room.people;
+                color: Theme.accent;
+                font-size: 12px;
+                overflow: elide;
+            }
         }
         if room.active > 0: Text {
             text: room.active;
@@ -367,17 +417,95 @@ export component RoomChip inherits Rectangle {
     in property <bool> selected;
     callback clicked();
     height: 34px;
-    width: label.preferred-width + 28px;
+    width: 14px + name.preferred-width + (room.people != "" ? 6px + who.preferred-width : 0px) + 14px;
     border-radius: self.height / 2;
     background: selected ? Theme.accent.with-alpha(0.25) : Theme.surface;
     border-width: 1px;
     border-color: selected ? Theme.accent : Theme.border;
-    label := Text {
+    name := Text {
+        x: 14px;
+        height: parent.height;
         text: room.active > 0 ? @tr("{} · {}", Labels.room(room.name), room.active) : Labels.room(room.name);
         color: Theme.text;
         font-size: 14px;
         vertical-alignment: center;
-        horizontal-alignment: center;
+    }
+    who := Text {
+        x: name.x + name.preferred-width + 6px;
+        height: parent.height;
+        visible: room.people != "";
+        text: "● " + room.people;
+        color: Theme.accent;
+        font-size: 13px;
+        vertical-alignment: center;
     }
     TouchArea { clicked => { root.clicked(); } }
+}
+
+// One person in "Who's where": where they are, when a scanner last heard
+// them, and every scanner's reading, so a quiet scanner stands out.
+export component PersonCard inherits Rectangle {
+    in property <PersonItem> person;
+    background: Theme.surface-alt;
+    border-radius: 10px;
+    height: card.preferred-height;
+    card := VerticalLayout {
+        padding: 12px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: person.named ? person.name : @tr("Phone {}", person.beacon);
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: person.room != "" ? person.room : @tr("Not in a room");
+                color: person.room != "" ? Theme.accent : Theme.muted;
+                font-size: 15px;
+            }
+        }
+        // An older MeatHandler sends names and rooms only, with no beacon.
+        if person.beacon != "": Text {
+            text: person.heard-s < 0 ? @tr("Not heard since MeatHandler started") : @tr("Last heard {}", Labels.ago(person.heard-s));
+            color: Theme.muted;
+            font-size: 12px;
+        }
+        if person.room != "" && !person.known-room: Text {
+            text: @tr("No room in the app is called “{}”. Rename the scanner's room or the app's room so they match.", person.room);
+            color: Theme.active;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        for sc in person.scanners: HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: sc.room;
+                color: sc.fresh ? Theme.text : Theme.muted;
+                font-size: 13px;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: @tr("{} dBm", sc.rssi);
+                color: sc.fresh ? Theme.text : Theme.muted;
+                font-size: 13px;
+            }
+            Text {
+                width: 90px;
+                horizontal-alignment: right;
+                text: sc.fresh ? @tr("now") : Labels.ago(sc.age-s);
+                color: sc.fresh ? Theme.accent : Theme.muted;
+                font-size: 13px;
+            }
+        }
+        if person.scanners.length == 0 && person.heard-s >= 0: Text {
+            text: @tr("No scanner readings yet.");
+            color: Theme.muted;
+            font-size: 12px;
+        }
+    }
 }

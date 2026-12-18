@@ -3,12 +3,13 @@
 //! blocks the UI thread (Android kills apps that stall the main looper).
 //!
 //! Traffic stays minimal: the home is fetched when the app opens and when the
-//! person asks, with an ETag so an unchanged home costs a `304`. Nothing polls.
+//! person asks, with an ETag so an unchanged home costs a `304`. Room presence
+//! comes along with each of those loads (one small request). Nothing polls.
 
 use std::sync::mpsc::{channel, Sender};
 use std::thread;
 
-use arbitrator_api::{ActionRequest, Device, DevicePatch, Duplicate, Home};
+use arbitrator_api::{ActionRequest, Device, DevicePatch, Duplicate, Home, Presence};
 
 use crate::client::{Client, HomeReply};
 use crate::secrets::Login;
@@ -37,6 +38,9 @@ pub enum Event {
     /// The home was already current.
     Unchanged,
     Device(Box<Device>),
+    /// Who is in which room, or the machine code saying why that is unknown.
+    /// Never shown in the error banner: the rest of the app works without it.
+    Presence(Result<Presence, String>),
     /// A machine code from [`crate::client::ClientError`].
     Error(String),
 }
@@ -124,5 +128,9 @@ fn load(client: Option<&Client>, etag: &mut Option<String>, emit: &impl Fn(Event
         }
         HomeReply::Unchanged => emit(Event::Unchanged),
     }
+    emit(Event::Presence(client.presence().map_err(|e| {
+        log::info!("no room presence: {}", e.code);
+        e.code
+    })));
     Ok(())
 }

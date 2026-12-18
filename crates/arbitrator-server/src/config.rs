@@ -125,6 +125,11 @@ impl Config {
             assist: var("ARB_HA_ASSIST").is_none_or(|v| v != "0"),
             weather_entity: var("ARB_WEATHER_ENTITY"),
             keep_warm: var("ARB_LLM_WARM").is_none_or(|v| v != "0"),
+            // ARB_MEATHANDLER_URL + ARB_MEATHANDLER_TOKEN (MeatHandler's
+            // MH_VOICE_TOKEN): where GET /v1/presence asks who is in which room.
+            presence: var("ARB_MEATHANDLER_URL").zip(var("ARB_MEATHANDLER_TOKEN")).map(|(url, token)| {
+                crate::presence::PresenceSource { url: url.trim_end_matches('/').to_string(), token }
+            }),
         };
         Ok(Config {
             db_path: var("ARB_DB").unwrap_or_else(|| "arbitrator.db".into()),
