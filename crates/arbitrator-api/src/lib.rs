@@ -257,6 +257,14 @@ pub struct Presence {
     pub changes: Vec<RoomChange>,
 }
 
+/// `POST /v1/presence/room`: "this person is in this room", when the
+/// scanners got it wrong. `room` is a scanner room name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresenceRoom {
+    pub beacon: String,
+    pub room: String,
+}
+
 /// One scanner's last report.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScannerStatus {

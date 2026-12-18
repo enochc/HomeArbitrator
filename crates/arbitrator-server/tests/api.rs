@@ -2,13 +2,14 @@
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use arbitrator_api::{Home, RefreshReport};
 use arbitrator_connectors::{Connector, ConnectorError};
 use arbitrator_core::{
-    clients, db, Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, Discovery, EntityState, Outcome,
+    clients, db, Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, Discovery, EntityState, LayoutChange,
+    Outcome,
 };
 use arbitrator_server::{router, App};
 use async_trait::async_trait;
@@ -21,6 +22,8 @@ use tower::ServiceExt;
 
 struct Fake {
     down: AtomicBool,
+    /// Room and floor changes written back, in order.
+    layout: Mutex<Vec<LayoutChange>>,
 }
 
 #[async_trait]
@@ -54,12 +57,16 @@ impl Connector for Fake {
     async fn execute(&self, _: &Action) -> Result<Outcome, ConnectorError> {
         Err(ConnectorError::Unsupported)
     }
+    async fn change_layout(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
+        self.layout.lock().unwrap().push(change.clone());
+        Ok(matches!(change, LayoutChange::CreateFloor { .. }).then(|| "top".to_string()))
+    }
 }
 
 fn setup() -> (Router, Arc<App>, Arc<Fake>, String) {
     let conn = db::open_in_memory().unwrap();
     let token = clients::add_client(&conn, "test", 0).unwrap();
-    let fake = Arc::new(Fake { down: AtomicBool::new(false) });
+    let fake = Arc::new(Fake { down: AtomicBool::new(false), layout: Mutex::new(Vec::new()) });
     let app = App::new(conn, vec![fake.clone() as Arc<dyn Connector>], 30, Default::default()).unwrap();
     (router(app.clone()), app, fake, token)
 }
@@ -250,4 +257,50 @@ async fn presence_comes_from_meathandler() {
     let request = served.join().unwrap();
     assert!(request.starts_with("GET /api/voice/presence?all=1 "));
     assert!(request.to_lowercase().contains("authorization: bearer mh-secret"));
+}
+
+#[tokio::test]
+async fn room_and_floor_edits_are_written_back_to_the_source() {
+    let (r, app, fake, token) = setup();
+    app.refresh().await.unwrap();
+    let home: Home = body(r.clone().oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap()).await;
+    let room = home.rooms[0].id;
+
+    // A floor made in Arbitrator is created in the source when a room goes on it.
+    let res = r
+        .clone()
+        .oneshot(json_req("POST", "/v1/floors", &token, serde_json::json!({ "name": "Upstairs", "level": 1 })))
+        .await
+        .unwrap();
+    let floor: arbitrator_api::Floor = body(res).await;
+    let res = r
+        .clone()
+        .oneshot(json_req("PATCH", &format!("/v1/rooms/{room}"), &token, serde_json::json!({ "floor_id": floor.id, "name": "Loft" })))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    // Reordering then goes to the floor the source now knows.
+    let res = r
+        .clone()
+        .oneshot(json_req("PATCH", &format!("/v1/floors/{}", floor.id), &token, serde_json::json!({ "level": 2 })))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = r
+        .oneshot(json_req("PATCH", &format!("/v1/rooms/{room}"), &token, serde_json::json!({ "floor_id": null })))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let sent = fake.layout.lock().unwrap().clone();
+    assert_eq!(
+        sent,
+        vec![
+            LayoutChange::RenameArea { area: "k".into(), name: "Loft".into() },
+            LayoutChange::CreateFloor { name: "Upstairs".into(), level: Some(1) },
+            LayoutChange::AreaFloor { area: "k".into(), floor: Some("top".into()) },
+            LayoutChange::UpdateFloor { floor: "top".into(), name: None, level: Some(2) },
+            LayoutChange::AreaFloor { area: "k".into(), floor: None },
+        ]
+    );
 }

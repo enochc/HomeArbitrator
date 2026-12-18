@@ -747,6 +747,8 @@ export component AppWindow inherits Window {
     callback set-room-floor(int, int);
     callback move-floor(int, bool);
     callback add-floor(int, string);
+    // "This person (beacon) is in this scanner room."
+    callback set-presence-room(string, string);
     callback dismiss(int, int);
     callback live-changed();
     callback poll-presence-now();
@@ -1099,7 +1101,11 @@ export component AppWindow inherits Window {
                     list := VerticalLayout {
                         spacing: 8px;
                         alignment: start;
-                        for p in root.people: PersonCard { person: p; }
+                        for p in root.people: PersonCard {
+                            person: p;
+                            busy: root.busy;
+                            here(beacon, room) => { root.set-presence-room(beacon, room); }
+                        }
                         if root.presence-note == "" || root.scanners.length > 0: Text {
                             text: @tr("Scanners");
                             color: Theme.text;

@@ -7,6 +7,7 @@
 //! polls. Clients still pull; nothing is pushed to the phone.
 
 pub mod config;
+pub mod layout;
 pub mod presence;
 pub mod push;
 pub mod voice;
@@ -150,6 +151,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/facts", get(get_facts).put(put_facts))
         .route("/v1/push/traffic", get(push::get_traffic))
         .route("/v1/presence", get(presence::get_presence))
+        .route("/v1/presence/room", post(presence::post_room))
         .merge(voice::routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
     Router::new().route("/v1/health", get(|| async { "ok" })).merge(authed).with_state(app)
@@ -230,7 +232,7 @@ fn internal(e: impl std::fmt::Display) -> Response {
     error(StatusCode::INTERNAL_SERVER_ERROR, codes::INTERNAL)
 }
 
-fn bad_body(e: JsonRejection) -> Response {
+pub(crate) fn bad_body(e: JsonRejection) -> Response {
     tracing::debug!("bad request body: {e}");
     error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST)
 }
@@ -402,8 +404,12 @@ async fn patch_room(
         Ok(b) => b,
         Err(e) => return bad_body(e),
     };
+    let sent = p.clone();
     match app.db(move |c| Ok(edit::patch_room(c, id, &p))).await {
-        Ok(Ok(r)) => Json(r).into_response(),
+        Ok(Ok(r)) => {
+            layout::room_changed(&app, id, &sent).await;
+            Json(r).into_response()
+        }
         Ok(Err(e)) => edit_error(e),
         Err(e) => internal(e),
     }
@@ -432,8 +438,12 @@ async fn patch_floor(
         Ok(b) => b,
         Err(e) => return bad_body(e),
     };
+    let sent = p.clone();
     match app.db(move |c| Ok(edit::patch_floor(c, id, &p))).await {
-        Ok(Ok(f)) => Json(f).into_response(),
+        Ok(Ok(f)) => {
+            layout::floor_changed(&app, id, &sent).await;
+            Json(f).into_response()
+        }
         Ok(Err(e)) => edit_error(e),
         Err(e) => internal(e),
     }

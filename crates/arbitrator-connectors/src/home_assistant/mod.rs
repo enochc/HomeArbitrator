@@ -16,7 +16,7 @@ mod ws;
 
 use std::{collections::HashMap, time::Duration};
 
-use arbitrator_core::{Action, Discovery, EntityState, Outcome, SourceTraffic, StateChange, TrafficCounter};
+use arbitrator_core::{Action, Discovery, EntityState, LayoutChange, Outcome, SourceTraffic, StateChange, TrafficCounter};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -45,6 +45,9 @@ pub struct Config {
     /// Integrations (registry `platform`) whose entities are left out, in
     /// discovery and in push. Empty means [`DEFAULT_IGNORE_PLATFORMS`].
     pub ignore_platforms: Vec<String>,
+    /// Write room and floor changes made in Arbitrator back to Home
+    /// Assistant's area and floor registries.
+    pub write_layout: bool,
 }
 
 pub struct HomeAssistant {
@@ -130,6 +133,19 @@ impl HomeAssistant {
         res.map(|_| Outcome { ok: true })
     }
 
+    async fn change_layout_inner(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
+        let msg = layout_command(change);
+        let mut s = ws::Session::connect(&self.ws_url(), &self.cfg.token).await?;
+        let res = s.request(msg).await;
+        s.close().await;
+        let res = res?;
+        Ok(match change {
+            // `{"floor_id": "basement", "name": ..., "level": ...}`
+            LayoutChange::CreateFloor { .. } => res.get("floor_id").and_then(Value::as_str).map(str::to_string),
+            _ => None,
+        })
+    }
+
     async fn subscribe_inner(&self, tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
         let mut s = tokio::time::timeout(TIMEOUT, ws::Session::connect(&self.ws_url(), &self.cfg.token))
             .await
@@ -166,6 +182,31 @@ impl HomeAssistant {
     }
 }
 
+/// The registry command for one layout change.
+pub fn layout_command(change: &LayoutChange) -> Value {
+    match change {
+        LayoutChange::AreaFloor { area, floor } => {
+            json!({ "type": "config/area_registry/update", "area_id": area, "floor_id": floor })
+        }
+        LayoutChange::RenameArea { area, name } => {
+            json!({ "type": "config/area_registry/update", "area_id": area, "name": name })
+        }
+        LayoutChange::CreateFloor { name, level } => {
+            json!({ "type": "config/floor_registry/create", "name": name, "level": level })
+        }
+        LayoutChange::UpdateFloor { floor, name, level } => {
+            let mut m = json!({ "type": "config/floor_registry/update", "floor_id": floor });
+            if let Some(n) = name {
+                m["name"] = json!(n);
+            }
+            if let Some(l) = level {
+                m["level"] = json!(l);
+            }
+            m
+        }
+    }
+}
+
 #[async_trait]
 impl Connector for HomeAssistant {
     fn id(&self) -> &str {
@@ -192,6 +233,15 @@ impl Connector for HomeAssistant {
         self.cfg.push
     }
 
+    async fn change_layout(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
+        if !self.cfg.write_layout {
+            return Err(ConnectorError::Unsupported);
+        }
+        tokio::time::timeout(TIMEOUT, self.change_layout_inner(change))
+            .await
+            .map_err(|_| ConnectorError::Unreachable("timed out".into()))?
+    }
+
     async fn subscribe(&self, tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
         self.subscribe_inner(tx).await
     }
@@ -206,7 +256,7 @@ mod tests {
     use super::*;
 
     fn ha(url: &str) -> HomeAssistant {
-        HomeAssistant::new(Config { id: "ha_main".into(), url: url.into(), token: "t".into(), domains: vec![], push: true, ignore_platforms: vec![] })
+        HomeAssistant::new(Config { id: "ha_main".into(), url: url.into(), token: "t".into(), domains: vec![], push: true, ignore_platforms: vec![], write_layout: true })
     }
 
     #[test]

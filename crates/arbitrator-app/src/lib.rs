@@ -570,6 +570,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
             worker.send(Command::AddFloor { name, house, room: room as i64 });
         }
     });
+    ui.on_set_presence_room({
+        let worker = worker.clone();
+        move |beacon, room| worker.send(Command::SetPresenceRoom { beacon: beacon.to_string(), room: room.to_string() })
+    });
     ui.on_merge({
         let worker = worker.clone();
         move |into, from| worker.send(Command::Merge { into: into as i64, from: from as i64 })

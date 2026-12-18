@@ -8,11 +8,17 @@
 
 use std::{sync::Arc, time::Duration};
 
-use arbitrator_api::{codes, PersonPresence, Presence, RoomChange, ScannerReading, ScannerStatus};
-use axum::{extract::State, http::StatusCode, response::IntoResponse, response::Response, Json};
+use arbitrator_api::{codes, PersonPresence, Presence, PresenceRoom, RoomChange, ScannerReading, ScannerStatus};
+use axum::{
+    extract::{rejection::JsonRejection, State},
+    http::StatusCode,
+    response::IntoResponse,
+    response::Response,
+    Json,
+};
 use serde_json::Value;
 
-use crate::{error, App};
+use crate::{bad_body, error, App};
 
 /// Where MeatHandler answers `GET /api/voice/presence`, and its voice token.
 /// From `ARB_MEATHANDLER_URL` and `ARB_MEATHANDLER_TOKEN` (see config.rs).
@@ -30,6 +36,49 @@ pub async fn get_presence(State(app): State<Arc<App>>) -> Response {
         Ok(Ok(p)) => Json(p).into_response(),
         Ok(Err(code)) => error(StatusCode::BAD_GATEWAY, code),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, codes::INTERNAL),
+    }
+}
+
+/// `POST /v1/presence/room {beacon, room}`: put a person in a room by hand
+/// (MeatHandler's `POST /api/voice/presence/here`). Answers `204`.
+pub async fn post_room(State(app): State<Arc<App>>, body: Result<Json<PresenceRoom>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if req.beacon.trim().is_empty() || req.room.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    let Some(src) = app.voice_config().presence.clone() else {
+        return error(StatusCode::NOT_FOUND, codes::PRESENCE_OFF);
+    };
+    match tokio::task::spawn_blocking(move || set_room(&src, &req)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(code)) => error(StatusCode::BAD_GATEWAY, code),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, codes::INTERNAL),
+    }
+}
+
+fn set_room(src: &PresenceSource, req: &PresenceRoom) -> Result<(), &'static str> {
+    let url = format!("{}/api/voice/presence/here", src.url.trim_end_matches('/'));
+    let body = serde_json::json!({ "beacon": req.beacon.trim(), "room": req.room.trim() });
+    match ureq::post(&url)
+        .timeout(Duration::from_secs(5))
+        .set("Authorization", &format!("Bearer {}", src.token))
+        .set("Content-Type", "application/json")
+        .send_string(&body.to_string())
+    {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(401, _)) => Err(codes::AUTH_FAILED),
+        Err(ureq::Error::Status(s, _)) => {
+            // 404: a MeatHandler from before "I'm here".
+            tracing::warn!(status = s, "presence: MeatHandler refused the room");
+            Err(codes::SOURCE_ERROR)
+        }
+        Err(e) => {
+            tracing::warn!("presence: MeatHandler unreachable: {e}");
+            Err(codes::SOURCE_UNREACHABLE)
+        }
     }
 }
 

@@ -149,6 +149,19 @@ impl TrafficCounter {
     }
 }
 
+/// A room or floor change made in Arbitrator, sent back to the source so the
+/// two stay in step. Ids are the source's own (Home Assistant area and floor ids).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LayoutChange {
+    /// Put an area on a floor, or on none.
+    AreaFloor { area: String, floor: Option<String> },
+    RenameArea { area: String, name: String },
+    /// Make a floor. The connector answers with the new floor's id.
+    CreateFloor { name: String, level: Option<i64> },
+    /// Rename a floor or change its level; `None` keeps that field.
+    UpdateFloor { floor: String, name: Option<String>, level: Option<i64> },
+}
+
 /// One command for one entity, in Arbitrator's action vocabulary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Action {

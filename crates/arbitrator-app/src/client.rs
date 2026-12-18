@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use arbitrator_api::{
-    ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, Room,
-    RoomPatch,
+    ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence,
+    PresenceRoom, Room, RoomPatch,
 };
 
 /// Why a request failed. `code` values are the server's machine codes
@@ -130,6 +130,12 @@ impl Client {
     /// `GET /v1/presence`: who the room scanners place in which room.
     pub fn presence(&self) -> Result<Presence, ClientError> {
         read_json(self.request("GET", "/v1/presence").call().map_err(error)?)
+    }
+
+    /// `POST /v1/presence/room`: "this person is in this room".
+    pub fn set_presence_room(&self, beacon: &str, room: &str) -> Result<(), ClientError> {
+        self.send("POST", "/v1/presence/room", &PresenceRoom { beacon: beacon.into(), room: room.into() })?;
+        Ok(())
     }
 
     /// `POST /v1/refresh`: have the server re-read its sources. Needed only
