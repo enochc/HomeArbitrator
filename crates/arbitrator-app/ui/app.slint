@@ -1,8 +1,8 @@
 import { AboutSlint, Button, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ChangeItem, DeviceItem, DeviceGrid, FloorItem, HiddenItem, HouseItem, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem } from "widgets.slint";
+import { ChangeItem, DebugEventItem, DeviceItem, DeviceGrid, FloorItem, HiddenItem, HouseItem, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar } from "widgets.slint";
 
-export { ChangeItem, DeviceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
+export { ChangeItem, DebugEventItem, DeviceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
 
 // "These two look like one device", with the answer buttons.
 // First "is it one thing?", then which name to keep.
@@ -45,25 +45,509 @@ component DuplicateBanner inherits Rectangle {
     }
 }
 
+component FilterPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 26px;
+    min-width: label.preferred-width + 18px;
+    border-radius: self.height / 2;
+    background: root.active ? Theme.accent.with-alpha(0.24)
+        : touch.pressed ? Theme.border
+        : touch.has-hover ? Theme.surface-alt.brighter(20%)
+        : Theme.surface-alt;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : Theme.border;
+    opacity: root.enabled ? 1 : 0.5;
+    label := Text {
+        text: root.text;
+        color: root.active ? Theme.text : Theme.muted;
+        font-size: 12px;
+        font-weight: root.active ? 600 : 400;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ScannerStatusRow inherits Rectangle {
+    in property <ScannerStatusItem> sc;
+    background: Theme.surface-alt;
+    border-radius: 8px;
+    height: row-layout.preferred-height;
+    row-layout := VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: sc.ago-s <= 15 ? Theme.ok : sc.ago-s <= 60 ? Theme.accent : Theme.muted;
+                }
+            }
+            Text {
+                text: sc.room;
+                color: sc.ago-s <= 60 ? Theme.text : Theme.muted;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Text {
+                text: @tr("{} reports", sc.reports);
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            if sc.delta-reports > 0: Text {
+                text: @tr("(+{})", sc.delta-reports);
+                color: Theme.ok;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                width: 72px;
+                horizontal-alignment: right;
+                text: Labels.ago(sc.ago-s);
+                color: sc.ago-s <= 15 ? Theme.ok : sc.ago-s <= 60 ? Theme.accent : Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: @tr("Last heard {}", sc.who);
+                color: Theme.muted;
+                font-size: 12px;
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                SignalBar {
+                    strength: sc.strength;
+                    fresh: sc.ago-s <= 30;
+                    winner: false;
+                }
+            }
+            Text {
+                text: sc.rssi-text != "" ? sc.rssi-text : @tr("{} dBm", sc.rssi);
+                color: sc.ago-s <= 30 ? Theme.text : Theme.muted;
+                font-size: 12px;
+                min-width: 68px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+        if !sc.known-room: Text {
+            text: @tr("No room in the app is called “{}”.", sc.room);
+            color: Theme.active;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component StatCard inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <color> value-color: Theme.text;
+    background: Theme.surface;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border;
+    height: 58px;
+    horizontal-stretch: 1;
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            color: Theme.muted;
+            font-size: 11px;
+            overflow: elide;
+        }
+        Text {
+            text: root.value;
+            color: root.value-color;
+            font-size: 18px;
+            font-weight: 600;
+            overflow: elide;
+        }
+    }
+}
+
+component DebugEventRow inherits Rectangle {
+    in property <DebugEventItem> item;
+    background: Theme.surface-alt;
+    border-radius: 8px;
+    height: ev-layout.preferred-height;
+    ev-layout := VerticalLayout {
+        padding: 9px;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                width: 48px;
+                height: 18px;
+                border-radius: 4px;
+                background: item.kind == "move" ? Theme.active.with-alpha(0.22)
+                    : item.kind == "scanner" ? Theme.accent.with-alpha(0.22)
+                    : item.kind == "error" ? Theme.danger.with-alpha(0.25)
+                    : Theme.ok.with-alpha(0.22);
+                Text {
+                    text: item.kind == "move" ? @tr("MOVE")
+                        : item.kind == "scanner" ? @tr("SCAN")
+                        : item.kind == "error" ? @tr("ERR")
+                        : @tr("POLL");
+                    color: item.kind == "move" ? Theme.active
+                        : item.kind == "scanner" ? Theme.accent
+                        : item.kind == "error" ? Theme.danger
+                        : Theme.ok;
+                    font-size: 10px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: item.stamp;
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            Text {
+                text: item.summary;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+        }
+        if item.detail != "": Text {
+            text: item.detail;
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component DebugPanel inherits VerticalLayout {
+    in property <bool> narrow;
+    in property <bool> live-active;
+    in property <bool> live-paused;
+    in property <int> poll-interval-s;
+    in property <int> poll-count;
+    in property <int> poll-errors;
+    in property <int> moves-seen;
+    in property <int> last-latency-ms;
+    in property <int> avg-latency-ms;
+    in property <int> last-updated-s;
+    in property <int> people-count;
+    in property <int> active-scanners-count;
+    in property <string> presence-note;
+    in property <string> debug-filter;
+    in property <[PersonItem]> people;
+    in property <[ScannerStatusItem]> scanners;
+    in property <[DebugEventItem]> events;
+
+    callback set-poll-interval(int);
+    callback toggle-pause();
+    callback poll-now();
+    callback clear-log();
+    callback set-filter(string);
+
+    padding: 14px;
+    spacing: 10px;
+
+    // Top live telemetry toolbar.
+    Rectangle {
+        background: Theme.surface;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border;
+        height: toolbar.preferred-height;
+        toolbar := VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    width: 58px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: root.presence-note != "" ? Theme.danger.with-alpha(0.22)
+                        : root.live-active ? Theme.ok.with-alpha(0.22)
+                        : Theme.surface-alt;
+                    Text {
+                        text: root.presence-note != "" ? @tr("WARN")
+                            : root.live-active ? @tr("LIVE")
+                            : @tr("PAUSED");
+                        color: root.presence-note != "" ? Theme.danger
+                            : root.live-active ? Theme.ok
+                            : Theme.muted;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: root.last-updated-s >= 0
+                        ? @tr("{} polls · {} ms (avg {} ms) · updated {}s ago", root.poll-count, root.last-latency-ms, root.avg-latency-ms, root.last-updated-s)
+                        : @tr("Waiting for first presence poll...");
+                    color: Theme.text;
+                    font-size: 13px;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                if !root.narrow: HorizontalLayout {
+                    spacing: 6px;
+                    FilterPill { text: "1s"; active: root.poll-interval-s == 1; clicked => { root.set-poll-interval(1); } }
+                    FilterPill { text: "2s"; active: root.poll-interval-s == 2; clicked => { root.set-poll-interval(2); } }
+                    FilterPill { text: "5s"; active: root.poll-interval-s == 5; clicked => { root.set-poll-interval(5); } }
+                    Pill { text: root.live-paused ? @tr("Resume") : @tr("Pause"); clicked => { root.toggle-pause(); } }
+                    Pill { text: @tr("Poll now"); clicked => { root.poll-now(); } }
+                    Pill { text: @tr("Clear log"); clicked => { root.clear-log(); } }
+                }
+            }
+            if root.narrow: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                FilterPill { text: "1s"; active: root.poll-interval-s == 1; clicked => { root.set-poll-interval(1); } }
+                FilterPill { text: "2s"; active: root.poll-interval-s == 2; clicked => { root.set-poll-interval(2); } }
+                FilterPill { text: "5s"; active: root.poll-interval-s == 5; clicked => { root.set-poll-interval(5); } }
+                Pill { text: root.live-paused ? @tr("Resume") : @tr("Pause"); clicked => { root.toggle-pause(); } }
+                Pill { text: @tr("Poll"); clicked => { root.poll-now(); } }
+                Pill { text: @tr("Clear"); clicked => { root.clear-log(); } }
+            }
+        }
+    }
+
+    if root.presence-note != "": Rectangle {
+        background: Theme.active.with-alpha(0.16);
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Theme.active.with-alpha(0.5);
+        height: warn-txt.preferred-height + 14px;
+        warn-txt := Text {
+            x: 12px;
+            width: parent.width - 24px;
+            text: Labels.presence-note(root.presence-note);
+            color: Theme.text;
+            font-size: 13px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        StatCard { label: @tr("Phones"); value: root.people-count; }
+        StatCard {
+            label: @tr("Active scanners");
+            value: @tr("{}/{}", root.active-scanners-count, root.scanners.length);
+            value-color: root.active-scanners-count > 0 ? Theme.ok : Theme.muted;
+        }
+        StatCard { label: @tr("Moves seen"); value: root.moves-seen; value-color: Theme.accent; }
+        StatCard {
+            label: @tr("Errors");
+            value: root.poll-errors;
+            value-color: root.poll-errors > 0 ? Theme.danger : Theme.muted;
+        }
+    }
+
+    if !root.narrow: HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 12px;
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.surface;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: @tr("Scanners & Signal Margins"); color: Theme.text; font-size: 15px; font-weight: 600; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        if root.scanners.length == 0: Text {
+                            text: @tr("No scanner has reported yet.");
+                            color: Theme.muted;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        for sc in root.scanners: ScannerStatusRow { sc: sc; }
+                        if root.people.length > 0: Text {
+                            text: @tr("Phones");
+                            color: Theme.text;
+                            font-size: 14px;
+                            font-weight: 600;
+                        }
+                        for p in root.people: PersonCard { person: p; }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.surface;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: @tr("Live Presence Feed");
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    FilterPill { text: @tr("All"); active: root.debug-filter == "all"; clicked => { root.set-filter("all"); } }
+                    FilterPill { text: @tr("Moves"); active: root.debug-filter == "move"; clicked => { root.set-filter("move"); } }
+                    FilterPill { text: @tr("Scanners"); active: root.debug-filter == "scanner"; clicked => { root.set-filter("scanner"); } }
+                    FilterPill { text: @tr("Errors"); active: root.debug-filter == "error"; clicked => { root.set-filter("error"); } }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        if root.events.length == 0: Text {
+                            text: @tr("No events matching this filter yet.");
+                            color: Theme.muted;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        for ev in root.events: DebugEventRow { item: ev; }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.narrow: VerticalLayout {
+        vertical-stretch: 1;
+        spacing: 10px;
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.surface;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                Text { text: @tr("Scanners & Signal Margins"); color: Theme.text; font-size: 14px; font-weight: 600; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        for sc in root.scanners: ScannerStatusRow { sc: sc; }
+                        for p in root.people: PersonCard { person: p; }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.surface;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: @tr("Feed");
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    FilterPill { text: @tr("All"); active: root.debug-filter == "all"; clicked => { root.set-filter("all"); } }
+                    FilterPill { text: @tr("Moves"); active: root.debug-filter == "move"; clicked => { root.set-filter("move"); } }
+                    FilterPill { text: @tr("Scanners"); active: root.debug-filter == "scanner"; clicked => { root.set-filter("scanner"); } }
+                    FilterPill { text: @tr("Err"); active: root.debug-filter == "error"; clicked => { root.set-filter("error"); } }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        if root.events.length == 0: Text {
+                            text: @tr("No events matching this filter yet.");
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        for ev in root.events: DebugEventRow { item: ev; }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component Header inherits Rectangle {
     in property <string> title;
     in property <[string]> house-names;
     in property <int> house-index;
     in property <bool> busy;
     in property <bool> settings-open;
+    in property <bool> debug-open;
+    in property <bool> show-debug-button: true;
+    in property <int> people-count;
     callback house-chosen(int);
     callback refresh();
     callback settings();
     callback people();
+    callback debug();
 
+    min-width: 320px;
     height: 56px;
     background: Theme.surface;
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 12px;
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding-left: 14px;
+        padding-right: 10px;
         padding-top: 10px;
         padding-bottom: 10px;
-        spacing: 8px;
+        spacing: 6px;
         Text {
             text: root.title;
             color: Theme.text;
@@ -84,10 +568,15 @@ component Header inherits Rectangle {
             width: 22px;
         }
         if !settings-open: Button {
-            text: @tr("People");
+            text: root.people-count > 0 ? @tr("People ({})", root.people-count) : @tr("People");
             clicked => { root.people(); }
         }
-        if !settings-open: Button {
+        if !settings-open && (root.show-debug-button || root.debug-open): Button {
+            text: root.debug-open ? @tr("Done") : @tr("Debug");
+            primary: root.debug-open;
+            clicked => { root.debug(); }
+        }
+        if !settings-open && !debug-open: Button {
             text: @tr("Refresh");
             enabled: !root.busy;
             clicked => { root.refresh(); }
@@ -200,7 +689,25 @@ export component AppWindow inherits Window {
     in property <[ScannerStatusItem]> scanners;
     in property <[ChangeItem]> changes;
     in-out property <bool> people-open;
-    changed people-open => { root.people-toggled(self.people-open); }
+    changed people-open => { root.live-changed(); }
+
+    // Live presence telemetry & Debug panel state.
+    in-out property <bool> debug-open;
+    changed debug-open => { root.live-changed(); }
+    in-out property <bool> live-paused;
+    changed live-paused => { root.live-changed(); }
+    in-out property <int> poll-interval-s: 5;
+    in-out property <string> debug-filter: "all";
+    in property <bool> live-active;
+    in property <int> poll-count;
+    in property <int> poll-errors;
+    in property <int> moves-seen;
+    in property <int> last-latency-ms;
+    in property <int> avg-latency-ms;
+    in property <int> last-updated-s: -1;
+    in property <int> active-scanners-count;
+    in property <int> people-count;
+    in property <[DebugEventItem]> debug-events;
 
     in-out property <bool> menu-open;
     in property <int> menu-device;
@@ -226,7 +733,11 @@ export component AppWindow inherits Window {
     callback merge(int, int);
     callback rename(int, string);
     callback dismiss(int, int);
-    callback people-toggled(bool);
+    callback live-changed();
+    callback poll-presence-now();
+    callback clear-debug-log();
+    callback set-poll-interval(int);
+    callback set-debug-filter(string);
 
     VerticalLayout {
         Header {
@@ -235,10 +746,20 @@ export component AppWindow inherits Window {
             house-index: root.house-index;
             busy: root.busy;
             settings-open: root.settings-open;
+            debug-open: root.debug-open;
+            show-debug-button: root.width >= 380px;
+            people-count: root.people-count;
             house-chosen(i) => { root.select-house(i); }
             refresh => { root.refresh(); }
-            settings => { root.settings-open = !root.settings-open; }
+            settings => {
+                if !root.settings-open { root.debug-open = false; }
+                root.settings-open = !root.settings-open;
+            }
             people => { root.people-open = true; }
+            debug => {
+                root.settings-open = false;
+                root.debug-open = !root.debug-open;
+            }
         }
 
         if error-code != "": Rectangle {
@@ -273,7 +794,34 @@ export component AppWindow inherits Window {
                 refresh-sources => { root.refresh-sources(); }
             }
 
-            if !settings-open && !loaded: Text {
+            if !settings-open && debug-open: DebugPanel {
+                width: parent.width;
+                height: parent.height;
+                narrow: root.narrow;
+                live-active: root.live-active;
+                live-paused: root.live-paused;
+                poll-interval-s: root.poll-interval-s;
+                poll-count: root.poll-count;
+                poll-errors: root.poll-errors;
+                moves-seen: root.moves-seen;
+                last-latency-ms: root.last-latency-ms;
+                avg-latency-ms: root.avg-latency-ms;
+                last-updated-s: root.last-updated-s;
+                people-count: root.people-count;
+                active-scanners-count: root.active-scanners-count;
+                presence-note: root.presence-note;
+                debug-filter: root.debug-filter;
+                people: root.people;
+                scanners: root.scanners;
+                events: root.debug-events;
+                set-poll-interval(s) => { root.set-poll-interval(s); }
+                toggle-pause => { root.live-paused = !root.live-paused; }
+                poll-now => { root.poll-presence-now(); }
+                clear-log => { root.clear-debug-log(); }
+                set-filter(f) => { root.set-debug-filter(f); }
+            }
+
+            if !settings-open && !debug-open && !loaded: Text {
                 width: parent.width;
                 height: parent.height;
                 text: root.busy ? @tr("Loading your home…") : @tr("Nothing to show yet.");
@@ -282,7 +830,7 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
             }
 
-            if !settings-open && loaded && narrow: VerticalLayout {
+            if !settings-open && !debug-open && loaded && narrow: VerticalLayout {
                 width: parent.width;
                 height: parent.height;
                 Flickable {
@@ -324,7 +872,7 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if !settings-open && loaded && !narrow: HorizontalLayout {
+            if !settings-open && !debug-open && loaded && !narrow: HorizontalLayout {
                 width: parent.width;
                 height: parent.height;
                 Rectangle {
@@ -410,7 +958,7 @@ export component AppWindow inherits Window {
         background: #000000a0;
         TouchArea { clicked => { root.people-open = false; } }
         Rectangle {
-            width: Math.min(parent.width - 32px, 460px);
+            width: Math.min(parent.width - 32px, 640px);
             height: Math.min(parent.height - 48px, people-layout.preferred-height);
             background: Theme.surface;
             border-radius: Theme.radius;
@@ -430,22 +978,78 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
-                    Text {
-                        text: @tr("Live");
-                        color: Theme.accent;
-                        font-size: 12px;
-                        vertical-alignment: center;
+                    Button {
+                        text: @tr("Debug");
+                        clicked => {
+                            root.people-open = false;
+                            root.settings-open = false;
+                            root.debug-open = true;
+                        }
                     }
                     Button {
                         text: @tr("Close");
                         clicked => { root.people-open = false; }
                     }
                 }
-                if root.presence-note != "": Text {
-                    text: Labels.presence-note(root.presence-note);
-                    color: Theme.muted;
-                    font-size: 13px;
-                    wrap: word-wrap;
+                VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: root.presence-note != "" ? Theme.danger
+                                    : root.live-active ? Theme.ok
+                                    : Theme.muted;
+                            }
+                        }
+                        Text {
+                            text: root.live-active
+                                ? (root.last-updated-s >= 0
+                                    ? @tr("Live ({}s) · #{} · {} ms · {}s ago", root.poll-interval-s, root.poll-count, root.last-latency-ms, root.last-updated-s)
+                                    : @tr("Live ({}s) · polling...", root.poll-interval-s))
+                                : @tr("Paused");
+                            color: root.live-active ? Theme.text : Theme.muted;
+                            font-size: 12px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        if !root.narrow: HorizontalLayout {
+                            spacing: 6px;
+                            FilterPill { text: "2s"; active: root.poll-interval-s == 2; clicked => { root.set-poll-interval(2); } }
+                            FilterPill { text: "5s"; active: root.poll-interval-s == 5; clicked => { root.set-poll-interval(5); } }
+                            Pill { text: root.live-paused ? @tr("Resume") : @tr("Pause"); clicked => { root.live-paused = !root.live-paused; } }
+                            Pill { text: @tr("Now"); clicked => { root.poll-presence-now(); } }
+                        }
+                    }
+                    if root.narrow: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        FilterPill { text: "2s"; active: root.poll-interval-s == 2; clicked => { root.set-poll-interval(2); } }
+                        FilterPill { text: "5s"; active: root.poll-interval-s == 5; clicked => { root.set-poll-interval(5); } }
+                        Pill { text: root.live-paused ? @tr("Resume") : @tr("Pause"); clicked => { root.live-paused = !root.live-paused; } }
+                        Pill { text: @tr("Now"); clicked => { root.poll-presence-now(); } }
+                    }
+                }
+                if root.presence-note != "": Rectangle {
+                    background: Theme.active.with-alpha(0.16);
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.active.with-alpha(0.5);
+                    height: modal-warn.preferred-height + 12px;
+                    modal-warn := Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: Labels.presence-note(root.presence-note);
+                        color: Theme.text;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
                 }
                 if root.presence-note == "" && root.people.length == 0: Text {
                     text: @tr("No phones tracked yet. A phone shows up once a room scanner hears its HomeVoice beacon.");
@@ -467,13 +1071,13 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         alignment: start;
                         for p in root.people: PersonCard { person: p; }
-                        if root.presence-note == "": Text {
+                        if root.presence-note == "" || root.scanners.length > 0: Text {
                             text: @tr("Scanners");
                             color: Theme.text;
                             font-size: 15px;
                             font-weight: 600;
                         }
-                        if root.presence-note == "": Text {
+                        if root.presence-note == "" || root.scanners.length > 0: Text {
                             text: root.scanners.length == 0
                                 ? @tr("No scanner has reported since MeatHandler started. A scanner reports only while it hears a HomeVoice phone.")
                                 : @tr("A scanner missing here has not reached MeatHandler since it started.");
@@ -481,42 +1085,7 @@ export component AppWindow inherits Window {
                             font-size: 12px;
                             wrap: word-wrap;
                         }
-                        for sc in root.scanners: VerticalLayout {
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text {
-                                    text: sc.room;
-                                    color: sc.ago-s <= 30 ? Theme.text : Theme.muted;
-                                    font-size: 13px;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-                                Text {
-                                    text: @tr("{} reports", sc.reports);
-                                    color: Theme.muted;
-                                    font-size: 13px;
-                                }
-                                Text {
-                                    width: 90px;
-                                    horizontal-alignment: right;
-                                    text: sc.ago-s <= 30 ? @tr("now") : Labels.ago(sc.ago-s);
-                                    color: sc.ago-s <= 30 ? Theme.accent : Theme.muted;
-                                    font-size: 13px;
-                                }
-                            }
-                            Text {
-                                text: @tr("Last heard {} at {} dBm", sc.who, sc.rssi);
-                                color: Theme.muted;
-                                font-size: 12px;
-                                overflow: elide;
-                            }
-                            if !sc.known-room: Text {
-                                text: @tr("No room in the app is called “{}”.", sc.room);
-                                color: Theme.active;
-                                font-size: 12px;
-                                wrap: word-wrap;
-                            }
-                        }
+                        for sc in root.scanners: ScannerStatusRow { sc: sc; }
                         if root.changes.length > 0: Text {
                             text: @tr("Recent moves");
                             color: Theme.text;

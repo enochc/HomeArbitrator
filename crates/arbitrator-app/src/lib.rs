@@ -3,6 +3,7 @@
 //! the Slint UI adapts from phone width to desktop width.
 
 pub mod client;
+pub mod debug;
 #[doc(hidden)]
 pub mod sample;
 pub mod secrets;
@@ -11,6 +12,7 @@ pub mod worker;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use arbitrator_api::{ActionRequest, DevicePatch, Duplicate, Home, Presence};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -25,11 +27,7 @@ slint::include_modules!();
 /// `ARB_APP_SERVER` (see build.rs); empty when that is unset.
 pub const DEFAULT_SERVER: &str = env!("ARB_APP_SERVER");
 
-/// How often presence refreshes while the People panel is open.
-const LIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// What is on screen: the last home the server sent and the person's choices.
-#[derive(Default)]
 pub struct Screen {
     pub home: Option<Home>,
     pub house: Option<i64>,
@@ -39,13 +37,110 @@ pub struct Screen {
     pub presence: Option<Presence>,
     /// Why presence is missing (a machine code); empty when it loaded.
     pub presence_note: String,
+    /// Live poll telemetry, per-poll deltas, and bounded debug event feed.
+    pub telemetry: debug::PresenceTelemetry,
+    pub debug_filter: String,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self {
+            home: None,
+            house: None,
+            room: None,
+            duplicates: Vec::new(),
+            presence: None,
+            presence_note: String::new(),
+            telemetry: debug::PresenceTelemetry::new(),
+            debug_filter: "all".into(),
+        }
+    }
 }
 
 impl Screen {
+    /// Update only presence, scanner, and debug telemetry UI models without
+    /// rebuilding device tiles or open device menus.
+    pub fn render_presence(&self, ui: &AppWindow) {
+        let by_room = match (&self.home, &self.presence) {
+            (Some(home), Some(p)) => view::people_by_room(home, p),
+            _ => Default::default(),
+        };
+        let here = |id: i64| by_room.get(&id).map(|n| n.join(", ")).unwrap_or_default();
+        if let Some(home) = &self.home {
+            let house = view::current_house(home, self.house);
+            let floors = view::floors(home, house);
+            ui.set_floors(model(floors.iter().map(|f| FloorItem {
+                name: f.name.as_str().into(),
+                rooms: model(f.rooms.iter().map(|r| RoomItem {
+                    id: r.id as i32,
+                    name: r.name.as_str().into(),
+                    devices: r.devices as i32,
+                    active: r.active as i32,
+                    people: here(r.id).into(),
+                })),
+            })));
+            let room = self.room.unwrap_or(view::NO_ROOM);
+            ui.set_room_people(here(room).into());
+        } else {
+            ui.set_room_people("".into());
+        }
+
+        let p = self.presence.as_ref();
+        ui.set_people(model(
+            self.presence
+                .iter()
+                .flat_map(view::people_list)
+                .map(|person| person_item(self.home.as_ref(), person, &self.telemetry)),
+        ));
+        ui.set_people_count(p.map(|p| p.people.len() as i32).unwrap_or(0));
+        ui.set_presence_note(self.presence_note.as_str().into());
+        ui.set_scanners(model(p.into_iter().flat_map(|p| &p.scanners).map(|s| {
+            let delta_reports = self
+                .telemetry
+                .scanner_delta(&s.room)
+                .map(|d| d.reports_delta.min(i32::MAX as u64) as i32)
+                .unwrap_or(0);
+            ScannerStatusItem {
+                room: s.room.as_str().into(),
+                ago_s: s.last_report_s.min(i32::MAX as u64) as i32,
+                reports: s.reports.min(i32::MAX as u64) as i32,
+                delta_reports,
+                who: s.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| s.beacon.clone()).into(),
+                rssi: s.rssi.round() as i32,
+                rssi_text: format!("{:.1} dBm", s.rssi).into(),
+                strength: debug::rssi_strength(s.rssi),
+                known_room: self.home.as_ref().is_none_or(|h| view::match_room(h, &s.room).is_some()),
+            }
+        })));
+        ui.set_active_scanners_count(p.map(debug::active_scanners).unwrap_or(0) as i32);
+        ui.set_changes(model(p.into_iter().flat_map(|p| &p.changes).map(|c| ChangeItem {
+            ago_s: c.ago_s.min(i32::MAX as u64) as i32,
+            who: c.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| c.beacon.clone()).into(),
+            from: c.from.as_deref().unwrap_or("").into(),
+            to: c.to.as_deref().unwrap_or("").into(),
+        })));
+
+        ui.set_debug_filter(self.debug_filter.as_str().into());
+        ui.set_poll_count(self.telemetry.polls.min(i32::MAX as u64) as i32);
+        ui.set_poll_errors(self.telemetry.errors.min(i32::MAX as u64) as i32);
+        ui.set_moves_seen(self.telemetry.moves_seen.min(i32::MAX as u64) as i32);
+        ui.set_last_latency_ms(self.telemetry.last_latency_ms.min(i32::MAX as u32) as i32);
+        ui.set_avg_latency_ms(self.telemetry.avg_latency_ms().min(i32::MAX as u32) as i32);
+        ui.set_last_updated_s(self.telemetry.last_ok_ago_s(Instant::now()));
+        ui.set_debug_events(model(self.telemetry.filtered_events(&self.debug_filter).into_iter().map(|e| DebugEventItem {
+            seq: e.seq.min(i32::MAX as u64) as i32,
+            stamp: e.stamp.as_str().into(),
+            kind: e.kind.as_str().into(),
+            summary: e.summary.as_str().into(),
+            detail: e.detail.as_str().into(),
+        })));
+    }
+
     /// Push the current state into the window's models.
     pub fn render(&mut self, ui: &AppWindow) {
         let Some(home) = &self.home else {
             ui.set_loaded(false);
+            self.render_presence(ui);
             return;
         };
         let house = view::current_house(home, self.house);
@@ -56,39 +151,7 @@ impl Screen {
         ui.set_houses(model(home.houses.iter().map(|h| HouseItem { id: h.id as i32, name: h.name.as_str().into() })));
         ui.set_house_names(model(home.houses.iter().map(|h| SharedString::from(h.name.as_str()))));
         ui.set_house_index(home.houses.iter().position(|h| h.id == house).unwrap_or(0) as i32);
-        let by_room = self.presence.as_ref().map(|p| view::people_by_room(home, p)).unwrap_or_default();
-        let here = |id: i64| by_room.get(&id).map(|n| n.join(", ")).unwrap_or_default();
-        ui.set_floors(model(floors.iter().map(|f| FloorItem {
-            name: f.name.as_str().into(),
-            rooms: model(f.rooms.iter().map(|r| RoomItem {
-                id: r.id as i32,
-                name: r.name.as_str().into(),
-                devices: r.devices as i32,
-                active: r.active as i32,
-                people: here(r.id).into(),
-            })),
-        })));
         let room = self.room.unwrap_or(view::NO_ROOM);
-        ui.set_room_people(here(room).into());
-        ui.set_people(model(
-            self.presence.iter().flat_map(view::people_list).map(|p| person_item(home, p)),
-        ));
-        ui.set_presence_note(self.presence_note.as_str().into());
-        let p = self.presence.as_ref();
-        ui.set_scanners(model(p.into_iter().flat_map(|p| &p.scanners).map(|s| ScannerStatusItem {
-            room: s.room.as_str().into(),
-            ago_s: s.last_report_s.min(i32::MAX as u64) as i32,
-            reports: s.reports.min(i32::MAX as u64) as i32,
-            who: s.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| s.beacon.clone()).into(),
-            rssi: s.rssi.round() as i32,
-            known_room: view::match_room(home, &s.room).is_some(),
-        })));
-        ui.set_changes(model(p.into_iter().flat_map(|p| &p.changes).map(|c| ChangeItem {
-            ago_s: c.ago_s.min(i32::MAX as u64) as i32,
-            who: c.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| c.beacon.clone()).into(),
-            from: c.from.as_deref().unwrap_or("").into(),
-            to: c.to.as_deref().unwrap_or("").into(),
-        })));
         ui.set_room_id(room as i32);
         let title = floors.iter().flat_map(|f| &f.rooms).find(|r| r.id == room).map(|r| r.name.clone()).unwrap_or_default();
         ui.set_room_title(title.into());
@@ -110,6 +173,7 @@ impl Screen {
         ui.set_hidden_devices(model(
             view::hidden(home).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
         ));
+        self.render_presence(ui);
         // Keep an open device menu current (a route change reloads the home).
         if ui.get_menu_open() {
             self.open_menu(ui, ui.get_menu_device() as i64);
@@ -146,19 +210,44 @@ fn model<T: Clone + 'static>(items: impl Iterator<Item = T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(items.collect::<Vec<T>>())))
 }
 
-fn person_item(home: &Home, p: &arbitrator_api::PersonPresence) -> PersonItem {
+fn person_item(
+    home: Option<&Home>,
+    p: &arbitrator_api::PersonPresence,
+    telemetry: &debug::PresenceTelemetry,
+) -> PersonItem {
+    let label = view::person_label(p);
+    let metrics = debug::person_signal_metrics(p);
+    let margin_text = match (metrics.lead_db, &metrics.runner_up) {
+        (Some(lead), Some(other)) if metrics.flapping_risk => {
+            format!("Lead +{lead:.1} dB over {other} (close margin)")
+        }
+        (Some(lead), Some(other)) => format!("Lead +{lead:.1} dB over {other}"),
+        _ => String::new(),
+    };
     PersonItem {
-        name: view::person_label(p).into(),
+        name: label.as_str().into(),
         named: p.name.as_deref().is_some_and(|n| !n.is_empty()),
         beacon: p.beacon.as_str().into(),
         room: p.room.as_deref().unwrap_or("").into(),
-        known_room: p.room.as_deref().and_then(|r| view::match_room(home, r)).is_some(),
+        known_room: p.room.as_deref().is_some_and(|r| home.is_none_or(|h| view::match_room(h, r).is_some())),
+        margin_text: margin_text.into(),
+        flapping_risk: metrics.flapping_risk,
         heard_s: p.last_heard_s.map(|s| s.min(i32::MAX as u64) as i32).unwrap_or(-1),
-        scanners: model(p.scanners.iter().map(|s| ScannerItem {
-            room: s.room.as_str().into(),
-            rssi: s.rssi.round() as i32,
-            age_s: s.age_s.min(i32::MAX as u64) as i32,
-            fresh: s.fresh,
+        scanners: model(p.scanners.iter().map(|s| {
+            let delta_text = telemetry
+                .reading_delta(&p.beacon, &label, &s.room)
+                .map(|d| format!("{d:+.1}"))
+                .unwrap_or_default();
+            ScannerItem {
+                room: s.room.as_str().into(),
+                rssi: s.rssi.round() as i32,
+                rssi_text: format!("{:.1} dBm", s.rssi).into(),
+                delta_text: delta_text.into(),
+                strength: debug::rssi_strength(s.rssi),
+                winner: p.room.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(&s.room)),
+                age_s: s.age_s.min(i32::MAX as u64) as i32,
+                fresh: s.fresh,
+            }
         })),
     }
 }
@@ -236,19 +325,106 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let worker = worker.clone();
         move || worker.send(Command::Load)
     });
-    // While People is open, presence refreshes every few seconds so a scanner
-    // can be checked live. Closed, nothing runs.
+    // While People or Debug is open, presence refreshes on the chosen interval
+    // and a 1s UI-only clock updates the "updated Xs ago" age. When both are
+    // closed, both timers stop and zero network traffic happens.
     let live = Rc::new(slint::Timer::default());
-    ui.on_people_toggled({
-        let (worker, live) = (worker.clone(), live.clone());
-        move |open| {
-            if open {
-                worker.send(Command::Presence);
-                let worker = worker.clone();
-                live.start(slint::TimerMode::Repeated, LIVE_EVERY, move || worker.send(Command::Presence));
-            } else {
-                live.stop();
+    let clock = Rc::new(slint::Timer::default());
+    let sync_live = {
+        let (ui_w, worker, screen, live, clock, live_state) = (
+            ui.as_weak(),
+            worker.clone(),
+            screen.clone(),
+            live.clone(),
+            clock.clone(),
+            Rc::new(RefCell::new((false, 5u64, false))),
+        );
+        move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let people_open = ui.get_people_open();
+            let debug_open = ui.get_debug_open();
+            let active_view = people_open || debug_open;
+            let mut st = live_state.borrow_mut();
+            if debug_open && !st.2 && ui.get_poll_interval_s() == 5 {
+                ui.set_poll_interval_s(2);
             }
+            st.2 = debug_open;
+
+            if !active_view {
+                live.stop();
+                clock.stop();
+                ui.set_live_active(false);
+                st.0 = false;
+                return;
+            }
+
+            if !clock.running() {
+                let (ui_c, screen_c) = (ui.as_weak(), screen.clone());
+                clock.start(slint::TimerMode::Repeated, Duration::from_secs(1), move || {
+                    let Some(ui) = ui_c.upgrade() else { return };
+                    let s = screen_c.borrow();
+                    ui.set_last_updated_s(s.telemetry.last_ok_ago_s(Instant::now()));
+                });
+            }
+
+            let paused = ui.get_live_paused();
+            let secs = ui.get_poll_interval_s().clamp(1, 30) as u64;
+            if paused {
+                live.stop();
+                ui.set_live_active(false);
+                st.0 = false;
+                return;
+            }
+
+            let should_restart = !st.0 || st.1 != secs || !live.running();
+            if should_restart {
+                if !st.0 {
+                    worker.send(Command::Presence);
+                }
+                let worker_t = worker.clone();
+                live.start(slint::TimerMode::Repeated, Duration::from_secs(secs), move || {
+                    worker_t.send(Command::Presence);
+                });
+                st.0 = true;
+                st.1 = secs;
+            }
+            ui.set_live_active(true);
+        }
+    };
+    ui.on_live_changed({
+        let sync = sync_live.clone();
+        move || sync()
+    });
+    ui.on_poll_presence_now({
+        let worker = worker.clone();
+        move || worker.send(Command::Presence)
+    });
+    ui.on_set_poll_interval({
+        let (ui_w, sync) = (ui.as_weak(), sync_live.clone());
+        move |secs| {
+            if let Some(ui) = ui_w.upgrade() {
+                ui.set_poll_interval_s(secs.clamp(1, 30));
+                ui.set_live_paused(false);
+            }
+            sync();
+        }
+    });
+    ui.on_clear_debug_log({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            s.telemetry.clear_events();
+            s.render_presence(&ui);
+        }
+    });
+    ui.on_set_debug_filter({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move |filter| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            s.debug_filter = filter.to_string();
+            s.render_presence(&ui);
         }
     });
     ui.on_refresh_sources({
@@ -369,18 +545,20 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             }
         }
         Event::Unchanged => {}
-        Event::Presence(result) => {
+        Event::Presence { result, latency_ms } => {
+            let now = Instant::now();
             match result {
                 Ok(p) => {
+                    screen.telemetry.record_ok(&p, latency_ms, now);
                     screen.presence = Some(p);
                     screen.presence_note.clear();
                 }
-                Err(code) => {
-                    screen.presence = None;
+                Err((code, detail)) => {
+                    screen.telemetry.record_err(&code, &detail, latency_ms, now);
                     screen.presence_note = code;
                 }
             }
-            screen.render(ui);
+            screen.render_presence(ui);
         }
         Event::Device(device) => {
             if let Some(d) = screen.home.as_mut().and_then(|h| h.devices.iter_mut().find(|d| d.id == device.id)) {

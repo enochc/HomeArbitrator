@@ -6,8 +6,11 @@
 //! person asks, with an ETag so an unchanged home costs a `304`. Room presence
 //! comes along with each of those loads (one small request). Nothing polls.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
 use std::thread;
+use std::time::Instant;
 
 use arbitrator_api::{ActionRequest, Device, DevicePatch, Duplicate, Home, Presence};
 
@@ -41,20 +44,27 @@ pub enum Event {
     /// The home was already current.
     Unchanged,
     Device(Box<Device>),
-    /// Who is in which room, or the machine code saying why that is unknown.
+    /// Who is in which room, or the machine code and detail saying why that is
+    /// unknown, paired with round-trip latency in ms.
     /// Never shown in the error banner: the rest of the app works without it.
-    Presence(Result<Presence, String>),
+    Presence {
+        result: Result<Presence, (String, String)>,
+        latency_ms: u32,
+    },
     /// A machine code from [`crate::client::ClientError`].
     Error(String),
 }
 
 pub struct Worker {
     tx: Sender<Command>,
+    presence_pending: Arc<AtomicBool>,
 }
 
 impl Worker {
     pub fn spawn(emit: impl Fn(Event) + Send + 'static) -> Self {
         let (tx, rx) = channel::<Command>();
+        let presence_pending = Arc::new(AtomicBool::new(false));
+        let worker_pending = Arc::clone(&presence_pending);
         thread::Builder::new()
             .name("arbitrator-net".into())
             .spawn(move || {
@@ -62,8 +72,15 @@ impl Worker {
                 let mut etag: Option<String> = None;
                 for cmd in rx {
                     if let Command::Presence = cmd {
-                        let result = client.as_ref().ok_or_else(no_server).and_then(|c| c.presence());
-                        emit(Event::Presence(result.map_err(|e| e.code)));
+                        let started = Instant::now();
+                        let result = client
+                            .as_ref()
+                            .ok_or_else(no_server)
+                            .and_then(|c| c.presence())
+                            .map_err(|e| (e.code, e.detail));
+                        let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                        worker_pending.store(false, Ordering::Release);
+                        emit(Event::Presence { result, latency_ms });
                         continue;
                     }
                     emit(Event::Busy(true));
@@ -110,11 +127,18 @@ impl Worker {
                 }
             })
             .expect("spawn network thread");
-        Worker { tx }
+        Worker { tx, presence_pending }
     }
 
     pub fn send(&self, cmd: Command) {
-        let _ = self.tx.send(cmd);
+        if matches!(cmd, Command::Presence)
+            && self.presence_pending.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        if self.tx.send(cmd).is_err() {
+            self.presence_pending.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -137,9 +161,12 @@ fn load(client: Option<&Client>, etag: &mut Option<String>, emit: &impl Fn(Event
         }
         HomeReply::Unchanged => emit(Event::Unchanged),
     }
-    emit(Event::Presence(client.presence().map_err(|e| {
+    let started = Instant::now();
+    let result = client.presence().map_err(|e| {
         log::info!("no room presence: {}", e.code);
-        e.code
-    })));
+        (e.code, e.detail)
+    });
+    let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+    emit(Event::Presence { result, latency_ms });
     Ok(())
 }
