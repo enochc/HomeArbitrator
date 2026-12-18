@@ -104,6 +104,8 @@ export struct FloorItem {
     // 0 for rooms on no floor.
     id: int,
     name: string,
+    // Automations, scripts and scenes in no room: not rooms, listed last.
+    routines: bool,
     can-up: bool,
     can-down: bool,
     rooms: [RoomItem],
@@ -135,12 +137,17 @@ export struct HouseItem {
 }
 
 export global Labels {
-    // Room and floor names the server leaves empty.
-    public pure function room(name: string) -> string {
+    // Room and floor names the server leaves empty. Negative room ids are
+    // the routine lists (view.rs AUTOMATIONS, SCRIPTS, SCENES).
+    public pure function room(id: int, name: string) -> string {
+        if id == -1 { return @tr("Automations"); }
+        if id == -2 { return @tr("Scripts"); }
+        if id == -3 { return @tr("Scenes"); }
         return name == "" ? @tr("No room") : name;
     }
-    public pure function floor(name: string) -> string {
-        return name == "" ? @tr("Other rooms") : name;
+    public pure function floor(f: FloorItem) -> string {
+        if f.routines { return @tr("Routines"); }
+        return f.name == "" ? @tr("Other rooms") : f.name;
     }
 
     // "12 s ago", "4 min ago", "3 h ago".
@@ -165,6 +172,9 @@ export global Labels {
     }
 
     public pure function status(d: DeviceItem) -> string {
+        // An automation that is on runs when its trigger fires.
+        if d.kind == "automation" && d.status == "on" { return @tr("Enabled"); }
+        if d.kind == "automation" && d.status == "off" { return @tr("Disabled"); }
         if d.status == "on" {
             return d.has-level ? @tr("On, {}%", d.level) : @tr("On");
         }
@@ -416,7 +426,12 @@ export component DeviceTile inherits Rectangle {
         }
         if device.can-run: HorizontalLayout {
             alignment: start;
-            Pill { text: @tr("Run"); enabled: !busy; clicked => { root.action("", "turn_on", 0); } }
+            Pill {
+                text: @tr("Run");
+                enabled: !busy;
+                // An automation's turn_on only enables it; trigger runs it now.
+                clicked => { root.action("", device.kind == "automation" ? "trigger" : "turn_on", 0); }
+            }
         }
     }
 }
@@ -460,7 +475,7 @@ export component RoomRow inherits Rectangle {
             horizontal-stretch: 1;
             alignment: center;
             Text {
-                text: Labels.room(room.name);
+                text: Labels.room(room.id, room.name);
                 color: selected ? Theme.text : Theme.muted;
                 font-size: 14px;
                 overflow: elide;
@@ -495,7 +510,7 @@ export component RoomChip inherits Rectangle {
     name := Text {
         x: 14px;
         height: parent.height;
-        text: room.active > 0 ? @tr("{} · {}", Labels.room(room.name), room.active) : Labels.room(room.name);
+        text: room.active > 0 ? @tr("{} · {}", Labels.room(room.id, room.name), room.active) : Labels.room(room.id, room.name);
         color: Theme.text;
         font-size: 14px;
         vertical-alignment: center;

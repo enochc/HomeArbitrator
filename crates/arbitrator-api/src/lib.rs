@@ -347,6 +347,7 @@ pub mod codes {
     pub const UNKNOWN_FLOOR: &str = "unknown_floor";
     pub const UNKNOWN_ENTITY: &str = "unknown_entity";
     pub const SAME_DEVICE: &str = "same_device";
+    pub const SAME_ROOM: &str = "same_room";
     /// `GET /v1/presence` with no presence source configured.
     pub const PRESENCE_OFF: &str = "presence_off";
 }

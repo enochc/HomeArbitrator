@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_naming_and_import.sql"),
     include_str!("../migrations/0003_houses_and_floors.sql"),
     include_str!("../migrations/0004_routes_and_duplicates.sql"),
+    include_str!("../migrations/0005_room_merges.sql"),
 ];
 
 /// Open (or create) the database file and run any pending migrations.

@@ -304,3 +304,40 @@ async fn room_and_floor_edits_are_written_back_to_the_source() {
         ]
     );
 }
+
+#[tokio::test]
+async fn merging_rooms_moves_devices_and_merges_the_areas_in_the_source() {
+    let (r, app, fake, token) = setup();
+    app.refresh().await.unwrap();
+    // A second area for the same room, as if the source knew it twice.
+    let pantry = app
+        .db(|c| {
+            c.execute("INSERT INTO rooms (name, source_name, source_id, external_id) VALUES ('Pantry', 'Pantry', 'fake', 'p')", [])?;
+            Ok(c.last_insert_rowid())
+        })
+        .await
+        .unwrap();
+    let home: Home = body(r.clone().oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap()).await;
+    let kitchen = home.rooms.iter().find(|x| x.name == "Kitchen").unwrap().id;
+
+    let merge = |into: i64, from: i64| json_req("POST", &format!("/v1/rooms/{into}/merge"), &token, serde_json::json!({ "from": from }));
+    let res = r.clone().oneshot(merge(pantry, pantry)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body::<serde_json::Value>(res).await["code"], "same_room");
+
+    // Pantry stays; the kitchen and its light fold into it.
+    let res = r.clone().oneshot(merge(pantry, kitchen)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let room: arbitrator_api::Room = body(res).await;
+    assert_eq!(room.aliases, ["Kitchen"]);
+    assert_eq!(
+        fake.layout.lock().unwrap().clone(),
+        vec![LayoutChange::MergeArea { from: "k".into(), into: "p".into(), names: vec!["Kitchen".into()] }]
+    );
+
+    // The fake source still reports the kitchen area: the light stays put.
+    app.refresh().await.unwrap();
+    let home: Home = body(r.oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap()).await;
+    assert_eq!(home.rooms.len(), 1);
+    assert_eq!(home.devices[0].room_id, Some(pantry));
+}

@@ -138,6 +138,7 @@ ever read from the environment.
 | `GET /v1/duplicates` | bearer | Device pairs that look like one thing: same room and kind, and the same name (`same_name`) or, for devices reached through different integrations, the same state and levels such as brightness and color temperature (`same_state`) |
 | `POST /v1/duplicates/dismiss` | bearer | `{"a": 10, "b": 11}`: not the same, stop suggesting it |
 | `PATCH /v1/rooms/{id}` | bearer | Set `name`, `aliases`, `floor_id`, same rules |
+| `POST /v1/rooms/{id}/merge` | bearer | `{"from": 7}`: one room known by two names. `from`'s devices move into this room, its name and aliases become aliases here, it takes `from`'s floor if it had none, and `from` is deleted. Later syncs put anything still in `from`'s source area here. With layout write-back on, Home Assistant gets the same merge: devices and entities move to the kept area, the old name joins its aliases, and the old area is deleted. |
 | `POST /v1/floors` | bearer | Add a floor: `name`, optional `level` (0 ground, 1 up, -1 basement) and `house_id` |
 | `PATCH /v1/floors/{id}` | bearer | Set `name`, `level`. Values set here win over the source. |
 | `PATCH /v1/houses/{id}` | bearer | Rename a house |

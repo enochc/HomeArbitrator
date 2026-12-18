@@ -747,6 +747,10 @@ export component AppWindow inherits Window {
     in property <bool> room-menu-on-floor;
     in-out property <string> room-menu-edit-name;
     in-out property <string> room-menu-new-floor;
+    // Rooms this one can merge into, and the one picked (0 for none yet).
+    in property <[HiddenItem]> room-menu-merge-choices;
+    in-out property <int> room-menu-merge-into;
+    in-out property <string> room-menu-merge-name;
 
     // Phones and narrow windows get room chips above one column of tiles;
     // wider windows get a room list beside the grid.
@@ -769,6 +773,8 @@ export component AppWindow inherits Window {
     callback set-room-floor(int, int);
     callback move-floor(int, bool);
     callback add-floor(int, string);
+    // Merge room `from` (second) into room `into` (first).
+    callback merge-room(int, int);
     // "This person (beacon) is in this scanner room."
     callback set-presence-room(string, string);
     callback dismiss(int, int);
@@ -886,7 +892,7 @@ export component AppWindow inherits Window {
                                 clicked => { root.select-room(r.id); }
                             }
                         }
-                        if root.room-id != 0: Pill {
+                        if root.room-id > 0: Pill {
                             text: @tr("Edit room");
                             enabled: !root.busy;
                             clicked => { root.open-room-menu(root.room-id); }
@@ -935,7 +941,7 @@ export component AppWindow inherits Window {
                                     height: 30px;
                                     spacing: 2px;
                                     Text {
-                                        text: Labels.floor(f.name);
+                                        text: Labels.floor(f);
                                         color: Theme.muted;
                                         font-size: 12px;
                                         font-weight: 600;
@@ -969,7 +975,7 @@ export component AppWindow inherits Window {
                         padding-right: Theme.gap;
                         spacing: 12px;
                         Text {
-                            text: Labels.room(root.room-title);
+                            text: Labels.room(root.room-id, root.room-title);
                             color: Theme.text;
                             font-size: 20px;
                             font-weight: 600;
@@ -986,7 +992,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                         }
                         if root.room-people == "": Rectangle { horizontal-stretch: 1; }
-                        if root.room-id != 0: VerticalLayout {
+                        if root.room-id > 0: VerticalLayout {
                             alignment: end;
                             Pill {
                                 text: @tr("Edit room");
@@ -1357,6 +1363,69 @@ export component AppWindow inherits Window {
                         text: @tr("Add and put here");
                         enabled: !root.busy && root.room-menu-new-floor != "";
                         clicked => { root.add-floor(root.room-menu-room, root.room-menu-new-floor); }
+                    }
+                }
+                // One room known by two names ("Living Room" and "Family
+                // Room"): fold this one into the other.
+                if root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Text {
+                    text: @tr("Same room as another? Merge it in: its devices move there, its name becomes another name for that room, and this room is removed (in Home Assistant too, when room changes sync there).");
+                    color: Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                if root.room-menu-merge-into == 0: Flickable {
+                    height: Math.min(merge-list.preferred-height, 160px);
+                    content-height: merge-list.preferred-height;
+                    merge-list := VerticalLayout {
+                        spacing: 6px;
+                        for r in root.room-menu-merge-choices: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: r.name;
+                                color: Theme.text;
+                                font-size: 14px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Pill {
+                                text: @tr("Merge into");
+                                enabled: !root.busy;
+                                clicked => {
+                                    root.room-menu-merge-into = r.id;
+                                    root.room-menu-merge-name = r.name;
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.room-menu-merge-into != 0: Rectangle {
+                    background: Theme.surface-alt;
+                    border-radius: 8px;
+                    height: merge-confirm.preferred-height;
+                    merge-confirm := VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: @tr("Merge “{}” into “{}”? This can't be undone here.", root.room-menu-name, root.room-menu-merge-name);
+                            color: Theme.text;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            Button {
+                                text: @tr("Cancel");
+                                clicked => { root.room-menu-merge-into = 0; }
+                            }
+                            Button {
+                                text: @tr("Merge");
+                                primary: true;
+                                enabled: !root.busy;
+                                clicked => { root.merge-room(root.room-menu-merge-into, root.room-menu-room); }
+                            }
+                        }
                     }
                 }
                 HorizontalLayout {

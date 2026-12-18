@@ -10,18 +10,18 @@ fn json_list(s: &str) -> Vec<String> {
     serde_json::from_str(s).unwrap_or_default()
 }
 
-/// The columns [`room_row`] reads, from `rooms r LEFT JOIN floors f`.
-pub(crate) const ROOM_COLUMNS: &str = "r.id, r.name, r.house_id, r.floor_id, f.name, r.aliases";
+/// The columns [`room_row`] reads, from `rooms r LEFT JOIN floors f`. The
+/// last one gathers the names of rooms merged into this one.
+pub(crate) const ROOM_COLUMNS: &str = "r.id, r.name, r.house_id, r.floor_id, f.name, r.aliases,
+    (SELECT json_group_array(n.value ORDER BY m.id, n.key) FROM room_merges m, json_each(m.names) n WHERE m.room_id = r.id)";
 
 pub(crate) fn room_row(r: &rusqlite::Row) -> Result<Room> {
-    Ok(Room {
-        id: r.get(0)?,
-        name: r.get(1)?,
-        house_id: r.get(2)?,
-        floor_id: r.get(3)?,
-        floor: r.get(4)?,
-        aliases: json_list(&r.get::<_, String>(5)?),
-    })
+    let name: String = r.get(1)?;
+    // A merged room's old names stay spoken aliases, whatever the source says.
+    let mut aliases = json_list(&r.get::<_, String>(5)?);
+    aliases.extend(json_list(&r.get::<_, Option<String>>(6)?.unwrap_or_default()));
+    let aliases = crate::edit::clean_aliases(&aliases).into_iter().filter(|a| !a.eq_ignore_ascii_case(&name)).collect();
+    Ok(Room { id: r.get(0)?, name, house_id: r.get(2)?, floor_id: r.get(3)?, floor: r.get(4)?, aliases })
 }
 
 pub fn load_houses(conn: &Connection) -> Result<Vec<House>> {

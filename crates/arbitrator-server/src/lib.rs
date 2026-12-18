@@ -145,6 +145,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/duplicates", get(get_duplicates))
         .route("/v1/duplicates/dismiss", post(post_dismiss))
         .route("/v1/rooms/{id}", patch(patch_room))
+        .route("/v1/rooms/{id}/merge", post(post_room_merge))
         .route("/v1/floors", post(post_floor))
         .route("/v1/floors/{id}", patch(patch_floor))
         .route("/v1/houses/{id}", patch(patch_house))
@@ -244,7 +245,8 @@ fn edit_error(e: edit::EditError) -> Response {
         | edit::EditError::UnknownFloor
         | edit::EditError::EmptyName
         | edit::EditError::UnknownEntity
-        | edit::EditError::SameDevice => {
+        | edit::EditError::SameDevice
+        | edit::EditError::SameRoom => {
             StatusCode::UNPROCESSABLE_ENTITY
         }
         edit::EditError::Db(ref err) => return internal(err),
@@ -410,6 +412,38 @@ async fn patch_room(
             layout::room_changed(&app, id, &sent).await;
             Json(r).into_response()
         }
+        Ok(Err(e)) => edit_error(e),
+        Err(e) => internal(e),
+    }
+}
+
+/// `POST /v1/rooms/{id}/merge {from}`: fold room `from` into room `id` (one
+/// room known by two names). Returns room `id`. The source hears about it
+/// when layout write-back is on.
+async fn post_room_merge(
+    State(app): State<Arc<App>>,
+    Path(id): Path<i64>,
+    body: Result<Json<MergeRequest>, JsonRejection>,
+) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    let from = req.from;
+    let merged = app
+        .db(move |c| {
+            let before = (edit::room_origin(c, id)?, edit::room_origin(c, from)?);
+            let names = edit::load_room(c, from)?.map(|r| [vec![r.name], r.aliases].concat()).unwrap_or_default();
+            Ok(edit::merge_rooms(c, id, from, arbitrator_core::now()).map(|r| (r, before, names)))
+        })
+        .await;
+    match merged {
+        Ok(Ok((r, (Some(into), Some(old)), names))) => {
+            tracing::info!(room = id, from, "merged rooms");
+            layout::rooms_merged(&app, id, &into, &old, names).await;
+            Json(r).into_response()
+        }
+        Ok(Ok((r, ..))) => Json(r).into_response(),
         Ok(Err(e)) => edit_error(e),
         Err(e) => internal(e),
     }

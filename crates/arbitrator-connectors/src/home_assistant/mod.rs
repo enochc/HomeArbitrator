@@ -134,9 +134,14 @@ impl HomeAssistant {
     }
 
     async fn change_layout_inner(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
-        let msg = layout_command(change);
         let mut s = ws::Session::connect(&self.ws_url(), &self.cfg.token).await?;
-        let res = s.request(msg).await;
+        let res = match change {
+            LayoutChange::MergeArea { from, into, names } => merge_area(&mut s, from, into, names).await,
+            _ => match layout_command(change) {
+                Some(msg) => s.request(msg).await,
+                None => Err(ConnectorError::Unsupported),
+            },
+        };
         s.close().await;
         let res = res?;
         Ok(match change {
@@ -182,9 +187,68 @@ impl HomeAssistant {
     }
 }
 
-/// The registry command for one layout change.
-pub fn layout_command(change: &LayoutChange) -> Value {
-    match change {
+/// Moves everything in area `from` to `into`, adds the old names to `into`'s
+/// aliases, then deletes `from`. Stops at the first refusal, so the area is
+/// only deleted once nothing is left in it.
+async fn merge_area(s: &mut ws::Session, from: &str, into: &str, names: &[String]) -> Result<Value, ConnectorError> {
+    let areas = s.request(json!({ "type": "config/area_registry/list" })).await?;
+    let devices = s.request(json!({ "type": "config/device_registry/list" })).await?;
+    let entities = s.request(json!({ "type": "config/entity_registry/list" })).await?;
+    let mut last = Value::Null;
+    for msg in merge_area_commands(from, into, names, &areas, &devices, &entities) {
+        last = s.request(msg).await?;
+    }
+    Ok(last)
+}
+
+/// The registry commands that fold area `from` into `into`, given the area,
+/// device and entity registries. Deleting `from` comes last. Entities that
+/// follow their device's area have no `area_id` of their own, so only those
+/// set to `from` directly need moving.
+pub fn merge_area_commands(
+    from: &str,
+    into: &str,
+    names: &[String],
+    areas: &Value,
+    devices: &Value,
+    entities: &Value,
+) -> Vec<Value> {
+    let in_from = |v: &Value| v.get("area_id").and_then(Value::as_str) == Some(from);
+    let mut out = Vec::new();
+    for d in devices.as_array().into_iter().flatten().filter(|d| in_from(d)) {
+        if let Some(id) = d.get("id").and_then(Value::as_str) {
+            out.push(json!({ "type": "config/device_registry/update", "device_id": id, "area_id": into }));
+        }
+    }
+    for e in entities.as_array().into_iter().flatten().filter(|e| in_from(e)) {
+        if let Some(id) = e.get("entity_id").and_then(Value::as_str) {
+            out.push(json!({ "type": "config/entity_registry/update", "entity_id": id, "area_id": into }));
+        }
+    }
+    let target = areas.as_array().into_iter().flatten().find(|a| a.get("area_id").and_then(Value::as_str) == Some(into));
+    if let Some(a) = target {
+        let name = a.get("name").and_then(Value::as_str).unwrap_or_default();
+        let mut aliases: Vec<String> =
+            a.get("aliases").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let before = aliases.len();
+        for n in names {
+            let n = n.trim();
+            if !n.is_empty() && !n.eq_ignore_ascii_case(name) && !aliases.iter().any(|a| a.eq_ignore_ascii_case(n)) {
+                aliases.push(n.to_string());
+            }
+        }
+        if aliases.len() > before {
+            out.push(json!({ "type": "config/area_registry/update", "area_id": into, "aliases": aliases }));
+        }
+    }
+    out.push(json!({ "type": "config/area_registry/delete", "area_id": from }));
+    out
+}
+
+/// The registry command for a layout change that takes just one (all but
+/// [`LayoutChange::MergeArea`]).
+pub fn layout_command(change: &LayoutChange) -> Option<Value> {
+    Some(match change {
         LayoutChange::AreaFloor { area, floor } => {
             json!({ "type": "config/area_registry/update", "area_id": area, "floor_id": floor })
         }
@@ -204,7 +268,8 @@ pub fn layout_command(change: &LayoutChange) -> Value {
             }
             m
         }
-    }
+        LayoutChange::MergeArea { .. } => return None,
+    })
 }
 
 #[async_trait]

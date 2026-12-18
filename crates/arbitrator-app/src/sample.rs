@@ -40,6 +40,7 @@ fn room(id: i64, name: &str, floor: Option<(i64, &str)>) -> Room {
 
 const LIGHT: &[&str] = &["turn_on", "turn_off", "toggle", "set_brightness", "set_color", "set_color_temp"];
 const SWITCH: &[&str] = &["turn_on", "turn_off", "toggle"];
+const AUTOMATION: &[&str] = &["turn_on", "turn_off", "trigger"];
 
 pub fn home() -> Home {
     let main = Some((1, "Main"));
@@ -124,6 +125,9 @@ pub fn home() -> Home {
             device(8, "Bedside Lamp", Some(3), "light", vec![entity("light.bedside", LIGHT, "off", json!({}))]),
             device(10, "Side Door", Some(4), "lock", vec![entity("lock.side", &["lock", "unlock"], "locked", json!({}))]),
             device(11, "Backyard Motion", None, "binary_sensor", vec![entity("binary_sensor.yard", &[], "off", json!({}))]),
+            // Home Assistant automations: rules, not devices.
+            device(14, "Arriving home", None, "automation", vec![entity("automation.arriving_home", AUTOMATION, "on", json!({}))]),
+            device(15, "Leaving home", None, "automation", vec![entity("automation.leaving_home", AUTOMATION, "off", json!({}))]),
         ],
         synced_at: Some(1_765_670_400),
     }

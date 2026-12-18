@@ -11,11 +11,37 @@ use serde_json::Value;
 
 /// The room id used for devices that have no room.
 pub const NO_ROOM: i64 = 0;
+/// Home Assistant automations, wherever they are. They are rules, not
+/// devices, so they get their own list rather than a room.
+pub const AUTOMATIONS: i64 = -1;
+/// Scripts that are in no room.
+pub const SCRIPTS: i64 = -2;
+/// Scenes that are in no room.
+pub const SCENES: i64 = -3;
+
+/// The room id a device is listed under: its room, or one of the routine
+/// lists ([`AUTOMATIONS`], [`SCRIPTS`], [`SCENES`]), or [`NO_ROOM`]. A scene
+/// or script placed in a room ("Movie Time") stays in that room.
+pub fn group(d: &Device) -> i64 {
+    match (d.kind.as_str(), d.room_id) {
+        ("automation", _) => AUTOMATIONS,
+        (_, Some(room)) => room,
+        ("script", None) => SCRIPTS,
+        ("scene", None) => SCENES,
+        (_, None) => NO_ROOM,
+    }
+}
+
+/// A routine list rather than a room: nothing to rename or merge.
+pub fn is_routines(room: i64) -> bool {
+    matches!(room, AUTOMATIONS | SCRIPTS | SCENES)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoomView {
     pub id: i64,
-    /// Empty for [`NO_ROOM`]; the UI shows a translated label.
+    /// Empty for [`NO_ROOM`] and the routine lists; the UI shows a
+    /// translated label for those.
     pub name: String,
     pub devices: usize,
     /// Devices that are on, open or unlocked.
@@ -24,10 +50,12 @@ pub struct RoomView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloorView {
-    /// `None` for rooms on no floor.
+    /// `None` for rooms on no floor and for routines.
     pub id: Option<i64>,
-    /// Empty for rooms on no floor.
+    /// Empty for rooms on no floor and for routines.
     pub name: String,
+    /// The automations, scripts and scenes section, last of all.
+    pub routines: bool,
     /// Whether it can move up / down in the house's order ([`move_floor`]).
     pub can_up: bool,
     pub can_down: bool,
@@ -84,10 +112,11 @@ fn visible(home: &Home) -> impl Iterator<Item = &Device> {
 
 /// Rooms of one house grouped by floor, top floor first (highest level, as
 /// people picture a house; floors with no level after, in the server's
-/// order). Rooms on no floor come after, then devices with no room.
+/// order). Rooms on no floor come after, then devices with no room, then
+/// automations, scripts and scenes in a section of their own.
 pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
     let room_view = |id: i64, name: &str| {
-        let tiles: Vec<Tile> = visible(home).filter(|d| d.room_id.unwrap_or(NO_ROOM) == id).map(tile).collect();
+        let tiles: Vec<Tile> = visible(home).filter(|d| group(d) == id).map(tile).collect();
         RoomView { id, name: name.to_string(), devices: tiles.len(), active: tiles.iter().filter(|t| t.on).count() }
     };
     let rooms_on = |floor: Option<i64>| {
@@ -108,6 +137,7 @@ pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
         .map(|f| FloorView {
             id: Some(f.id),
             name: f.name.clone(),
+            routines: false,
             can_up: !move_floor(home, f.id, true).is_empty(),
             can_down: !move_floor(home, f.id, false).is_empty(),
             rooms: rooms_on(Some(f.id)),
@@ -117,12 +147,29 @@ pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
     let mut loose = rooms_on(None);
     // Devices with no room belong to no house yet; show them with the first.
     let first_house = home.houses.first().map(|h| h.id).unwrap_or(1);
-    if house == first_house && visible(home).any(|d| d.room_id.is_none()) {
+    let has = |id: i64| house == first_house && visible(home).any(|d| group(d) == id);
+    if has(NO_ROOM) {
         loose.push(room_view(NO_ROOM, ""));
     }
     if !loose.is_empty() {
-        out.push(FloorView { id: None, name: String::new(), can_up: false, can_down: false, rooms: loose });
+        out.push(FloorView { id: None, name: String::new(), routines: false, can_up: false, can_down: false, rooms: loose });
     }
+    // Routines aren't tied to a house either; listed with the first.
+    let routines: Vec<RoomView> =
+        [AUTOMATIONS, SCRIPTS, SCENES].into_iter().filter(|id| has(*id)).map(|id| room_view(id, "")).collect();
+    if !routines.is_empty() {
+        out.push(FloorView { id: None, name: String::new(), routines: true, can_up: false, can_down: false, rooms: routines });
+    }
+    out
+}
+
+/// The other rooms of `room`'s house, by name, for "Merge into" in the room
+/// menu.
+pub fn merge_choices(home: &Home, room: i64) -> Vec<(i64, String)> {
+    let Some(r) = home.rooms.iter().find(|r| r.id == room) else { return Vec::new() };
+    let mut out: Vec<(i64, String)> =
+        home.rooms.iter().filter(|o| o.house_id == r.house_id && o.id != room).map(|o| (o.id, o.name.clone())).collect();
+    out.sort_by_key(|(_, n)| n.to_lowercase());
     out
 }
 
@@ -201,7 +248,7 @@ pub fn current_room(floors: &[FloorView], chosen: Option<i64>) -> Option<i64> {
 
 /// Tiles for one room, sorted with controllable devices first, then by name.
 pub fn tiles(home: &Home, room: i64) -> Vec<Tile> {
-    let mut out: Vec<Tile> = visible(home).filter(|d| d.room_id.unwrap_or(NO_ROOM) == room).map(tile).collect();
+    let mut out: Vec<Tile> = visible(home).filter(|d| group(d) == room).map(tile).collect();
     out.sort_by_key(|t| (t.status == "value", t.name.to_lowercase()));
     out
 }
@@ -251,7 +298,10 @@ pub fn tile(d: &Device) -> Tile {
     t.can_open_close = can("open") && can("close");
     t.can_lock = can("lock") && can("unlock");
     t.can_set_temp = can("set_temperature");
-    t.can_run = matches!(e.domain.as_str(), "scene" | "script") && can("turn_on");
+    // An automation runs its actions with `trigger`; its switch turns the
+    // automation itself on and off.
+    t.can_run = (matches!(e.domain.as_str(), "scene" | "script") && can("turn_on"))
+        || (e.domain == "automation" && can("trigger"));
 
     t.status = match (e.domain.as_str(), raw) {
         (_, "unavailable") => "unavailable",
@@ -386,7 +436,7 @@ pub fn duplicate_in(home: &Home, dups: &[Duplicate], room: i64) -> Option<DupVie
     let find = |id: i64| visible(home).find(|d| d.id == id);
     dups.iter().find_map(|p| {
         let (a, b) = (find(p.a)?, find(p.b)?);
-        if a.room_id.unwrap_or(NO_ROOM) != room {
+        if group(a) != room {
             return None;
         }
         let parts = p.reason == "parts";
@@ -462,7 +512,7 @@ mod tests {
         let h = home();
         let f = floors(&h, 1);
         let names: Vec<&str> = f.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["Upstairs", "Main", ""], "top floor first");
+        assert_eq!(names, ["Upstairs", "Main", "", ""], "top floor first, routines last");
         assert_eq!((f[0].can_up, f[0].can_down, f[1].can_up, f[1].can_down), (false, true, true, false));
         assert_eq!((f[2].id, f[2].can_up), (None, false));
         assert_eq!(f[1].rooms.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Kitchen", "Living Room"]);
@@ -471,6 +521,30 @@ mod tests {
         assert_eq!(f[2].rooms.last().unwrap().id, NO_ROOM);
         assert_eq!(current_room(&f, None), Some(f[0].rooms[0].id));
         assert_eq!(current_room(&f, Some(999)), Some(f[0].rooms[0].id));
+    }
+
+    #[test]
+    fn automations_get_their_own_section_not_a_room() {
+        let h = home();
+        let f = floors(&h, 1);
+        let last = f.last().unwrap();
+        assert!(last.routines && !f[f.len() - 2].routines);
+        assert_eq!(last.rooms.iter().map(|r| (r.id, r.devices)).collect::<Vec<_>>(), [(AUTOMATIONS, 2)]);
+        assert!(tiles(&h, NO_ROOM).iter().all(|t| t.kind != "automation"), "not in No room any more");
+        let autos = tiles(&h, AUTOMATIONS);
+        assert_eq!(autos.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Arriving home", "Leaving home"]);
+        assert!(autos[0].can_run && autos[0].can_toggle && autos[0].on, "run it, or switch it off");
+        // A scene in a room stays there.
+        assert!(tiles(&h, 2).iter().any(|t| t.name == "Movie Time"));
+        assert!(is_routines(AUTOMATIONS) && !is_routines(NO_ROOM));
+    }
+
+    #[test]
+    fn merge_choices_are_the_other_rooms_of_the_house() {
+        let h = home();
+        let names: Vec<String> = merge_choices(&h, 2).into_iter().map(|(_, n)| n).collect();
+        assert!(!names.contains(&"Living Room".to_string()) && names.contains(&"Kitchen".to_string()), "{names:?}");
+        assert!(merge_choices(&h, AUTOMATIONS).is_empty());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use arbitrator_api::{FloorPatch, RoomPatch};
 use arbitrator_connectors::{Connector, ConnectorError};
-use arbitrator_core::LayoutChange;
+use arbitrator_core::{edit::RoomOrigin, LayoutChange};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::App;
@@ -72,6 +72,23 @@ pub async fn room_changed(app: &Arc<App>, room: i64, p: &RoomPatch) {
             },
         };
         send(conn, LayoutChange::AreaFloor { area, floor: target }).await;
+    }
+}
+
+/// After `POST /v1/rooms/{id}/merge`: fold the old area into the kept one
+/// when both came from the same source, and put the kept area on the floor
+/// it inherited. A room from elsewhere (or made here) has nothing to merge
+/// there; sync still maps the old area to the kept room.
+pub async fn rooms_merged(app: &Arc<App>, into: i64, kept: &RoomOrigin, old: &RoomOrigin, names: Vec<String>) {
+    let (Some(source), Some(from), Some(into_area)) = (&old.source, &old.external, &kept.external) else { return };
+    if kept.source.as_ref() != Some(source) {
+        return;
+    }
+    let Some(conn) = connector(app, source) else { return };
+    send(conn, LayoutChange::MergeArea { from: from.clone(), into: into_area.clone(), names }).await;
+    if kept.floor_id.is_none() && old.floor_id.is_some() {
+        let p = RoomPatch { floor_id: Some(old.floor_id), ..Default::default() };
+        room_changed(app, into, &p).await;
     }
 }
 

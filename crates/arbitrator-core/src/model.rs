@@ -160,6 +160,10 @@ pub enum LayoutChange {
     CreateFloor { name: String, level: Option<i64> },
     /// Rename a floor or change its level; `None` keeps that field.
     UpdateFloor { floor: String, name: Option<String>, level: Option<i64> },
+    /// Fold area `from` into area `into`: its devices and entities move
+    /// over, `names` (the old area's name and aliases) become aliases of
+    /// `into`, and `from` is deleted.
+    MergeArea { from: String, into: String, names: Vec<String> },
 }
 
 /// One command for one entity, in Arbitrator's action vocabulary.
