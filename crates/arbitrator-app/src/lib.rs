@@ -70,7 +70,10 @@ impl Screen {
             let house = view::current_house(home, self.house);
             let floors = view::floors(home, house);
             ui.set_floors(model(floors.iter().map(|f| FloorItem {
+                id: f.id.unwrap_or(0) as i32,
                 name: f.name.as_str().into(),
+                can_up: f.can_up,
+                can_down: f.can_down,
                 rooms: model(f.rooms.iter().map(|r| RoomItem {
                     id: r.id as i32,
                     name: r.name.as_str().into(),
