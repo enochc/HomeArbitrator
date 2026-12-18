@@ -21,11 +21,16 @@ use arbitrator_core::{clients, house};
 use arbitrator_server::{config::Config, router, App};
 
 fn main() -> anyhow::Result<()> {
+    // Local runs read the gitignored .env; on the Pi systemd sets everything.
+    let dotenv = arbitrator_server::config::load_dotenv();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    if let Some(path) = &dotenv {
+        tracing::info!(path = %path.display(), "settings from .env");
+    }
     let cfg = Config::from_env()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
