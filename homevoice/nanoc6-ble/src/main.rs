@@ -1,0 +1,533 @@
+//! HomeVoice BLE room scanner for the M5Stack NanoC6 (ESP32-C6).
+//!
+//! Drop-in replacement for a Pi Zero running `pi-ble/ble_scanner.py`: it
+//! listens for HomeVoice phone beacons and POSTs each phone's smoothed RSSI to
+//! MeatHandler's `POST /api/voice/presence`, with the same JSON body, so the
+//! server needs no changes. Wi-Fi and the token are baked in at build time;
+//! the room is kept in flash and can be changed over the network with
+//! `PUT /room` (see `nanoc6-set-room.sh` and README.md).
+
+#![no_std]
+#![no_main]
+
+mod beacon;
+mod http;
+mod room;
+
+use core::cell::RefCell;
+use core::fmt::Write as _;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use beacon::{BeaconId, Tracker};
+use bt_hci::controller::ExternalController;
+use critical_section::Mutex;
+use embassy_executor::Spawner;
+use embassy_futures::join::join;
+use embassy_net::{
+    Runner, Stack, StackResources,
+    dns::DnsSocket,
+    tcp::{
+        TcpSocket,
+        client::{TcpClient, TcpClientState},
+    },
+};
+use embassy_time::{Duration, Instant, Timer};
+use esp_backtrace as _;
+use esp_bootloader_esp_idf::partitions::{
+    DataPartitionSubType, FlashStorage, PARTITION_TABLE_MAX_LEN, PartitionType, read_partition_table,
+};
+use esp_hal::{
+    clock::CpuClock,
+    gpio::{Level, Output, OutputConfig},
+    rng::Rng,
+    timer::timg::TimerGroup,
+};
+use esp_radio::{
+    ble::controller::BleConnector,
+    wifi::{AuthenticationMethodConfig, Config, ControllerConfig, Interface, PowerSaveMode, WifiController, sta::StationConfig},
+};
+use log::{info, warn};
+use room::RoomName;
+use reqwless::{
+    client::HttpClient,
+    headers::ContentType,
+    request::{Method, RequestBuilder},
+};
+use trouble_host::prelude::*;
+
+extern crate alloc;
+
+esp_bootloader_esp_idf::esp_app_desc!();
+
+// Build-time settings. `flash.sh` sets these from `nanoc6.env`.
+const WIFI_SSID: &str = env!("WIFI_SSID");
+const WIFI_PASSWORD: &str = env!("WIFI_PASSWORD");
+/// Room used until one is set over the network. Optional.
+const BUILD_ROOM: Option<&str> = option_env!("ROOM");
+const MH_VOICE_TOKEN: &str = env!("MH_VOICE_TOKEN");
+/// MeatHandler base URL, e.g. `http://<meathandler-host>:<port>`. Comes from
+/// the local `nanoc6.env`, never from the repository.
+const MEATHANDLER_URL: &str = env!("MEATHANDLER_URL");
+const RSSI_OFFSET: &str = match option_env!("RSSI_OFFSET") {
+    Some(o) => o,
+    None => "0",
+};
+
+/// Send at most one reading per phone this often, like the Pi's POST_INTERVAL.
+const POST_INTERVAL_MS: u64 = 1_000;
+/// Phones remembered at once. Stray HomeVoice installs beyond this push out
+/// the one heard longest ago.
+const MAX_PHONES: usize = 16;
+/// Reboot if the radio hears no advertisement from any device for this long.
+/// The Pi scanner power-cycles its adapter for the same reason.
+const SILENT_REBOOT_SECS: u32 = 300;
+/// Scan timing. Wi-Fi and BLE share one radio, and the coexistence scheduler
+/// splits the time; a window shorter than the interval leaves Wi-Fi room.
+const SCAN_INTERVAL_MS: u64 = 100;
+const SCAN_WINDOW_MS: u64 = 80;
+
+/// Port for `GET /` (status) and `PUT /room`.
+const SETTINGS_PORT: u16 = 80;
+
+/// The room this scanner reports as. `None` until one is set.
+static CURRENT_ROOM: Mutex<RefCell<Option<RoomName>>> = Mutex::new(RefCell::new(None));
+static TRACKER: Mutex<RefCell<Tracker<MAX_PHONES>>> = Mutex::new(RefCell::new(Tracker::new()));
+/// Uptime in seconds of the last advertisement from any device, for the watchdog.
+static LAST_ADV_SECS: AtomicU32 = AtomicU32::new(0);
+
+macro_rules! mk_static {
+    ($t:ty, $val:expr) => {{
+        static STATIC_CELL: static_cell::StaticCell<$t> = static_cell::StaticCell::new();
+        #[deny(unused_attributes)]
+        let x = STATIC_CELL.uninit().write($val);
+        x
+    }};
+}
+
+#[allow(clippy::large_stack_frames, reason = "buffers live in main for the program's lifetime")]
+#[esp_rtos::main]
+async fn main(spawner: Spawner) -> ! {
+    esp_println::logger::init_logger_from_env();
+    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+
+    // Wi-Fi and BLE together need more heap than either alone.
+    esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE);
+    esp_alloc::heap_allocator!(size: 64 * 1024);
+
+    let timg0 = TimerGroup::new(peripherals.TIMG0);
+    esp_rtos::start(timg0.timer0);
+
+    // The NanoC6's blue LED (GPIO7) blinks on each report MeatHandler accepts.
+    let led = Output::new(peripherals.GPIO7, Level::Low, OutputConfig::default());
+
+    // The room saved in flash wins; the build's ROOM is only a starting point.
+    let mut flash = FlashStorage::new(peripherals.FLASH, Default::default()).expect("flash init");
+    let room = load_room(&mut flash).or_else(|| BUILD_ROOM.and_then(room::validate));
+    match &room {
+        Some(r) => info!("nanoc6-ble starting: room={r:?} -> {MEATHANDLER_URL}/api/voice/presence"),
+        None => warn!("nanoc6-ble starting with no room set; reports wait until one is set"),
+    }
+    critical_section::with(|cs| *CURRENT_ROOM.borrow_ref_mut(cs) = room);
+
+    let connector = BleConnector::new(peripherals.BT, Default::default()).expect("BLE init");
+    let ble: ExternalController<_, 1> = ExternalController::new(connector);
+
+    let station = Config::Station(
+        StationConfig::default()
+            .with_ssid(WIFI_SSID.try_into().expect("WIFI_SSID too long"))
+            .with_authentication(AuthenticationMethodConfig::Wpa2Personal(
+                WIFI_PASSWORD.try_into().expect("WIFI_PASSWORD too long"),
+            )),
+    );
+    let wifi_interface = Interface::station();
+    let mac = wifi_interface.mac_address();
+    let mut wifi = WifiController::new(peripherals.WIFI, ControllerConfig::default().with_initial_config(station))
+        .expect("Wi-Fi init");
+    // Wi-Fi with BLE needs modem power save so the radio can be shared.
+    wifi.set_power_saving(PowerSaveMode::Minimum).expect("Wi-Fi power save");
+
+    let rng = Rng::new();
+    let seed = (rng.random() as u64) << 32 | rng.random() as u64;
+    // Named nanoc6-xxxx after the end of its MAC, so it is easy to spot in the
+    // router's client list (and resolvable by that name on many routers).
+    let mut dhcp = embassy_net::DhcpConfig::default();
+    let mut hostname: heapless::String<16> = heapless::String::new();
+    let _ = write!(hostname, "nanoc6-{:02x}{:02x}", mac[4], mac[5]);
+    dhcp.hostname = hostname.as_str().try_into().ok();
+    // Sockets: DHCP, DNS, the report client and the settings server.
+    let (stack, runner) = embassy_net::new(
+        wifi_interface,
+        embassy_net::Config::dhcpv4(dhcp),
+        mk_static!(StackResources<5>, StackResources::<5>::new()),
+        seed,
+    );
+
+    spawner.spawn(wifi_task(wifi).expect("spawn wifi"));
+    spawner.spawn(net_task(runner).expect("spawn net"));
+    spawner.spawn(ble_task(ble).expect("spawn ble"));
+    spawner.spawn(settings_task(stack, flash, mac).expect("spawn settings"));
+
+    stack.wait_config_up().await;
+    if let Some(cfg) = stack.config_v4() {
+        info!("Got IP {} as {hostname}", cfg.address);
+    }
+
+    let tcp = TcpClient::new(stack, mk_static!(TcpClientState<1, 1024, 1024>, TcpClientState::new()));
+    let dns = DnsSocket::new(stack);
+    report_loop(stack, &tcp, &dns, led).await
+}
+
+/// Every second: send due readings, log a summary each minute, and reboot if
+/// the radio has gone quiet.
+async fn report_loop(
+    stack: Stack<'static>,
+    tcp: &TcpClient<'_, 1, 1024, 1024>,
+    dns: &DnsSocket<'_>,
+    mut led: Output<'static>,
+) -> ! {
+    let offset: f32 = RSSI_OFFSET.trim().parse().unwrap_or_else(|_| {
+        warn!("RSSI_OFFSET {RSSI_OFFSET:?} is not a number; using 0");
+        0.0
+    });
+    let url = {
+        let mut u: heapless::String<128> = heapless::String::new();
+        let _ = write!(u, "{}/api/voice/presence", MEATHANDLER_URL.trim_end_matches('/'));
+        u
+    };
+    let auth = {
+        let mut a: heapless::String<160> = heapless::String::new();
+        let _ = write!(a, "Bearer {MH_VOICE_TOKEN}");
+        a
+    };
+
+    let target = Target { url: &url, auth: &auth, offset };
+    let mut announced: heapless::Vec<BeaconId, MAX_PHONES> = heapless::Vec::new();
+    let mut sent = 0u32;
+    let mut failed = 0u32;
+    let mut last_summary = Instant::now();
+    let mut last_err_log: Option<Instant> = None;
+
+    loop {
+        Timer::after(Duration::from_secs(1)).await;
+        let now = Instant::now();
+
+        let mut due = [(BeaconId { major: 0, minor: 0 }, 0.0f32); MAX_PHONES];
+        let n = critical_section::with(|cs| {
+            TRACKER.borrow_ref_mut(cs).take_due(now.as_millis(), POST_INTERVAL_MS, &mut due)
+        });
+
+        let room = critical_section::with(|cs| CURRENT_ROOM.borrow_ref(cs).clone());
+        let Some(room) = room else {
+            // Nothing to report as until a room is set; drop the readings.
+            if now - last_summary >= Duration::from_secs(60) {
+                last_summary = now;
+                match stack.config_v4() {
+                    Some(c) => warn!("No room set. Run: ./nanoc6-set-room.sh {} \"Room Name\"", c.address.address()),
+                    None => warn!("No room set, and no IP yet"),
+                }
+            }
+            continue;
+        };
+
+        for &(id, rssi) in &due[..n] {
+            led.set_high();
+            let result = post_presence(tcp, dns, &target, &room, id, rssi).await;
+            led.set_low();
+            match result {
+                Ok(()) => {
+                    sent += 1;
+                    if !announced.contains(&id) {
+                        let _ = announced.push(id);
+                        info!("Presence report accepted: room={room:?} beacon=\"{id}\" rssi={rssi:.1}");
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    if last_err_log.is_none_or(|t| now - t >= Duration::from_secs(60)) {
+                        warn!("POST {url} failed: {e}");
+                        last_err_log = Some(now);
+                    }
+                }
+            }
+        }
+
+        if now - last_summary >= Duration::from_secs(60) {
+            last_summary = now;
+            let mut line: heapless::String<256> = heapless::String::new();
+            critical_section::with(|cs| {
+                TRACKER.borrow_ref_mut(cs).summary(|id, heard, best| {
+                    let _ = write!(line, "{id} heard {heard}x (best {best} dBm); ");
+                });
+            });
+            let ip = stack.config_v4().map(|c| c.address.address());
+            if line.is_empty() {
+                info!("last minute ({room}, {ip:?}): no HomeVoice phones heard; {sent} sent, {failed} failed");
+            } else {
+                info!("last minute ({room}, {ip:?}): {line}{sent} sent, {failed} failed");
+            }
+            sent = 0;
+            failed = 0;
+        }
+
+        let quiet = (now.as_secs() as u32).saturating_sub(LAST_ADV_SECS.load(Ordering::Relaxed));
+        if quiet > SILENT_REBOOT_SECS {
+            warn!("No Bluetooth advertisements for {quiet}s; rebooting");
+            Timer::after(Duration::from_millis(200)).await;
+            esp_hal::system::software_reset();
+        }
+    }
+}
+
+#[derive(Debug)]
+enum PostError {
+    Http(reqwless::Error),
+    Status(u16),
+    Body,
+}
+
+impl core::fmt::Display for PostError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            PostError::Http(e) => write!(f, "{e:?}"),
+            PostError::Status(s) => write!(f, "HTTP {s}"),
+            PostError::Body => f.write_str("request body too long"),
+        }
+    }
+}
+
+/// Where reports go and how they are signed.
+struct Target<'a> {
+    url: &'a str,
+    auth: &'a str,
+    offset: f32,
+}
+
+/// One report, the same JSON the Pi scanner sends:
+/// `{"room": "...", "beacon": "7a3f-19b2", "rssi": -61.5, "offset": 0}`.
+async fn post_presence(
+    tcp: &TcpClient<'_, 1, 1024, 1024>,
+    dns: &DnsSocket<'_>,
+    target: &Target<'_>,
+    room: &str,
+    id: BeaconId,
+    rssi: f32,
+) -> Result<(), PostError> {
+    let mut body: heapless::String<192> = heapless::String::new();
+    (|| -> core::fmt::Result {
+        body.write_str("{\"room\":\"")?;
+        beacon::write_json_str(&mut body, room)?;
+        write!(body, "\",\"beacon\":\"{id}\",\"rssi\":{rssi:.1},\"offset\":{}}}", target.offset)
+    })()
+    .map_err(|_| PostError::Body)?;
+
+    let mut client = HttpClient::new(tcp, dns);
+    let mut rx = [0u8; 512];
+    let request = client.request(Method::POST, target.url).await.map_err(PostError::Http)?;
+    let headers = [("Authorization", target.auth), ("Connection", "close")];
+    let mut request = request
+        .headers(&headers)
+        .content_type(ContentType::ApplicationJson)
+        .body(body.as_bytes());
+    let response = request.send(&mut rx).await.map_err(PostError::Http)?;
+    if response.status.is_successful() {
+        Ok(())
+    } else {
+        Err(PostError::Status(response.status.0))
+    }
+}
+
+/// Records every advertisement report into [`TRACKER`].
+struct AdvHandler;
+
+impl EventHandler for AdvHandler {
+    fn on_adv_reports(&self, mut reports: LeAdvReportsIter<'_>) {
+        let now = Instant::now();
+        LAST_ADV_SECS.store(now.as_secs() as u32, Ordering::Relaxed);
+        while let Some(Ok(report)) = reports.next() {
+            if let Some(id) = beacon::parse_homevoice(report.data) {
+                critical_section::with(|cs| {
+                    TRACKER.borrow_ref_mut(cs).record(id, report.rssi, now.as_millis());
+                });
+            }
+        }
+    }
+}
+
+#[embassy_executor::task]
+async fn ble_task(controller: ExternalController<BleConnector<'static>, 1>) {
+    let mut resources: HostResources<_, DefaultPacketPool, 1, 1> = HostResources::new();
+    let stack = trouble_host::new(controller, &mut resources)
+        .set_random_address(Address::random([0xc6, 0x4e, 0x41, 0x4e, 0x4f, 0xc6]))
+        .build();
+    let mut runner = stack.runner();
+    let mut scanner = Scanner::new(stack.central());
+    let handler = AdvHandler;
+
+    let (res, _) = join(runner.run_with_handler(&handler), async {
+        // The iBeacon is in the advertisement itself, so a passive scan is enough
+        // and keeps the phones from answering scan requests.
+        let config = ScanConfig {
+            active: false,
+            interval: Duration::from_millis(SCAN_INTERVAL_MS),
+            window: Duration::from_millis(SCAN_WINDOW_MS),
+            ..Default::default()
+        };
+        loop {
+            match scanner.scan(&config).await {
+                Ok(_session) => {
+                    info!("BLE scan running");
+                    // Holding the session keeps the scan going.
+                    loop {
+                        Timer::after(Duration::from_secs(3600)).await;
+                    }
+                }
+                Err(e) => {
+                    warn!("Starting the BLE scan failed: {e:?}; retrying");
+                    Timer::after(Duration::from_secs(5)).await;
+                }
+            }
+        }
+    })
+    .await;
+    warn!("BLE host stopped: {res:?}; rebooting");
+    Timer::after(Duration::from_millis(200)).await;
+    esp_hal::system::software_reset();
+}
+
+/// Read the saved room from the start of the NVS partition (unused otherwise;
+/// this firmware does not use ESP-IDF's NVS format).
+fn load_room(flash: &mut FlashStorage<'_>) -> Option<RoomName> {
+    let mut table = [0u8; PARTITION_TABLE_MAX_LEN];
+    let pt = read_partition_table(flash, &mut table).ok()?;
+    let nvs = pt.find_partition(PartitionType::Data(DataPartitionSubType::Nvs)).ok()??;
+    let mut region = nvs.as_flash_region(flash).ok()?;
+    let mut rec = [0u8; room::RECORD_LEN];
+    region.read(0, &mut rec).ok()?;
+    room::decode(&rec)
+}
+
+fn save_room(flash: &mut FlashStorage<'_>, name: &str) -> Result<(), ()> {
+    let mut table = [0u8; PARTITION_TABLE_MAX_LEN];
+    let pt = read_partition_table(flash, &mut table).map_err(|_| ())?;
+    let nvs = pt.find_partition(PartitionType::Data(DataPartitionSubType::Nvs)).map_err(|_| ())?.ok_or(())?;
+    let mut region = nvs.as_flash_region(flash).map_err(|_| ())?;
+    region.erase(0, 4096).map_err(|_| ())?;
+    region.write(0, &room::encode(name)).map_err(|_| ())
+}
+
+/// Tiny HTTP server for reading and changing the room:
+///
+/// - `GET /` returns `{"room": ..., "mac": ..., "version": ...}`.
+/// - `PUT /room` (or POST) with the room name as the body and
+///   `Authorization: Bearer <MH_VOICE_TOKEN>` saves it and takes effect at once.
+#[embassy_executor::task]
+async fn settings_task(stack: Stack<'static>, mut flash: FlashStorage<'static>, mac: [u8; 6]) {
+    let mut rx = [0u8; 1024];
+    let mut tx = [0u8; 512];
+    let mut buf = [0u8; 1024];
+    loop {
+        let mut sock = TcpSocket::new(stack, &mut rx, &mut tx);
+        sock.set_timeout(Some(Duration::from_secs(5)));
+        if sock.accept(SETTINGS_PORT).await.is_err() {
+            continue;
+        }
+        let mut n = 0;
+        let complete = loop {
+            match http::parse(&buf[..n]) {
+                http::Parse::Partial if n < buf.len() => {}
+                http::Parse::Done(_) => break true,
+                _ => break false,
+            }
+            match sock.read(&mut buf[n..]).await {
+                Ok(0) | Err(_) => break false,
+                Ok(k) => n += k,
+            }
+        };
+        let (status, body) = match (complete, http::parse(&buf[..n])) {
+            (true, http::Parse::Done(req)) => handle_settings(&req, &mut flash, mac),
+            _ => ("400 Bad Request", json_error("bad_request")),
+        };
+        let mut head: heapless::String<128> = heapless::String::new();
+        let _ = write!(
+            head,
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        use embedded_io_async::Write as _;
+        let _ = sock.write_all(head.as_bytes()).await;
+        let _ = sock.write_all(body.as_bytes()).await;
+        let _ = sock.flush().await;
+        sock.close();
+        Timer::after(Duration::from_millis(50)).await;
+    }
+}
+
+fn json_error(code: &str) -> heapless::String<192> {
+    let mut s = heapless::String::new();
+    let _ = write!(s, "{{\"code\":\"{code}\"}}");
+    s
+}
+
+fn handle_settings(
+    req: &http::Request<'_>,
+    flash: &mut FlashStorage<'_>,
+    mac: [u8; 6],
+) -> (&'static str, heapless::String<192>) {
+    match (req.method, req.path) {
+        ("GET", "/") | ("GET", "/status") => {}
+        ("PUT", "/room") | ("POST", "/room") => {
+            if !http::token_matches(req.bearer, MH_VOICE_TOKEN) {
+                return ("401 Unauthorized", json_error("unauthorized"));
+            }
+            let Some(name) = core::str::from_utf8(req.body).ok().and_then(room::validate) else {
+                return ("400 Bad Request", json_error("invalid_room"));
+            };
+            if save_room(flash, &name).is_err() {
+                return ("500 Internal Server Error", json_error("flash_write_failed"));
+            }
+            let old = critical_section::with(|cs| CURRENT_ROOM.borrow_ref_mut(cs).replace(name.clone()));
+            info!("Room changed: {old:?} -> {name:?}");
+        }
+        _ => return ("404 Not Found", json_error("not_found")),
+    }
+    let room = critical_section::with(|cs| CURRENT_ROOM.borrow_ref(cs).clone());
+    let mut s: heapless::String<192> = heapless::String::new();
+    let _ = (|| -> core::fmt::Result {
+        s.write_str("{\"room\":")?;
+        match &room {
+            Some(r) => {
+                s.write_char('"')?;
+                beacon::write_json_str(&mut s, r)?;
+                s.write_char('"')?;
+            }
+            None => s.write_str("null")?,
+        }
+        write!(
+            s,
+            ",\"mac\":\"{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}\",\"version\":\"{}\"}}",
+            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+            env!("CARGO_PKG_VERSION")
+        )
+    })();
+    ("200 OK", s)
+}
+
+#[embassy_executor::task]
+async fn wifi_task(mut controller: WifiController<'static>) {
+    loop {
+        match controller.connect_async().await {
+            Ok(_) => {
+                info!("Wi-Fi connected to {WIFI_SSID:?}");
+                let why = controller.wait_for_disconnect_async().await.ok();
+                warn!("Wi-Fi disconnected: {why:?}");
+            }
+            Err(e) => warn!("Wi-Fi connect failed: {e:?}"),
+        }
+        Timer::after(Duration::from_secs(5)).await;
+    }
+}
+
+#[embassy_executor::task]
+async fn net_task(mut runner: Runner<'static, Interface>) {
+    runner.run().await
+}

@@ -2,6 +2,8 @@
 
 Turns your existing **MeatHandler Pi** (in the Office) and **Raspberry Pi Zero W / Zero 2 W** boards into zero-config Bluetooth room scanners.
 
+> New rooms should use an M5Stack NanoC6 instead of a Pi Zero; see [`../nanoc6-ble`](../nanoc6-ble). It sends the same reports, so the two can run side by side.
+
 - **No UUIDs to configure on any Pi:** Every HomeVoice Android install automatically broadcasts a shared HomeVoice beacon type with its own unique phone ID (only while connected to Wi-Fi). Sharing the app with a family member works immediately without touching the Pis.
 - **Multi-person tracking in Home Assistant:** Setting **Your name** in HomeVoice Settings (e.g. `Enoch`, `Sarah`) creates per-person sensors (`sensor.homevoice_room_enoch`, `sensor.homevoice_room_sarah`) alongside `sensor.homevoice_room`.
 - **Stays in the last room:** A person stays in the last room they entered (all night on a nightstand, through Doze, even across a MeatHandler restart) until another room's scanner hears them or they leave home. Leaving home comes from their Home Assistant `person.*` entity (matched by the name set in HomeVoice, e.g. `Enoch` → `person.enoch`), or from the phone being off home Wi-Fi for 90 s.

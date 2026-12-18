@@ -1,0 +1,51 @@
+[package]
+name         = "nanoc6-ble"
+version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.95"
+description  = "HomeVoice BLE room scanner firmware for the M5Stack NanoC6 (ESP32-C6)"
+publish      = false
+
+# Its own workspace: this builds for the ESP32-C6, not the host, so it stays
+# out of the HomeArbitrator workspace at the repository root.
+[workspace]
+
+[[bin]]
+name = "nanoc6-ble"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+esp-hal = { version = "1.3.0", features = ["esp32c6", "log-04", "unstable"] }
+esp-rtos = { version = "0.5.0", features = ["embassy", "esp-alloc", "esp-radio", "esp32c6", "log-04"] }
+esp-radio = { version = "=1.0.0-rc.0", features = ["ble", "coex", "esp-alloc", "esp32c6", "log-04", "unstable", "wifi"] }
+esp-bootloader-esp-idf = { version = "0.7.0", features = ["esp32c6", "log-04", "unstable-hal"] }
+esp-alloc = { version = "0.12.0", features = ["esp32c6"] }
+esp-backtrace = { version = "0.21.0", features = ["esp32c6", "panic-handler", "println"] }
+esp-println = { version = "0.19.0", features = ["esp32c6", "log-04"] }
+log = "0.4.27"
+
+embassy-executor = { version = "0.10.0", features = ["log"] }
+embassy-time = { version = "0.5.1", features = ["log"] }
+embassy-futures = "0.1"
+embassy-net = { version = "0.9.1", features = ["dhcpv4", "dhcpv4-hostname", "dns", "log", "medium-ethernet", "tcp", "udp"] }
+
+# esp-radio 1.0.0-rc.0 speaks bt-hci 0.9, which is what trouble-host 0.7 uses.
+bt-hci = "0.9.0"
+trouble-host = { version = "0.7.0", default-features = false, features = ["central", "scan", "default-packet-pool"] }
+
+reqwless = { version = "0.14.0", default-features = false }
+heapless = "0.9"
+embedded-io-async = "0.7"
+critical-section = "1.2.0"
+static_cell = "2.1.1"
+
+[profile.dev]
+opt-level = "s"
+
+[profile.release]
+codegen-units = 1
+debug         = 2
+lto           = "fat"
+opt-level     = "s"
