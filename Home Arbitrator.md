@@ -4,7 +4,7 @@ Dec 13, 2026 · @Enoch Carter
 
 Home Arbitrator is one Rust service that owns the house's data. It keeps its own SQLite database of rooms, devices, state, people, facts and history, fills it from Home Assistant and future sources through connectors, and serves two clients: the voice LLM and a new cross-platform Slint app. The name covers both the service and the assistant that speaks for it.
 
-It starts on the MeatHandler Pi (10.43.1.57) as its own binary, next to MeatHandler, and moves to the NUC later by copying one binary and one database file.
+It starts on the MeatHandler Pi as its own binary, next to MeatHandler, and moves to the NUC later by copying one binary and one database file.
 
 **Scope of v1:** everything the voice path in MeatHandler does today (voice route, house facts, answer gate, automations, command log), rehomed onto the Arbitrator database, plus a Slint app for Android and desktop. Car and WiCAN data stay in MeatHandler.
 
@@ -91,7 +91,7 @@ The Home Assistant connector uses the websocket API: `get_states` for discovery,
 
 ### API
 
-Arbitrator listens on `127.0.0.1:8095`. MeatHandler already terminates TLS on 8443 with the No-IP certificate, so it proxies `/v1/*` to Arbitrator: no new port forward and no second certificate.
+Arbitrator listens on the Pi's loopback (`ARB_LISTEN`). MeatHandler already terminates TLS on its public port with the No-IP certificate, so it proxies `/v1/*` to Arbitrator: no new port forward and no second certificate.
 
 | Route | Purpose |
 | --- | --- |
@@ -109,7 +109,7 @@ Auth: one bearer token per client, stored hashed in `clients`, so a lost phone o
 
 ## The LLM
 
-The model stays where it is (Qwen2.5-1.5B-Instruct Q4\_0 under llama-server on the EVK, 10.43.1.211:8080). What changes is that Arbitrator builds everything it sees from the database.
+The model stays where it is (Qwen2.5-1.5B-Instruct Q4\_0 under llama-server on the EVK). What changes is that Arbitrator builds everything it sees from the database.
 
 - **Prompt from the database.** The device list uses Arbitrator's short names, not Control4's joined ones. Shorter names cut the cold read (about 560 tokens and 45 s today) and make choices more reliable.
 - **Grammar from capabilities.** The one-line action grammar is generated from `entities`, so each device still only gets the actions that fit it.
@@ -147,11 +147,11 @@ On desktop the same Slint app runs with no shell; talk falls back to typed text.
 
 The current HomeVoice app keeps working at every step, because MeatHandler forwards the old routes until the new app replaces it.
 
-1. Run Arbitrator beside MeatHandler on `127.0.0.1:8095`, read-only: Home Assistant connector, database, `GET /v1/home`.
+1. Run Arbitrator beside MeatHandler on loopback, read-only: Home Assistant connector, database, `GET /v1/home`.
 2. Import `house-facts.md`, `answer-rules.json` and `voice-log.jsonl` into the database.
 3. Move `voice.rs`, `house.rs`, `weather.rs` and `automations.rs` into Arbitrator. MeatHandler forwards `/api/voice` to `/v1/voice`, so the Kotlin app sees no change.
 4. Ship the Slint app against `/v1`.
-5. Remove the voice modules from MeatHandler. It keeps the car, WiCAN ingest, the Home Assistant proxy on 8444 and TLS on 8443.
+5. Remove the voice modules from MeatHandler. It keeps the car, WiCAN ingest, the Home Assistant proxy and its TLS front.
 6. Move to the NUC: copy the binary and `arbitrator.db`, point MeatHandler's upstream at the NUC.
 
 ## Milestones
@@ -182,7 +182,7 @@ Each milestone ends with something usable on its own.
 3. Paste this into the Project instructions:
 
 ```text
-Home Arbitrator is a Rust service (axum, SQLite) that owns the home's database. It runs on the MeatHandler Pi (10.43.1.57, armv7, 1 GB RAM) behind MeatHandler's TLS, syncs from Home Assistant (10.43.1.77) through connectors, feeds the voice LLM on the EVK (10.43.1.211:8080), and backs a Slint app for Android and desktop with a thin Kotlin shell. Use the Home Arbitrator doc for design and decisions, and the Home Automation Voice Assistant doc for hardware, IPs and entity IDs. Prefer Rust. Keep data traffic minimal: manual refresh, no polling. Car and WiCAN work stays in MeatHandler and is out of scope here.
+Home Arbitrator is a Rust service (axum, SQLite) that owns the home's database. It runs on the MeatHandler Pi (armv7, 1 GB RAM) behind MeatHandler's TLS, syncs from Home Assistant through connectors, feeds the voice LLM on the EVK, and backs a Slint app for Android and desktop with a thin Kotlin shell. Use the Home Arbitrator doc for design and decisions, and the Home Automation Voice Assistant doc for hardware, IPs and entity IDs. Prefer Rust. Keep data traffic minimal: manual refresh, no polling. Car and WiCAN work stays in MeatHandler and is out of scope here.
 ```
 
 4. Check the Project's memory setting, which decides whether it shares memory with Home Automation.

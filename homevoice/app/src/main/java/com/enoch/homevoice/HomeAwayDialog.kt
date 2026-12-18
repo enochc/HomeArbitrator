@@ -59,7 +59,7 @@ fun HomeAwayDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
                         Text("Install the Home Assistant app")
                     }
                     Text(
-                        "Sign in with ${HomeAssistantApp.EXTERNAL_URL} and allow location \"All the time\".",
+                        "Sign in with ${HomeAssistantApp.EXTERNAL_URL.ifEmpty { "MeatHandler's Home Assistant address" }} and allow location \"All the time\".",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -246,8 +246,11 @@ private fun LinkButton(label: String, installed: Boolean, onClick: () -> Unit) {
 /** Talking to the official Home Assistant Android app. */
 object HomeAssistantApp {
     private val PACKAGES = listOf("io.homeassistant.companion.android", "io.homeassistant.companion.android.minimal")
-    /** MeatHandler's HTTPS front for Home Assistant, reachable at home and away. */
-    const val EXTERNAL_URL = "https://meathandler.ddns.net:8444"
+    /**
+     * MeatHandler's HTTPS front for Home Assistant, reachable at home and
+     * away. Set at build time from homevoice.haUrl in local.properties.
+     */
+    const val EXTERNAL_URL = BuildConfig.HA_URL
 
     fun installed(context: Context): Boolean = PACKAGES.any {
         try {

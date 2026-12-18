@@ -276,7 +276,7 @@ def main() -> None:
         return
 
     room = os.environ.get("ROOM", "").strip()
-    url = os.environ.get("MEATHANDLER_URL", "http://10.43.1.57:8080").strip()
+    url = os.environ.get("MEATHANDLER_URL", "").strip()
     token = os.environ.get("MH_VOICE_TOKEN", "").strip()
     extra_uuids = {
         u.strip().lower()
@@ -288,8 +288,8 @@ def main() -> None:
     interval = float(os.environ.get("POST_INTERVAL", "1.0"))
     cycle_secs = float(os.environ.get("SCAN_CYCLE_SECS", "8.0"))
 
-    if not room or not token:
-        print("Required env vars: ROOM and MH_VOICE_TOKEN.", file=sys.stderr)
+    if not room or not token or not url:
+        print("Required env vars: ROOM, MH_VOICE_TOKEN and MEATHANDLER_URL.", file=sys.stderr)
         sys.exit(2)
 
     asyncio.run(run_scanner(room, url, token, extra_uuids, extra_macs, offset, interval, cycle_secs))

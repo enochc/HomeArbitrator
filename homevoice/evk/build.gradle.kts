@@ -6,6 +6,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Real addresses never go in the repo. They come from local.properties
+// (gitignored) or -P flags, e.g. homevoice.serverUrl=https://<host>:<port>.
+val localProps = java.util.Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+fun localSetting(key: String): String =
+    (project.findProperty(key) as String?) ?: localProps.getProperty(key) ?: ""
+
+val llmPort = localSetting("homevoice.llmPort")
+
 android {
     namespace = "com.enoch.homevoice.evk"
     compileSdk = 35
@@ -17,7 +27,9 @@ android {
         versionCode = 2
         versionName = "0.2"
         ndk { abiFilters += "arm64-v8a" }
+        buildConfigField("int", "LLM_PORT", llmPort.ifEmpty { "0" })
     }
+    buildFeatures { buildConfig = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -45,4 +57,11 @@ val copyLlamaServer by tasks.registering(Copy::class) {
     rename { "libllama_server.so" }
     into(layout.buildDirectory.dir("llamaLibs/arm64-v8a"))
 }
-tasks.named("preBuild") { dependsOn(copyLlamaServer) }
+tasks.named("preBuild") {
+    dependsOn(copyLlamaServer)
+    doFirst {
+        check(llmPort.toIntOrNull() != null) {
+            "Set homevoice.llmPort (llama-server's port) in local.properties or pass -Phomevoice.llmPort=<port>."
+        }
+    }
+}

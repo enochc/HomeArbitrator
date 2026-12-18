@@ -25,13 +25,19 @@ done
 
 if [ "$OFFICE" = 1 ]; then
   : "${ROOM:=Office}"
-  : "${MEATHANDLER_URL:=http://127.0.0.1:8080}"
-  if [ -z "${MH_VOICE_TOKEN:-}" ] && [ -f /etc/meathandler/env ]; then
-    MH_VOICE_TOKEN="$(grep -E '^MH_VOICE_TOKEN=' /etc/meathandler/env | head -1 | cut -d= -f2- | tr -d '"')"
+  if [ -f /etc/meathandler/env ]; then
+    if [ -z "${MH_VOICE_TOKEN:-}" ]; then
+      MH_VOICE_TOKEN="$(grep -E '^MH_VOICE_TOKEN=' /etc/meathandler/env | head -1 | cut -d= -f2- | tr -d '"')"
+    fi
+    # MeatHandler's plain HTTP port on this Pi, from its own settings.
+    if [ -z "${MEATHANDLER_URL:-}" ]; then
+      HTTP_PORT="$(grep -E '^MH_HTTP_ADDR=' /etc/meathandler/env | head -1 | cut -d= -f2- | tr -d '"' | sed 's/.*://')"
+      if [ -n "$HTTP_PORT" ]; then MEATHANDLER_URL="http://127.0.0.1:$HTTP_PORT"; fi
+    fi
   fi
-else
-  : "${MEATHANDLER_URL:=http://10.43.1.57:8080}"
 fi
+
+: "${MEATHANDLER_URL:?Set MEATHANDLER_URL (e.g. MEATHANDLER_URL=http://<meathandler-host>:<port>)}"
 
 : "${ROOM:?Set ROOM (e.g. ROOM=\"Family Room\")}"
 : "${MH_VOICE_TOKEN:?Set MH_VOICE_TOKEN}"

@@ -9,7 +9,7 @@ phone (HomeVoice app) --text--> MeatHandler /api/voice --> llama-server on the E
 ```
 
 The phone turns speech into text with Android's own recognizer and sends it to
-`https://meathandler.ddns.net:8443/api/voice`. MeatHandler
+MeatHandler's `/api/voice` over HTTPS. MeatHandler
 ([`meathandler-server/src/voice.rs`](https://github.com/enochc/meatpi/blob/main/meathandler-server/src/voice.rs)
 in the meatpi repo) handles plain "turn on/off <device>"
 itself, sends everything else to the LLM on the NXP EVK, and calls Home
@@ -20,7 +20,7 @@ Assistant. The reply is spoken on the phone.
 | Path | What |
 | --- | --- |
 | `app/` | Android app (Kotlin, Compose). Settings: server URL, voice token (`MH_VOICE_TOKEN`), reply volume and voice. |
-| `evk/` | "HomeVoice LLM", a second Android app that runs on the EVK (10.43.1.211). It keeps llama-server with Qwen2.5-1.5B-Instruct (Q4_0) running on port 8080: starts at boot, restarts it if it exits, shows status in a notification. |
+| `evk/` | "HomeVoice LLM", a second Android app that runs on the EVK. It keeps llama-server with Qwen2.5-1.5B-Instruct (Q4_0) running on the port set by `homevoice.llmPort`: starts at boot, restarts it if it exits, shows status in a notification. |
 | `evk/llm-setup.sh` | Builds and installs that app, puts the model in it, and starts it. Also `status`, `restart`, `stop`. |
 | `home-assistant/arrive-leave.yaml` | Home Assistant automations for arriving and leaving home. |
 | `tools/make-icon.py` | Regenerates the launcher icon and mic drawables from one set of shapes. |
@@ -30,6 +30,10 @@ Assistant. The reply is spoken on the phone.
 
 ```bash
 cd homevoice
+# Addresses come from local.properties (gitignored), never from the repo:
+#   homevoice.serverUrl=https://<meathandler-host>:<port>   # app's default server
+#   homevoice.haUrl=https://<meathandler-host>:<port>       # Home Assistant via MeatHandler
+#   homevoice.llmPort=<port>                                # llama-server port on the EVK (required for evk/)
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk   # pick the phone with -s if the EVK is also connected
 ```
@@ -111,7 +115,7 @@ These run in Home Assistant, triggered by the official Home Assistant phone
 app's location tracking. The automations are in `home-assistant/arrive-leave.yaml`.
 
 1. Install the Home Assistant app on the phone and sign in with
-   `https://meathandler.ddns.net:8444`, which works at home and away.
+   MeatHandler's Home Assistant address (`homevoice.haUrl`), which works at home and away.
 2. When it asks, allow location "All the time" (it has to notice you crossing
    the zone edge with the phone in your pocket), and let it ignore battery
    optimization.
@@ -191,8 +195,8 @@ In `/etc/meathandler/env` on the MeatHandler Pi:
 
 ```
 MH_VOICE_TOKEN=...            # created by install.sh; paste into the app
-MH_LLM_URL=http://10.43.1.211:8080
-MH_HA_URL=http://10.43.1.77
+MH_LLM_URL=http://<evk-host>:<port>
+MH_HA_URL=http://<home-assistant-host>
 MH_HA_TOKEN=...               # Home Assistant long-lived token
 ```
 

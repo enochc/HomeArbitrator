@@ -27,18 +27,20 @@ ssh -t enoch@MeatHandler.local 'cd ~/pi-ble && chmod +x install.sh && sudo ./ins
 
 Works on a Pi Zero W (use the 32-bit Raspberry Pi OS Lite image) or a Pi Zero 2 W.
 In Raspberry Pi Imager set a hostname (e.g. `pizero-family`), your username, SSH,
-and the home Wi-Fi (`boss`, the 10.43.1.x network, so it can reach MeatHandler on
-`http://10.43.1.57:8080`). Recent images have no default `pi` user, so use the
+and the home Wi-Fi, so it can reach MeatHandler's plain HTTP port on the LAN
+(`MEATHANDLER_URL` in your local `.env`). Recent images have no default `pi` user, so use the
 username you set.
 
 Run these and the step 2 commands on your Mac from the HomeArbitrator folder (or
 `home-arbitrator/` inside meatpi), not inside an ssh session on the Zero).
-Get the voice token from MeatHandler, copy the scanner over, and install:
+Get the voice token from MeatHandler, copy the scanner over, and install
+(with `MEATHANDLER_URL=http://<meathandler-host>:<port>` in the repo's `.env`):
 
 ```bash
+set -a; . ./.env; set +a
 TOKEN=$(ssh -t enoch@MeatHandler.local "sudo grep ^MH_VOICE_TOKEN= /etc/meathandler/env | cut -d= -f2" | tee /dev/tty | tail -1 | tr -d '\r"')
 scp -r homevoice/pi-ble enoch@pizero-family.local:~/pi-ble
-ssh -t enoch@pizero-family.local "cd ~/pi-ble && sudo ROOM='Family Room' MH_VOICE_TOKEN='$TOKEN' bash ./install.sh"
+ssh -t enoch@pizero-family.local "cd ~/pi-ble && sudo ROOM='Family Room' MH_VOICE_TOKEN='$TOKEN' MEATHANDLER_URL='$MEATHANDLER_URL' bash ./install.sh"
 ```
 
 Then check it:
@@ -62,5 +64,5 @@ always restarts the service.
 2. Open **Settings**, optionally enter **Your name** (`Enoch`), and make sure **Room presence beacon** is switched **On** (granting *Nearby devices* when prompted). It broadcasts in low-power mode (about once a second) by default; **Faster room changes** switches to medium power (about 4 times a second).
 3. Verify on any Pi with `/usr/local/bin/homevoice-ble-scanner.py --discover 8` or check MeatHandler:
    ```bash
-   curl -H "Authorization: Bearer $MH_VOICE_TOKEN" http://10.43.1.57:8080/api/voice/presence
+   curl -H "Authorization: Bearer $MH_VOICE_TOKEN" "$MEATHANDLER_URL/api/voice/presence"
    ```

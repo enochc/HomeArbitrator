@@ -33,7 +33,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Config {
     /// Instance ID, e.g. `ha_main`.
     pub id: String,
-    /// Base URL, e.g. `http://10.43.1.77`. `https` is accepted too.
+    /// Base URL, e.g. `http://homeassistant.local`. `https` is accepted too.
     pub url: String,
     /// Long-lived access token. Comes from the environment, never from a file
     /// in the repo.
@@ -234,9 +234,9 @@ mod tests {
 
     #[test]
     fn websocket_url_follows_the_base_url() {
-        assert_eq!(ha("http://10.43.1.77").ws_url(), "ws://10.43.1.77/api/websocket");
-        assert_eq!(ha("http://10.43.1.77:8123/").ws_url(), "ws://10.43.1.77:8123/api/websocket");
+        assert_eq!(ha("http://192.0.2.10").ws_url(), "ws://192.0.2.10/api/websocket");
+        assert_eq!(ha("http://192.0.2.10:1234/").ws_url(), "ws://192.0.2.10:1234/api/websocket");
         assert_eq!(ha("https://ha.example").ws_url(), "wss://ha.example/api/websocket");
-        assert_eq!(ha("10.43.1.77").ws_url(), "ws://10.43.1.77/api/websocket");
+        assert_eq!(ha("192.0.2.10").ws_url(), "ws://192.0.2.10/api/websocket");
     }
 }

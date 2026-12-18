@@ -151,7 +151,8 @@ class LlmService : Service() {
     }
 
     companion object {
-        const val PORT = 8080
+        /** From homevoice.llmPort in local.properties (see evk/build.gradle.kts). */
+        const val PORT = BuildConfig.LLM_PORT
         const val MODEL_FILE = "model.gguf"
         const val STATUS_PREFS = "llm_status"
         const val ACTION_RESTART = "com.enoch.homevoice.evk.RESTART"

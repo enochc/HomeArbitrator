@@ -13,10 +13,10 @@ Arbitrator is gradually taking over from MeatHandler.
 
 | Service | Runs on | Lives in | Status |
 | --- | --- | --- | --- |
-| **Home Arbitrator** (`arbitrator`) | MeatHandler Pi, 10.43.1.57, `127.0.0.1:8095` | `crates/` here | Running. M1 and M2: Home Assistant sync, naming, facts, imports |
-| **Home Assistant** | 10.43.1.77 (port 80) | its own box | In use. Talks to Control4, Zigbee and Z-Wave |
-| **MeatHandler** | MeatHandler Pi, 10.43.1.57 | [meatpi](https://github.com/enochc/meatpi) `meathandler-server/` | In use. TLS front, today's voice route, car data |
-| **Voice LLM** (llama-server) | NXP EVK, 10.43.1.211:8080 | `homevoice/evk/`, `scripts/llm-build.sh` | In use |
+| **Home Arbitrator** (`arbitrator`) | MeatHandler Pi, loopback only (`ARB_LISTEN`) | `crates/` here | Running. M1 and M2: Home Assistant sync, naming, facts, imports |
+| **Home Assistant** | its own box on the LAN | its own box | In use. Talks to Control4, Zigbee and Z-Wave |
+| **MeatHandler** | MeatHandler Pi | [meatpi](https://github.com/enochc/meatpi) `meathandler-server/` | In use. TLS front, today's voice route, car data |
+| **Voice LLM** (llama-server) | NXP EVK | `homevoice/evk/`, `scripts/llm-build.sh` | In use |
 | **HomeVoice app** | Android phone | `homevoice/app/` | In use. Push-to-talk, widget, room detection |
 | **BLE room scanners** | MeatHandler Pi and Pi Zeros | `homevoice/pi-ble/` | In use. Post sightings to MeatHandler |
 | **Arbitrator app** (Slint) | Desktop now, Android in M5 | `crates/arbitrator-app` | Desktop in M4: rooms, devices and controls |
@@ -24,16 +24,16 @@ Arbitrator is gradually taking over from MeatHandler.
 ### How they connect today
 
 ```
-HomeVoice app --HTTPS :8443--> MeatHandler /api/voice ---> llama-server on the EVK (:8080)
-                                    |
-BLE scanners ---HTTP :8080--> /api/voice/presence
-                                    |
-                                    +---> Home Assistant (:80) ---> Control4, Zigbee, Z-Wave
+HomeVoice app --HTTPS--> MeatHandler /api/voice ---> llama-server on the EVK
+                              |
+BLE scanners ---HTTP----> /api/voice/presence
+                              |
+                              +---> Home Assistant ---> Control4, Zigbee, Z-Wave
 ```
 
 1. The phone turns speech into text with Android's recognizer and posts it,
    with the room it detected from Wi-Fi, to MeatHandler's `/api/voice` over
-   HTTPS on 8443 (the No-IP certificate for `meathandler.ddns.net`).
+   HTTPS (MeatHandler's public port, with its No-IP certificate).
 2. MeatHandler answers clock, facts, weather and sun questions itself, matches
    plain "turn on the porch light" phrases, then tries Home Assistant's Assist,
    and only then asks the model on the EVK. The model replies with a single
@@ -42,13 +42,13 @@ BLE scanners ---HTTP :8080--> /api/voice/presence
    back a short reply, which the phone speaks.
 4. The BLE scanners hear each phone's HomeVoice beacon and post room sightings
    to MeatHandler, which publishes per-person room sensors to Home Assistant.
-5. MeatHandler also proxies Home Assistant on 8444 with TLS, so the Home
+5. MeatHandler also proxies Home Assistant on a second TLS port, so the Home
    Assistant phone app works at home and away.
 
 ### Where it is going
 
 ```
-Slint app, HomeVoice --HTTPS :8443--> MeatHandler --/v1/*--> Arbitrator (127.0.0.1:8095)
+Slint app, HomeVoice --HTTPS--> MeatHandler --/v1/*--> Arbitrator (loopback)
                                                                  |  SQLite: arbitrator.db
                                                                  +--> Home Assistant (connector)
                                                                  +--> llama-server on the EVK
@@ -105,13 +105,19 @@ phone's room before it forwards a voice command.
 
 ## Running it
 
+Real addresses and ports never go in the repo. Copy
+[.env.example](.env.example) to `.env` (gitignored) and fill in your own;
+the scripts and the app build read it from there. Below, `<port>` and the
+`<...-host>` names stand for those values.
+
 ```bash
 cargo test
+set -a; . ./.env; set +a          # ARB_LISTEN, ARB_HA_URL, ARB_LLM_URL, ...
 export ARB_HA_TOKEN=...            # a Home Assistant long-lived access token
 cargo run -p arbitrator-server -- client add laptop   # prints a token once
-cargo run -p arbitrator-server                         # serves 127.0.0.1:8095
-curl -H "Authorization: Bearer <token>" http://127.0.0.1:8095/v1/home
-curl -X POST -H "Authorization: Bearer <token>" http://127.0.0.1:8095/v1/refresh
+cargo run -p arbitrator-server                         # serves on ARB_LISTEN
+curl -H "Authorization: Bearer <token>" "http://$ARB_LISTEN/v1/home"
+curl -X POST -H "Authorization: Bearer <token>" "http://$ARB_LISTEN/v1/refresh"
 ```
 
 All settings come from `ARB_*` environment variables; see
@@ -221,7 +227,7 @@ On the Pi it runs as the `arbitrator` user under
 `/var/lib/arbitrator` and settings in `/etc/arbitrator/env`. The first install
 reuses MeatHandler's Home Assistant token (`MH_HA_TOKEN`) if there is one. It
 listens on the Pi's loopback only, so test it there:
-`ssh enoch@MeatHandler.local 'curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:8095/v1/home'`. Keep the single quotes: without them ssh drops the inner quotes and curl hangs.
+`ssh enoch@MeatHandler.local 'curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:<port>/v1/home'`. Keep the single quotes: without them ssh drops the inner quotes and curl hangs.
 
 ### Switching voice over to Arbitrator
 
@@ -230,7 +236,7 @@ listens on the Pi's loopback only, so test it there:
 2. Make a token for MeatHandler: `scripts/arbitrator-deploy.sh --token meathandler`.
 3. On the Pi, add to `/etc/meathandler/env` and restart MeatHandler (with the
    meatpi build that has `arbitrator.rs`):
-   `MH_ARBITRATOR_URL=http://127.0.0.1:8095` and `MH_ARBITRATOR_TOKEN=<that token>`.
+   `MH_ARBITRATOR_URL=http://<ARB_LISTEN>` and `MH_ARBITRATOR_TOKEN=<that token>`.
 4. The phone app keeps working unchanged. Remove the two lines and restart
    MeatHandler to go back.
 
@@ -266,8 +272,8 @@ last ETag so an unchanged home costs a `304`. It never polls. Controls call
 scripts/arbitrator-deploy.sh --token desktop
 
 cargo run -p arbitrator-app --release
-# Settings: server https://meathandler.ddns.net:8443 (MeatHandler forwards /v1)
-# and the token above.
+# Settings: server https://<meathandler-host>:<port> (MeatHandler forwards /v1)
+# and the token above. ARB_APP_SERVER in .env pre-fills the server at build time.
 
 # Screenshots with a made-up home, no server or display needed:
 cargo run -p arbitrator-app --example screenshot -- target/shots
@@ -282,7 +288,7 @@ If none is running, the app still works but asks for the token each launch.
 ## The voice LLM
 
 The model is Qwen2.5-1.5B-Instruct in Q4_0, served by llama.cpp's
-`llama-server` on the NXP EVK at 10.43.1.211:8080. The EVK runs Android on
+`llama-server` on the NXP EVK (address in `ARB_LLM_URL`). The EVK runs Android on
 Cortex-A53 cores without dotprod, so the build targets plain armv8-a and the
 model stays Q4_0 (K-quants are about 4x slower there). On the EVK the server
 runs inside the HomeVoice LLM app (`homevoice/evk`), which starts it at boot
@@ -295,10 +301,10 @@ homevoice/evk/llm-setup.sh status # is it answering
 ```
 
 To work on the voice path without the EVK, build and run the same model on
-your own machine (same flags: 4 threads, 4096 context, port 8080):
+your own machine (same flags: 4 threads, 4096 context, port from `LLM_PORT`):
 
 ```bash
-scripts/llm-build.sh serve-host   # builds into build/llm/bin/, downloads the model, serves 127.0.0.1:8080
+scripts/llm-build.sh serve-host   # builds into build/llm/bin/, downloads the model, serves 127.0.0.1:$LLM_PORT
 scripts/llm-build.sh bench-host   # llama-bench with the same model
 ```
 
