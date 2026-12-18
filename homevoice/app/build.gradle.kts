@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Real addresses never go in the repo. They come from local.properties
+// (gitignored) or -P flags, e.g. homevoice.serverUrl=https://<host>:<port>.
+val localProps = java.util.Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+fun localSetting(key: String): String =
+    (project.findProperty(key) as String?) ?: localProps.getProperty(key) ?: ""
+
 android {
     namespace = "com.enoch.homevoice"
     compileSdk = 35
@@ -14,6 +22,9 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1"
+        // Empty when unset: enter the server in Settings instead.
+        buildConfigField("String", "DEFAULT_URL", "\"${localSetting("homevoice.serverUrl")}\"")
+        buildConfigField("String", "HA_URL", "\"${localSetting("homevoice.haUrl")}\"")
     }
 
     buildTypes {
@@ -30,6 +41,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     // Ships home-assistant/arrive-leave.yaml so the Home & Away screen can
     // copy the automations.

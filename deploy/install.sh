@@ -16,8 +16,15 @@ install -m 755 arbitrator /usr/local/bin/arbitrator
 touch "$ENV"
 set_default() { grep -q "^$1=" "$ENV" || echo "$1=$2" >> "$ENV"; }
 set_default ARB_DB "$DATA/arbitrator.db"
-set_default ARB_LISTEN 127.0.0.1:8095
-set_default ARB_HA_URL http://10.43.1.77
+# Addresses and ports are never committed: scripts/arbitrator-deploy.sh passes
+# them in from the local .env on a first install.
+for key in ARB_LISTEN ARB_HA_URL ARB_LLM_URL; do
+  if [ -n "${!key:-}" ]; then
+    set_default "$key" "${!key}"
+  elif ! grep -q "^$key=" "$ENV"; then
+    echo "No $key in $ENV yet: add $key=... there and re-run."
+  fi
+done
 set_default RUST_LOG info
 # MeatHandler on this Pi already holds a Home Assistant token. Reuse it the
 # first time so Arbitrator syncs straight away; replace it with a token of its
@@ -43,7 +50,7 @@ sleep 1
 systemctl --no-pager --lines=5 status arbitrator || true
 
 echo
-echo "Arbitrator: http://127.0.0.1:8095 on this Pi (MeatHandler will front it later)."
+echo "Arbitrator: http://$(grep '^ARB_LISTEN=' "$ENV" | cut -d= -f2-) on this Pi (MeatHandler fronts it)."
 echo "Make a client token with:"
 echo "  sudo -u arbitrator env ARB_DB=$DATA/arbitrator.db arbitrator client add <name>"
 echo "or from the Mac: scripts/arbitrator-deploy.sh --token <name>"

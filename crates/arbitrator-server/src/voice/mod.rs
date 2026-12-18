@@ -68,7 +68,7 @@ const HEALTH_EVERY: Duration = Duration::from_secs(5);
 /// Voice settings, from `ARB_*` variables (see config.rs).
 #[derive(Debug, Clone, Default)]
 pub struct VoiceConfig {
-    /// llama-server, e.g. `http://10.43.1.211:8080`. Without it only the
+    /// llama-server, e.g. `http://<llm-host>:<port>`. Without it only the
     /// matcher, Assist and the direct answers work.
     pub llm_url: Option<String>,
     /// Home Assistant's REST API for Assist, the forecast and the sun's

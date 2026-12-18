@@ -82,6 +82,7 @@ fn main() {
     ui.set_menu_open(false);
 
     ui.set_settings_open(true);
-    ui.set_server_url(arbitrator_app::DEFAULT_SERVER.into());
+    // A stand-in, so a screenshot never shows the real address.
+    ui.set_server_url("https://meathandler.example.net".into());
     shot(&window, &ui, 1000, 640, &dir.join("settings.png"));
 }

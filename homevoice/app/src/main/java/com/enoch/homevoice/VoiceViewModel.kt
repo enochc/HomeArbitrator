@@ -734,7 +734,8 @@ class VoiceViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
-        const val DEFAULT_URL = "https://meathandler.ddns.net:8443"
+        /** From homevoice.serverUrl in local.properties; empty when unset. */
+        const val DEFAULT_URL = BuildConfig.DEFAULT_URL
         /** Keep a manually picked room active for 5 minutes unless re-scanned. */
         private const val MANUAL_ROOM_HOLD_MS = 5 * 60_000L
         private val SPEECH: AudioAttributes = AudioAttributes.Builder()

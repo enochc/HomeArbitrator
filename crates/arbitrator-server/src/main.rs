@@ -116,6 +116,9 @@ fn import(cfg: &Config, args: &[&str]) -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn serve(cfg: Config) -> anyhow::Result<()> {
+    let listen = cfg
+        .listen
+        .ok_or_else(|| anyhow::anyhow!("ARB_LISTEN is not set (e.g. ARB_LISTEN=127.0.0.1:<port>)"))?;
     let conn = arbitrator_core::open(&cfg.db_path)?;
     tracing::info!(db = %cfg.db_path, "database open");
 
@@ -132,7 +135,7 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
                 ignore_platforms: ha.ignore_platforms.clone(),
             })));
         }
-        None => tracing::warn!("ARB_HA_TOKEN not set, the Home Assistant connector is off"),
+        None => tracing::warn!("ARB_HA_TOKEN or ARB_HA_URL not set, the Home Assistant connector is off"),
     }
 
     let app = App::new(conn, connectors, cfg.event_days, cfg.voice.clone())?;
@@ -145,8 +148,8 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
     arbitrator_server::push::spawn(app.clone());
     arbitrator_server::voice::spawn_keep_warm(app.clone());
 
-    let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
-    tracing::info!(listen = %cfg.listen, "serving");
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    tracing::info!(listen = %listen, "serving");
     axum::serve(listener, router(app)).with_graceful_shutdown(shutdown()).await?;
     Ok(())
 }

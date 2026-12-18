@@ -14,8 +14,11 @@
 set -euo pipefail
 
 : "${HA_TOKEN:?Set HA_TOKEN to a Home Assistant long-lived access token}"
-HA="${HA_URL:-http://10.43.1.77}"
-LLM="${LLM_URL:-http://10.43.1.211:8080}"
+# HA_URL and LLM_URL can also come from the repo's gitignored .env.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$HERE/../../.env" ]; then set -a; . "$HERE/../../.env"; set +a; fi
+HA="${HA_URL:-${ARB_HA_URL:?Set HA_URL (or ARB_HA_URL in .env) to Home Assistant base URL}}"
+LLM="${LLM_URL:-${ARB_LLM_URL:?Set LLM_URL (or ARB_LLM_URL in .env) to llama-server base URL}}"
 SERVER_DIR="${SERVER_DIR:-$HOME/meatpi/meathandler-server}"
 NAME="${1:-color lamp}"
 AUTH="Authorization: Bearer $HA_TOKEN"

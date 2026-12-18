@@ -16,11 +16,15 @@
 # and runs install.sh there, which keeps /etc/arbitrator/env and the database.
 #
 # Override the target with ARB_HOST (default enoch@MeatHandler.local).
+# Real addresses and ports live in the repo's gitignored .env (.env.example).
 set -euo pipefail
 
-HOST="${ARB_HOST:-enoch@MeatHandler.local}"
 TARGET=armv7-unknown-linux-gnueabihf
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# ARB_LISTEN, ARB_HA_URL and ARB_LLM_URL from .env are handed to install.sh,
+# which only uses them for settings the Pi doesn't have yet.
+if [ -f "$ROOT/.env" ]; then set -a; . "$ROOT/.env"; set +a; fi
+HOST="${ARB_HOST:-enoch@MeatHandler.local}"
 
 tests=1
 mode=deploy
@@ -32,7 +36,7 @@ while [ $# -gt 0 ]; do
     --logs) mode=logs ;;
     --token) mode=token; name="${2:?--token needs a client name}"; shift ;;
     --import) mode=import ;;
-    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1 (try --help)" >&2; exit 2 ;;
   esac
   shift
@@ -43,8 +47,9 @@ step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 # Arbitrator listens on the Pi's loopback only, so check it over ssh.
 check() {
   step "Waiting for the service"
-  if ssh "$HOST" 'for i in $(seq 20); do curl -sf -m 2 http://127.0.0.1:8095/v1/health >/dev/null && exit 0; sleep 1; done; exit 1'; then
-    echo "Up: http://127.0.0.1:8095/v1/health answers on the Pi."
+  : "${ARB_LISTEN:?Set ARB_LISTEN in .env (the address Arbitrator listens on, on the Pi)}"
+  if ssh "$HOST" "for i in \$(seq 20); do curl -sf -m 2 http://$ARB_LISTEN/v1/health >/dev/null && exit 0; sleep 1; done; exit 1"; then
+    echo "Up: /v1/health answers on the Pi."
     ssh -t "$HOST" 'sudo journalctl -u arbitrator -n 10 --no-pager'
   else
     echo "No answer from /v1/health after 20 s. Recent log:" >&2
@@ -113,7 +118,7 @@ ssh "$HOST" 'mkdir -p ~/arbitrator-install'
 scp -q "$BIN" "$ROOT"/deploy/arbitrator.service "$ROOT"/deploy/install.sh "$HOST:arbitrator-install/"
 
 step "Installing and restarting (sudo asks for your password)"
-ssh -t "$HOST" 'cd ~/arbitrator-install && chmod +x install.sh && sudo ./install.sh'
+ssh -t "$HOST" "cd ~/arbitrator-install && chmod +x install.sh && sudo ARB_LISTEN='${ARB_LISTEN:-}' ARB_HA_URL='${ARB_HA_URL:-}' ARB_LLM_URL='${ARB_LLM_URL:-}' ./install.sh"
 
 check
 echo

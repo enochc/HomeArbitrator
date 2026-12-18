@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn login_round_trips_and_rejects_empty_tokens() {
-        let l = Login { url: "https://h:8443".into(), token: "abc".into() };
+        let l = Login { url: "https://h:1234".into(), token: "abc".into() };
         assert_eq!(Login::decode(&l.encode()), Some(l));
         assert_eq!(Login::decode("v1\nhttps://h\n"), None);
         assert_eq!(Login::decode("v0\na\nb"), None);

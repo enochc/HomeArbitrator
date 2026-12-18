@@ -13,14 +13,14 @@
 #
 # Add --force to rebuild binaries that already exist.
 #
-# The EVK (10.43.1.211) runs Android on Cortex-A53 cores, which lack the dotprod
+# The EVK runs Android on Cortex-A53 cores, which lack the dotprod
 # instructions, so the build targets plain armv8-a and the model is Q4_0: the
 # K-quants are about 4x slower there. The server flags below match what the
 # HomeVoice LLM app (homevoice/evk) passes: 4 threads, 4096 context, no web UI,
-# port 8080.
+# and the port in LLM_PORT.
 #
 # A host build is for working on the Arbitrator voice path without the EVK:
-# point the voice LLM URL at http://127.0.0.1:8080 while serve-host runs.
+# point the voice LLM URL at http://127.0.0.1:$LLM_PORT while serve-host runs.
 #
 # Settings (environment, defaults shown):
 #   LLAMA_SRC=$HOME/src/llama.cpp   where llama.cpp is cloned
@@ -29,20 +29,23 @@
 #   ANDROID_PLATFORM=android-28
 #   CACHE=$HOME/.cache/homevoice    where the model is kept
 #   MODEL_URL=<Qwen2.5-1.5B-Instruct Q4_0 GGUF on Hugging Face>
-#   PORT=8080 THREADS=4 CTX=4096    for serve-host
+#   LLM_PORT THREADS=4 CTX=4096     for serve-host (LLM_PORT has no default;
+#                                   set it in the repo's .env, which is gitignored)
 #
 # Needs git, cmake and a C++ compiler; the evk target also needs the Android
 # NDK (Android Studio > SDK Manager > SDK Tools > NDK).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Local settings (real ports and addresses) live in the gitignored .env.
+if [ -f "$ROOT/.env" ]; then set -a; . "$ROOT/.env"; set +a; fi
 LLAMA_SRC="${LLAMA_SRC:-$HOME/src/llama.cpp}"
 LLAMA_REF="${LLAMA_REF:-b13250}"
 ANDROID_PLATFORM="${ANDROID_PLATFORM:-android-28}"
 CACHE="${CACHE:-$HOME/.cache/homevoice}"
 MODEL_URL="${MODEL_URL:-https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_0.gguf}"
 MODEL="$CACHE/$(basename "$MODEL_URL")"
-PORT="${PORT:-8080}"
+PORT="${LLM_PORT:-}"
 THREADS="${THREADS:-4}"
 CTX="${CTX:-4096}"
 EVK_BIN="$ROOT/homevoice/evk/bin"
@@ -154,6 +157,7 @@ fetch_model() {
 serve_host() {
   build_host
   fetch_model
+  [ -n "$PORT" ] || { echo "Set LLM_PORT in .env (see .env.example)." >&2; exit 1; }
   echo "llama-server on http://127.0.0.1:$PORT (Ctrl-C to stop)"
   exec "$HOST_BIN/llama-server" -m "$MODEL" --host 127.0.0.1 --port "$PORT" \
     -t "$THREADS" -c "$CTX" --no-webui

@@ -20,8 +20,12 @@
 # for the first command after a start while it reads the device list.
 set -euo pipefail
 
-EVK="${EVK:-10.43.1.211:5555}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# EVK (adb address) and LLM_PORT come from the repo's gitignored .env, so no
+# real address is committed. See .env.example at the repo root.
+if [ -f "$HERE/../../.env" ]; then set -a; . "$HERE/../../.env"; set +a; fi
+: "${EVK:?Set EVK=<evk-host>:<adb-port> in .env}"
+: "${LLM_PORT:?Set LLM_PORT (llama-server port on the EVK) in .env}"
 SRC="${LLAMA_SRC:-$HOME/src/llama.cpp}"
 MODEL_URL="https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_0.gguf"
 CACHE="${CACHE:-$HOME/.cache/homevoice}"
@@ -31,8 +35,8 @@ ADB=(adb -s "$EVK")
 wait_healthy() {
   echo "Waiting for the model to load..."
   for _ in $(seq 60); do
-    if curl -sf -m 3 "http://${EVK%:*}:8080/health" >/dev/null; then
-      echo "llama-server is up at http://${EVK%:*}:8080"
+    if curl -sf -m 3 "http://${EVK%:*}:$LLM_PORT/health" >/dev/null; then
+      echo "llama-server is up at http://${EVK%:*}:$LLM_PORT"
       return 0
     fi
     sleep 2
@@ -41,7 +45,7 @@ wait_healthy() {
 }
 
 status() {
-  if curl -sf -m 3 "http://${EVK%:*}:8080/health" >/dev/null; then echo "Health: ok"; else echo "Health: not answering"; fi
+  if curl -sf -m 3 "http://${EVK%:*}:$LLM_PORT/health" >/dev/null; then echo "Health: ok"; else echo "Health: not answering"; fi
   "${ADB[@]}" shell "su 0 sh -c 'grep status /data/data/$PKG/shared_prefs/llm_status.xml; echo; tail -5 /data/data/$PKG/files/server.log'" || true
 }
 
@@ -58,7 +62,7 @@ install() {
   adb connect "$EVK" >/dev/null
   build
   # The app: llama-server is packed inside it.
-  (cd "$HERE/.." && ./gradlew -q :evk:assembleDebug)
+  (cd "$HERE/.." && ./gradlew -q :evk:assembleDebug -Phomevoice.llmPort="$LLM_PORT")
   "${ADB[@]}" install -r "$HERE/build/outputs/apk/debug/evk-debug.apk"
 
   # The model goes in the app's own storage; Android won't let the app read

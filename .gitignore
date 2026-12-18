@@ -4,3 +4,9 @@
 *.db-wal
 .env
 /build
+# Local settings: real addresses, ports and tokens. Only the examples are committed.
+.env.*
+!.env.example
+*.inf
+*.ini
+local.properties

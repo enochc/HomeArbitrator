@@ -21,8 +21,9 @@ use worker::{Command, Event, Worker};
 slint::include_modules!();
 
 /// Where the app points before anything is saved: MeatHandler's public
-/// address, which forwards `/v1` to Arbitrator.
-pub const DEFAULT_SERVER: &str = "https://meathandler.ddns.net:8443";
+/// address, which forwards `/v1` to Arbitrator. Set at build time from
+/// `ARB_APP_SERVER` (see build.rs); empty when that is unset.
+pub const DEFAULT_SERVER: &str = env!("ARB_APP_SERVER");
 
 /// What is on screen: the last home the server sent and the person's choices.
 #[derive(Default)]
