@@ -310,9 +310,31 @@ fn is_fan_and_light(a: &Device, b: &Device) -> bool {
     !x.is_empty() && x == y
 }
 
+/// Two devices reached through different integrations (Hue and Control4,
+/// say) or different connectors. One integration does not list one bulb
+/// twice, so a row of sockets from one integration that happen to sit at the
+/// same brightness is not a duplicate. An unknown route counts as no.
+fn different_routes(x: &arbitrator_api::Entity, y: &arbitrator_api::Entity) -> bool {
+    if x.source != y.source {
+        return true;
+    }
+    match (x.via.first(), y.via.first()) {
+        (Some(p), Some(q)) => !p.eq_ignore_ascii_case(q),
+        _ => false,
+    }
+}
+
+/// The same name: the same characters in the same order, ignoring case and
+/// surrounding spaces. No similarity matching, so "SmartLight1Socket" and
+/// "SmartLight2Socket" are different names.
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
 /// Device pairs that look like one thing reached two ways: same room and
-/// kind, and either the same name or an identical state with attributes
-/// (brightness, color temperature...) that would rarely match by chance.
+/// kind, and either the same name or, for devices reached through different
+/// integrations, an identical state with attributes (brightness, color
+/// temperature...) that would rarely match by chance.
 /// Also a fan and a light that look like parts of one fixture (`parts`).
 /// Pairs someone dismissed are left out. Visible devices only.
 pub fn find_duplicates(conn: &Connection) -> rusqlite::Result<Vec<Duplicate>> {
@@ -322,9 +344,7 @@ pub fn find_duplicates(conn: &Connection) -> rusqlite::Result<Vec<Duplicate>> {
     for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
         dismissed.insert(row?);
     }
-    let main = |d: &Device| {
-        d.entities.iter().find(|e| e.domain == d.kind && e.state.is_some()).and_then(|e| e.state.clone())
-    };
+    let main = |d: &Device| d.entities.iter().find(|e| e.domain == d.kind && e.state.is_some()).cloned();
     let mut out = Vec::new();
     let devices: Vec<&Device> =
         home.devices.iter().filter(|d| d.room_id.is_some() && DUPLICATE_KINDS.contains(&d.kind.as_str())).collect();
@@ -339,14 +359,15 @@ pub fn find_duplicates(conn: &Connection) -> rusqlite::Result<Vec<Duplicate>> {
                 }
                 continue;
             }
-            let reason = if a.name.eq_ignore_ascii_case(&b.name) {
+            let reason = if same_name(&a.name, &b.name) {
                 "same_name"
             } else {
-                match (main(a), main(b)) {
-                    (Some(x), Some(y)) if x.value == y.value && x.value != "unavailable" && same_levels(&x, &y) => {
-                        "same_state"
-                    }
-                    _ => continue,
+                let (Some(ea), Some(eb)) = (main(a), main(b)) else { continue };
+                let (Some(x), Some(y)) = (&ea.state, &eb.state) else { continue };
+                if different_routes(&ea, &eb) && x.value == y.value && x.value != "unavailable" && same_levels(x, y) {
+                    "same_state"
+                } else {
+                    continue;
                 }
             };
             out.push(Duplicate { a: a.id.min(b.id), b: a.id.max(b.id), reason: reason.into() });

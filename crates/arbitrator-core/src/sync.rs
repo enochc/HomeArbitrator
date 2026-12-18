@@ -613,6 +613,38 @@ mod edit_tests {
     }
 
     #[test]
+    fn numbered_sockets_from_one_integration_are_not_duplicates() {
+        use crate::edit::find_duplicates;
+        let mut c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        // Three sockets from one integration, all on at the same brightness.
+        let mut d = two_routes("Office", 207);
+        let template = d.entities[0].clone();
+        d.entities = (1..=3)
+            .map(|n| {
+                let mut e = template.clone();
+                e.external_id = format!("light.smartlight{n}");
+                e.name = format!("SmartLight{n}Socket");
+                e.via = vec!["tuya".into()];
+                let dev = e.device.as_mut().unwrap();
+                dev.external_id = format!("tuya_{n}");
+                dev.name = e.name.clone();
+                e
+            })
+            .collect();
+        apply_discovery(&mut c, "ha_main", &d, 1).unwrap();
+        assert!(find_duplicates(&c).unwrap().is_empty(), "similar names and equal levels are not enough");
+
+        // The same characters in the same order (case aside) still match.
+        d.entities[1].name = "smartlight1socket".into();
+        d.entities[1].device.as_mut().unwrap().name = "smartlight1socket".into();
+        apply_discovery(&mut c, "ha_main", &d, 2).unwrap();
+        let dups = find_duplicates(&c).unwrap();
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].reason, "same_name");
+    }
+
+    #[test]
     fn dismissed_duplicates_stay_dismissed() {
         use crate::edit::{dismiss_duplicate, find_duplicates};
         let mut c = open_in_memory().unwrap();
