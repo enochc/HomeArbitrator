@@ -197,6 +197,15 @@ class VoiceApi(private val baseUrl: String, private val token: String) {
         request("POST", "/api/voice/presence/register", body, notFound = "Presence not on server yet.", timeoutMs = 4_000)
     }
 
+    /**
+     * Tell MeatHandler whether this phone is moving, so its room only changes
+     * while the person walks. `null` means this phone can't tell.
+     */
+    suspend fun reportMotion(beacon: String, moving: Boolean?) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("beacon", beacon).put("moving", moving ?: JSONObject.NULL).toString()
+        request("POST", "/api/voice/presence/motion", body, notFound = "Motion not on server yet.", timeoutMs = 4_000)
+    }
+
     /** Notify MeatHandler that this phone left home Wi-Fi so its room clears to "away". */
     suspend fun reportAway(beacon: String) = withContext(Dispatchers.IO) {
         val body = JSONObject().put("beacon", beacon).toString()

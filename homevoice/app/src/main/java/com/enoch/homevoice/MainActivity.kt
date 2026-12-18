@@ -405,6 +405,11 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
     val blePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) vm.onBlePermission()
     }
+    var hasMotion by remember { mutableStateOf(MotionWatcher.hasPermission(context)) }
+    val motionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        hasMotion = MotionWatcher.hasPermission(context)
+        vm.onBlePermission()
+    }
     val bgLocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         hasBgLoc = BleBeacon.hasBackgroundLocation(context)
         vm.onBlePermission()
@@ -427,6 +432,11 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
             val nowBg = BleBeacon.hasBackgroundLocation(context)
             if (nowBg != hasBgLoc) {
                 hasBgLoc = nowBg
+                vm.onBlePermission()
+            }
+            val nowMotion = MotionWatcher.hasPermission(context)
+            if (nowMotion != hasMotion) {
+                hasMotion = nowMotion
                 vm.onBlePermission()
             }
         }
@@ -496,6 +506,20 @@ private fun SettingsDialog(vm: VoiceViewModel, onDismiss: () -> Unit) {
                                 )
                             }
                             Switch(bleFast, { bleFast = it })
+                        }
+                        Column {
+                            Text("Room changes only while walking")
+                            Text(
+                                "Motion: ${MotionWatcher.statusText}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (!hasMotion && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                TextButton(
+                                    onClick = { motionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION) },
+                                    contentPadding = PaddingValues(0.dp),
+                                ) { Text("Allow Physical activity (keeps your room steady while you sit)") }
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             OutlinedTextField(

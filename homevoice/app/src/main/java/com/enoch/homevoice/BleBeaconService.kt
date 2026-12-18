@@ -156,11 +156,13 @@ class BleBeaconService : Service() {
     private var lastWifiInfo: WifiInfo? = null
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private var btReceiverRegistered = false
+    private val motion by lazy { MotionWatcher(this, scope) }
 
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
             advertising = true
             starting = false
+            motion.start()
             Log.i(TAG, "broadcasting ${BleBeacon.id(this@BleBeaconService)} (${if (advertisingFast) "medium" else "low"} power)")
             val ssidNote = currentSsid()?.let { " on $it" }.orEmpty()
             BleBeacon.statusText = "Broadcasting$ssidNote (${BleBeacon.id(this@BleBeaconService)})"
@@ -170,6 +172,7 @@ class BleBeaconService : Service() {
             starting = false
             if (errorCode == AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) {
                 advertising = true
+                motion.start()
                 return
             }
             advertising = false
@@ -223,6 +226,8 @@ class BleBeaconService : Service() {
         }
         // Re-register callback if permissions changed so Android 12+ delivers WifiInfo SSID.
         registerWifiWatch()
+        // Physical activity permission may have just been granted.
+        if (advertising) motion.restart()
         updateAdvertising()
         return START_STICKY
     }
@@ -431,6 +436,7 @@ class BleBeaconService : Service() {
         if (advertising || starting) {
             runCatching { advertiser?.stopAdvertising(advertiseCallback) }
         }
+        if (advertising) motion.stop()
         advertising = false
         starting = false
     }
