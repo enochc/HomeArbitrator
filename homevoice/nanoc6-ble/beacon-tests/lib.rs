@@ -6,6 +6,8 @@ pub mod beacon;
 pub mod http;
 #[path = "../src/room.rs"]
 pub mod room;
+#[path = "../src/settings.rs"]
+pub mod settings;
 
 #[cfg(test)]
 mod tests {
@@ -131,5 +133,55 @@ mod tests {
         assert!(!token_matches(Some("ab"), "abc"));
         assert!(!token_matches(None, "abc"));
         assert!(!token_matches(Some(""), ""));
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::settings::*;
+
+    #[test]
+    fn round_trips_every_setting() {
+        let mut s = Settings::default();
+        let body = "room=Office\nmeathandler_url=http://mh.example:8000/\ntoken=abc123\nrssi_offset=-4.5\nwifi_ssid=home net\nwifi_password= spaced pw \n";
+        let changed = apply_body(&mut s, body).unwrap();
+        assert_eq!(changed, Changed { wifi: true, other: true });
+        assert_eq!(s.meathandler_url.as_deref(), Some("http://mh.example:8000"));
+        assert_eq!(s.wifi_password.as_deref(), Some(" spaced pw "));
+        let back = decode(&encode(&s));
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn empty_value_goes_back_to_built_in() {
+        let mut s = Settings::default();
+        apply_body(&mut s, "meathandler_url=http://a.example\nroom=Loft").unwrap();
+        let changed = apply_body(&mut s, "meathandler_url=\n").unwrap();
+        assert_eq!(changed, Changed { wifi: false, other: true });
+        assert_eq!(s.meathandler_url, None);
+        assert_eq!(s.room.as_deref(), Some("Loft"));
+    }
+
+    #[test]
+    fn a_bad_line_changes_nothing() {
+        let mut s = Settings::default();
+        apply_body(&mut s, "room=Office").unwrap();
+        assert_eq!(apply_body(&mut s, "room=Kitchen\nmeathandler_url=https://x"), Err(Invalid::Url));
+        assert_eq!(s.room.as_deref(), Some("Office"));
+        assert_eq!(apply_body(&mut s, "colour=blue"), Err(Invalid::UnknownKey));
+        assert_eq!(apply_body(&mut s, "wifi_password=short"), Err(Invalid::Password));
+        assert_eq!(apply_body(&mut s, "rssi_offset=99"), Err(Invalid::Offset));
+        assert_eq!(apply_body(&mut s, "meathandler_url=http://host/path"), Err(Invalid::Url));
+    }
+
+    #[test]
+    fn reads_the_older_room_only_record_and_erased_flash() {
+        let mut rec = [0xffu8; RECORD_LEN];
+        let old = super::room::encode("Family Room");
+        rec[..old.len()].copy_from_slice(&old);
+        let s = decode(&rec);
+        assert_eq!(s.room.as_deref(), Some("Family Room"));
+        assert_eq!(s.meathandler_url, None);
+        assert_eq!(decode(&[0xffu8; RECORD_LEN]), Settings::default());
     }
 }

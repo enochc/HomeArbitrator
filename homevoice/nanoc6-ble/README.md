@@ -17,7 +17,8 @@ boot, and it runs from any USB port.
   so any phone with HomeVoice and **Room presence beacon** on is picked up with no setup.
 - At most one report per phone per second, smoothed 50/50 between reports like the Pi.
 - Remembers at most 16 phones; the one heard longest ago makes room. Memory never grows.
-- Keeps its room in flash. Change it over Wi-Fi with `nanoc6-set-room.sh`; no cable or reflash.
+- Keeps its room, MeatHandler address, token, RSSI offset and Wi-Fi in flash. Change any of
+  them over Wi-Fi with `nanoc6-config.sh`; no cable or reflash. `nanoc6.env` only sets the defaults.
 - The blue LED blinks on each report it sends.
 - Reboots itself if the radio hears nothing at all for 5 minutes, or if the BLE stack stops.
 - Logs a one-line summary each minute on the USB serial port, including its room and IP.
@@ -103,9 +104,35 @@ So `curl http://<board-ip>/` answers "is it working": `phone_heard_s` small and
 same from MeatHandler's side.
 
 If one unit reads your phone noticeably weaker or stronger than its neighbours
-at the same distance, flash it again with an offset, e.g. `RSSI_OFFSET=5 ./flash.sh`
-adds 5 dB. Its room survives the reflash. The ESP32-C6 antenna is not the Pi's,
+at the same distance, give it an offset: `./nanoc6-config.sh <address> rssi_offset=5`
+adds 5 dB. The ESP32-C6 antenna is not the Pi's,
 so expect to set this once per room when mixing Pis and NanoC6s.
+
+## Change other settings without reflashing
+
+Everything `flash.sh` builds in from `nanoc6.env` is only a default. Change any
+of it on a running board:
+
+```bash
+./nanoc6-config.sh nanoc6-1a2b                                   # show settings and health
+./nanoc6-config.sh nanoc6-1a2b meathandler_url=http://<meathandler-host>:<port>
+./nanoc6-config.sh nanoc6-1a2b rssi_offset=4
+./nanoc6-config.sh nanoc6-1a2b wifi_ssid="<ssid>" wifi_password="<password>"
+./nanoc6-config.sh nanoc6-1a2b meathandler_url=                  # back to the built-in value
+```
+
+| Key | Takes effect |
+|---|---|
+| `room` | next report |
+| `meathandler_url` | next report (plain `http://host:port`, no path) |
+| `token` | next report, and from then on it is the token the board accepts for changes |
+| `rssi_offset` | next report (dB, -40 to 40) |
+| `wifi_ssid`, `wifi_password` | the board restarts. If it can't join after about a minute it goes back to the built-in network until its next restart, so a typo can't strand it |
+
+Changes are all or nothing: one bad value refuses the whole request. `GET /`
+lists which settings were changed this way under `saved`; it never shows the
+token or Wi-Fi password. Saved settings survive a reflash. Under the hood this is
+`PUT /settings` with `key=value` lines and `Authorization: Bearer <token>`.
 
 ## Retire the Pi Zero
 
