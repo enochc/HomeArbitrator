@@ -1,0 +1,15 @@
+[package]
+name    = "nanoc6-beacon-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Host-side tests for the hardware-free modules in ../src (beacon, room, http).
+# Run from this folder: cargo test --target "$(rustc -vV | sed -n 's/^host: //p')"
+[workspace]
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+heapless = "0.9"

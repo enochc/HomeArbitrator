@@ -1,0 +1,4 @@
+/target
+/beacon-tests/target
+# Wi-Fi password and MeatHandler token. Never commit.
+/nanoc6.env

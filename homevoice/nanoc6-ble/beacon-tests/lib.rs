@@ -1,0 +1,135 @@
+#![no_std]
+
+#[path = "../src/beacon.rs"]
+pub mod beacon;
+#[path = "../src/http.rs"]
+pub mod http;
+#[path = "../src/room.rs"]
+pub mod room;
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::beacon::*;
+    use std::string::String;
+
+    /// A HomeVoice phone's advertisement: flags, then the Apple iBeacon.
+    fn adv(major: u16, minor: u16, uuid: [u8; 16]) -> std::vec::Vec<u8> {
+        let mut v = std::vec![0x02, 0x01, 0x06, 0x1a, 0xff, 0x4c, 0x00, 0x02, 0x15];
+        v.extend_from_slice(&uuid);
+        v.extend_from_slice(&major.to_be_bytes());
+        v.extend_from_slice(&minor.to_be_bytes());
+        v.push(0xc5);
+        v
+    }
+
+    #[test]
+    fn parses_homevoice_beacon() {
+        let id = parse_homevoice(&adv(0x7a3f, 0x19b2, HOMEVOICE_UUID)).unwrap();
+        assert_eq!(std::format!("{id}"), "7a3f-19b2");
+    }
+
+    #[test]
+    fn ignores_other_ibeacons_and_garbage() {
+        let mut other = HOMEVOICE_UUID;
+        other[15] = 2;
+        assert_eq!(parse_homevoice(&adv(1, 2, other)), None);
+        assert_eq!(parse_homevoice(&[]), None);
+        assert_eq!(parse_homevoice(&[0x1a, 0xff, 0x4c]), None); // truncated
+        assert_eq!(parse_homevoice(&[0x00, 0x00]), None);
+        // Microsoft company id instead of Apple.
+        let mut ms = adv(1, 2, HOMEVOICE_UUID);
+        ms[5] = 0x06;
+        assert_eq!(parse_homevoice(&ms), None);
+    }
+
+    #[test]
+    fn smooths_and_rate_limits() {
+        let id = BeaconId { major: 1, minor: 2 };
+        let mut t: Tracker<4> = Tracker::new();
+        let mut out = [(id, 0.0); 4];
+        t.record(id, -60, 0);
+        t.record(id, -70, 100);
+        assert_eq!(t.take_due(100, 1000, &mut out), 1);
+        assert_eq!(out[0].1, -65.0);
+        // Heard again, but the interval has not passed.
+        t.record(id, -50, 200);
+        assert_eq!(t.take_due(500, 1000, &mut out), 0);
+        assert_eq!(t.take_due(1100, 1000, &mut out), 1);
+        assert_eq!(out[0].1, -50.0);
+        // Nothing heard since: nothing to send.
+        assert_eq!(t.take_due(5000, 1000, &mut out), 0);
+    }
+
+    #[test]
+    fn full_table_drops_the_stalest_phone() {
+        let mut t: Tracker<2> = Tracker::new();
+        let a = BeaconId { major: 0, minor: 1 };
+        let b = BeaconId { major: 0, minor: 2 };
+        let c = BeaconId { major: 0, minor: 3 };
+        t.record(a, -60, 10);
+        t.record(b, -60, 20);
+        t.record(c, -60, 30); // replaces a
+        let mut seen = std::vec::Vec::new();
+        t.summary(|id, _, _| seen.push(id));
+        assert_eq!(seen.len(), 2);
+        assert!(!seen.contains(&a));
+    }
+
+    #[test]
+    fn escapes_room_names() {
+        let mut s = String::new();
+        write_json_str(&mut s, "Kid's \"Room\"\\\n").unwrap();
+        assert_eq!(s, "Kid's \\\"Room\\\"\\\\\\u000a");
+    }
+
+    #[test]
+    fn room_names_follow_the_pi_rule() {
+        use super::room::validate;
+        assert_eq!(validate("  Family Room ").unwrap().as_str(), "Family Room");
+        assert!(validate("Kid's Room").is_some());
+        assert!(validate("Bedroom 2.5-B").is_some());
+        assert!(validate("").is_none());
+        assert!(validate(" Office/Den").is_none());
+        assert!(validate("-Office").is_none());
+        assert!(validate("Room\"").is_none());
+        assert!(validate(&"a".repeat(61)).is_none());
+        assert!(validate(&"a".repeat(60)).is_some());
+    }
+
+    #[test]
+    fn room_record_round_trips() {
+        use super::room::{RECORD_LEN, decode, encode};
+        assert_eq!(RECORD_LEN % 4, 0);
+        assert_eq!(decode(&encode("Family Room")).unwrap().as_str(), "Family Room");
+        assert_eq!(decode(&encode("")), None);
+        assert_eq!(decode(&[0xff; RECORD_LEN]), None); // erased flash
+        let mut bad = encode("Office");
+        bad[4] = 200;
+        assert_eq!(decode(&bad), None);
+    }
+
+    #[test]
+    fn parses_put_room() {
+        use super::http::{Parse, parse};
+        let req = b"PUT /room?x=1 HTTP/1.1\r\nHost: n\r\nauthorization: Bearer abc \r\nContent-Length: 11\r\n\r\nFamily Room";
+        let Parse::Done(r) = parse(req) else { panic!() };
+        assert_eq!((r.method, r.path, r.bearer, r.body), ("PUT", "/room", Some("abc"), &b"Family Room"[..]));
+        // Body not all here yet.
+        assert_eq!(parse(&req[..req.len() - 3]), Parse::Partial);
+        assert_eq!(parse(b"GET / HTTP/1.1\r\nHost"), Parse::Partial);
+        assert_eq!(parse(b"GET / HTTP/1.1\r\nnocolon\r\n\r\n"), Parse::Bad);
+        let Parse::Done(g) = parse(b"GET / HTTP/1.1\r\n\r\n") else { panic!() };
+        assert_eq!((g.method, g.path, g.bearer), ("GET", "/", None));
+    }
+
+    #[test]
+    fn token_check() {
+        use super::http::token_matches;
+        assert!(token_matches(Some("abc"), "abc"));
+        assert!(!token_matches(Some("abd"), "abc"));
+        assert!(!token_matches(Some("ab"), "abc"));
+        assert!(!token_matches(None, "abc"));
+        assert!(!token_matches(Some(""), ""));
+    }
+}
