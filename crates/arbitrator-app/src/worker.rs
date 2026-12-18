@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use arbitrator_api::{ActionRequest, Device, DevicePatch, Duplicate, Home, Presence};
+use arbitrator_api::{ActionRequest, Device, DevicePatch, Duplicate, FloorPatch, Home, Presence, RoomPatch};
 
 use crate::client::{Client, HomeReply};
 use crate::secrets::Login;
@@ -34,6 +34,14 @@ pub enum Command {
     Merge { into: i64, from: i64 },
     /// Say two devices are different, then reload.
     Dismiss { a: i64, b: i64 },
+    /// Rename a room or move it to a floor, then reload.
+    PatchRoom { room: i64, patch: RoomPatch },
+    /// Make a floor and put `room` on it, then reload.
+    AddFloor { name: String, house: i64, room: i64 },
+    /// Set several floors' levels (reordering), then reload.
+    SetLevels(Vec<(i64, i64)>),
+    /// Put a person in a room by hand, then refresh presence.
+    SetPresenceRoom { beacon: String, room: String },
 }
 
 #[derive(Debug)]
@@ -113,6 +121,37 @@ impl Worker {
                         },
                         Command::Dismiss { a, b } => match &client {
                             Some(c) => c.dismiss(a, b).and_then(|_| load(Some(c), &mut etag, &emit)),
+                            None => Err(no_server()),
+                        },
+                        Command::PatchRoom { room, patch } => match &client {
+                            Some(c) => c.patch_room(room, &patch).and_then(|_| load(Some(c), &mut etag, &emit)),
+                            None => Err(no_server()),
+                        },
+                        Command::AddFloor { name, house, room } => match &client {
+                            Some(c) => c
+                                .add_floor(&FloorPatch { name: Some(Some(name)), house_id: Some(house), ..Default::default() })
+                                .and_then(|f| {
+                                    c.patch_room(room, &RoomPatch { floor_id: Some(Some(f.id)), ..Default::default() })
+                                })
+                                .and_then(|_| load(Some(c), &mut etag, &emit)),
+                            None => Err(no_server()),
+                        },
+                        Command::SetPresenceRoom { beacon, room } => match &client {
+                            Some(c) => c.set_presence_room(&beacon, &room).map(|_| {
+                                let started = Instant::now();
+                                let result = c.presence().map_err(|e| (e.code, e.detail));
+                                let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                                emit(Event::Presence { result, latency_ms });
+                            }),
+                            None => Err(no_server()),
+                        },
+                        Command::SetLevels(levels) => match &client {
+                            Some(c) => levels
+                                .iter()
+                                .try_for_each(|(id, level)| {
+                                    c.patch_floor(*id, &FloorPatch { level: Some(Some(*level)), ..Default::default() }).map(|_| ())
+                                })
+                                .and_then(|_| load(Some(c), &mut etag, &emit)),
                             None => Err(no_server()),
                         },
                     };

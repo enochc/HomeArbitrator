@@ -105,6 +105,15 @@ export struct FloorItem {
     rooms: [RoomItem],
 }
 
+// One floor in the room menu, top floor first.
+export struct FloorChoiceItem {
+    id: int,
+    name: string,
+    current: bool,
+    can-up: bool,
+    can-down: bool,
+}
+
 export struct RouteItem {
     entity: string,
     label: string,
@@ -503,6 +512,9 @@ export component RoomChip inherits Rectangle {
 // them, and every scanner's reading, so a quiet scanner stands out.
 export component PersonCard inherits Rectangle {
     in property <PersonItem> person;
+    in property <bool> busy;
+    // "This person is in this room": fixes a wrong room or floor by hand.
+    callback here(string, string);
     background: Theme.surface-alt;
     border-radius: 10px;
     height: card.preferred-height;
@@ -582,6 +594,32 @@ export component PersonCard inherits Rectangle {
                 color: sc.age-s <= 10 ? Theme.ok : sc.fresh ? Theme.accent : Theme.muted;
                 font-size: 13px;
                 vertical-alignment: center;
+            }
+            // Same width on every row so the columns line up.
+            Rectangle {
+                width: 64px;
+                min-height: 26px;
+                // The card is already pill-coloured, so this is a bordered button.
+                if !sc.winner && person.beacon != "": Rectangle {
+                    height: 24px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: here-touch.has-hover ? Theme.accent : Theme.border;
+                    background: here-touch.pressed ? Theme.border : transparent;
+                    opacity: root.busy ? 0.5 : 1;
+                    Text {
+                        text: @tr("Here");
+                        color: Theme.accent;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    here-touch := TouchArea {
+                        enabled: !root.busy;
+                        clicked => { root.here(person.beacon, sc.room); }
+                    }
+                }
             }
         }
         if person.scanners.length == 0 && person.heard-s >= 0: Text {

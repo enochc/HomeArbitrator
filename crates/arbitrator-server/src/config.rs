@@ -40,6 +40,10 @@ pub struct HaSettings {
     /// `ARB_HA_IGNORE`, comma separated Home Assistant integrations whose
     /// entities are left out. Empty means `proximity`.
     pub ignore_platforms: Vec<String>,
+    /// `ARB_HA_WRITE_LAYOUT`, default on: room and floor edits made in
+    /// Arbitrator (room name, its floor, new floors, floor order) are written
+    /// back to Home Assistant's area and floor registries. `0` turns it off.
+    pub write_layout: bool,
 }
 
 /// Fills in settings from the nearest `.env` (the current folder or a parent),
@@ -109,6 +113,7 @@ impl Config {
             ignore_platforms: var("ARB_HA_IGNORE")
                 .map(|d| d.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
                 .unwrap_or_default(),
+            write_layout: var("ARB_HA_WRITE_LAYOUT").is_none_or(|v| v != "0"),
         });
         // Voice:
         // ARB_LLM_URL: llama-server's base URL. Unset or `off` turns the model off.

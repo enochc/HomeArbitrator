@@ -114,6 +114,70 @@ pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
     out
 }
 
+/// One floor as the room menu lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FloorChoice {
+    pub id: i64,
+    pub name: String,
+    /// The floor the room is on now.
+    pub current: bool,
+    /// Whether "up" / "down" can move it in the house's order.
+    pub can_up: bool,
+    pub can_down: bool,
+}
+
+/// Every floor of `room`'s house, top floor first (how people picture a
+/// house), marking the one the room is on. Empty when the room is unknown.
+pub fn floor_choices(home: &Home, room: i64) -> Vec<FloorChoice> {
+    let Some(r) = home.rooms.iter().find(|r| r.id == room) else { return Vec::new() };
+    let order = floor_order(home, r.house_id);
+    let n = order.len();
+    order
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, f)| FloorChoice {
+            id: f.id,
+            name: f.name.clone(),
+            current: r.floor_id == Some(f.id),
+            can_up: i + 1 < n,
+            can_down: i > 0,
+        })
+        .collect()
+}
+
+/// A house's floors from the bottom up: by level (floors with no level
+/// last), then the server's order.
+fn floor_order(home: &Home, house: i64) -> Vec<&arbitrator_api::Floor> {
+    let mut floors: Vec<&arbitrator_api::Floor> = home.floors.iter().filter(|f| f.house_id == house).collect();
+    floors.sort_by_key(|f| (f.level.is_none(), f.level.unwrap_or(0)));
+    floors
+}
+
+/// The level changes that move `floor` one place up (or down) in its house.
+/// Every floor of the house gets a distinct level, ground (0) being the
+/// lowest floor that was at 0 or above, so presence can tell up from down
+/// even when the source never said. Returns `(floor id, new level)` for the
+/// floors whose level changes; empty when it can't move.
+pub fn move_floor(home: &Home, floor: i64, up: bool) -> Vec<(i64, i64)> {
+    let Some(f) = home.floors.iter().find(|f| f.id == floor) else { return Vec::new() };
+    let mut order: Vec<(i64, Option<i64>)> = floor_order(home, f.house_id).iter().map(|f| (f.id, f.level)).collect();
+    let Some(i) = order.iter().position(|(id, _)| *id == floor) else { return Vec::new() };
+    let j = if up { i + 1 } else { i.wrapping_sub(1) };
+    if j >= order.len() {
+        return Vec::new();
+    }
+    let below_ground = order.iter().filter(|(_, l)| l.is_some_and(|l| l < 0)).count() as i64;
+    let old: HashMap<i64, Option<i64>> = order.iter().copied().collect();
+    order.swap(i, j);
+    order
+        .iter()
+        .enumerate()
+        .map(|(k, (id, _))| (*id, k as i64 - below_ground))
+        .filter(|(id, level)| old.get(id).copied().flatten() != Some(*level))
+        .collect()
+}
+
 /// The first room to show when none is chosen yet, or the chosen one is gone.
 pub fn current_room(floors: &[FloorView], chosen: Option<i64>) -> Option<i64> {
     let mut all = floors.iter().flat_map(|f| &f.rooms);
@@ -393,6 +457,32 @@ mod tests {
         assert_eq!(f[2].rooms.last().unwrap().id, NO_ROOM);
         assert_eq!(current_room(&f, None), Some(f[0].rooms[0].id));
         assert_eq!(current_room(&f, Some(999)), Some(f[0].rooms[0].id));
+    }
+
+    #[test]
+    fn floor_choices_list_top_floor_first() {
+        let h = home();
+        let c = floor_choices(&h, 3);
+        let names: Vec<&str> = c.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Upstairs", "Main"]);
+        assert!(c[0].current && !c[1].current);
+        assert!(!c[0].can_up && c[0].can_down);
+        assert!(c[1].can_up && !c[1].can_down);
+        assert!(floor_choices(&h, 999).is_empty());
+    }
+
+    #[test]
+    fn moving_floors_swaps_levels_and_fills_missing_ones() {
+        let mut h = home();
+        assert_eq!(move_floor(&h, 1, true), vec![(2, 0), (1, 1)]);
+        assert!(move_floor(&h, 2, true).is_empty(), "already on top");
+        // A floor added by hand has no level yet, so it starts on top.
+        h.floors.push(arbitrator_api::Floor { id: 3, house_id: 1, name: "Den".into(), level: None });
+        h.floors[0].level = Some(-1);
+        h.floors[1].level = Some(0);
+        // Down once: below Upstairs. Levels become -1, 0, 1 bottom up.
+        let moves = move_floor(&h, 3, false);
+        assert_eq!(moves, vec![(3, 0), (2, 1)]);
     }
 
     #[test]

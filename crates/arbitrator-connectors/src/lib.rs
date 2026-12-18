@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use arbitrator_core::{Action, Discovery, Outcome, SourceTraffic, StateChange};
+use arbitrator_core::{Action, Discovery, LayoutChange, Outcome, SourceTraffic, StateChange};
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
@@ -32,6 +32,12 @@ pub trait Connector: Send + Sync {
     /// place, then a [`Push::Change`] per state change, and runs until the
     /// connection drops. Sources without push are refreshed on demand.
     async fn subscribe(&self, _tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
+        Err(ConnectorError::Unsupported)
+    }
+    /// Send a room or floor change made in Arbitrator back to the source.
+    /// Answers the new floor's id for [`LayoutChange::CreateFloor`], else
+    /// `None`. Sources that can't take layout changes say `Unsupported`.
+    async fn change_layout(&self, _change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
         Err(ConnectorError::Unsupported)
     }
     /// What the subscription has received so far, per entity. None for

@@ -4,7 +4,7 @@ use arbitrator_connectors::{
     home_assistant::{Config, HomeAssistant},
     Connector, ConnectorError, Push,
 };
-use arbitrator_core::Action;
+use arbitrator_core::{Action, LayoutChange};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -52,6 +52,8 @@ async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceive
                       "hidden_by": null, "disabled_by": null, "entity_category": null }
                 ]),
                 "call_service" => json!({ "context": {} }),
+                "config/floor_registry/create" => json!({ "floor_id": "upstairs", "name": m["name"], "level": m["level"] }),
+                "config/area_registry/update" => json!({ "area_id": m["area_id"] }),
                 "subscribe_events" => {
                     assert_eq!(m["event_type"], "state_changed");
                     ws.send(send(json!({ "id": id, "type": "result", "success": true, "result": null })))
@@ -83,7 +85,7 @@ async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceive
 }
 
 fn connector(url: String, token: &str) -> HomeAssistant {
-    HomeAssistant::new(Config { id: "ha_main".into(), url, token: token.into(), domains: vec![], push: true, ignore_platforms: vec![] })
+    HomeAssistant::new(Config { id: "ha_main".into(), url, token: token.into(), domains: vec![], push: true, ignore_platforms: vec![], write_layout: true })
 }
 
 #[tokio::test]
@@ -168,4 +170,41 @@ async fn subscribe_reports_kept_changes_until_the_connection_drops() {
     assert_eq!(t.entities[0].entity_id, "light.one", "busiest first");
     let skip = get("update.skip");
     assert_eq!((skip.received, skip.kept, skip.dropped), (1, 0, 1));
+}
+
+#[tokio::test]
+async fn layout_changes_go_to_the_registries() {
+    let (url, mut seen) = fake_ha(true).await;
+    let ha = connector(url, "good");
+    let id = ha.change_layout(&LayoutChange::CreateFloor { name: "Upstairs".into(), level: Some(1) }).await.unwrap();
+    assert_eq!(id.as_deref(), Some("upstairs"));
+    let mut cmds = Vec::new();
+    while let Ok(m) = seen.try_recv() {
+        cmds.push(m);
+    }
+    let create = cmds.iter().find(|m| m["type"] == "config/floor_registry/create").unwrap();
+    assert_eq!((create["name"].as_str(), create["level"].as_i64()), (Some("Upstairs"), Some(1)));
+
+    let off = HomeAssistant::new(Config {
+        id: "ha_main".into(),
+        url: "http://127.0.0.1:9".into(),
+        token: "good".into(),
+        domains: vec![],
+        push: true,
+        ignore_platforms: vec![],
+        write_layout: false,
+    });
+    let err = off.change_layout(&LayoutChange::AreaFloor { area: "a1".into(), floor: None }).await.unwrap_err();
+    assert!(matches!(err, ConnectorError::Unsupported));
+}
+
+#[test]
+fn layout_commands_match_home_assistants_registry_api() {
+    use arbitrator_connectors::home_assistant::layout_command;
+    let m = layout_command(&LayoutChange::AreaFloor { area: "loft".into(), floor: Some("top".into()) });
+    assert_eq!(m, json!({ "type": "config/area_registry/update", "area_id": "loft", "floor_id": "top" }));
+    let m = layout_command(&LayoutChange::AreaFloor { area: "loft".into(), floor: None });
+    assert!(m["floor_id"].is_null());
+    let m = layout_command(&LayoutChange::UpdateFloor { floor: "top".into(), name: None, level: Some(2) });
+    assert_eq!(m, json!({ "type": "config/floor_registry/update", "floor_id": "top", "level": 2 }));
 }

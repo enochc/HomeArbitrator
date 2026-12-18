@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use arbitrator_api::{ActionRequest, DevicePatch, Duplicate, Home, Presence};
+use arbitrator_api::{ActionRequest, DevicePatch, Duplicate, Home, Presence, RoomPatch};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use secrets::Login;
@@ -178,7 +178,34 @@ impl Screen {
         if ui.get_menu_open() {
             self.open_menu(ui, ui.get_menu_device() as i64);
         }
+        if ui.get_room_menu_open() {
+            self.open_room_menu(ui, ui.get_room_menu_room() as i64);
+        }
         ui.set_loaded(true);
+    }
+
+    /// Fill the room menu: name and the house's floors.
+    pub fn open_room_menu(&self, ui: &AppWindow, room: i64) {
+        let Some(r) = self.home.as_ref().and_then(|h| h.rooms.iter().find(|r| r.id == room)) else {
+            ui.set_room_menu_open(false);
+            return;
+        };
+        if !ui.get_room_menu_open() || ui.get_room_menu_room() != room as i32 {
+            ui.set_room_menu_edit_name(r.name.as_str().into());
+            ui.set_room_menu_new_floor("".into());
+        }
+        ui.set_room_menu_room(room as i32);
+        ui.set_room_menu_name(r.name.as_str().into());
+        ui.set_room_menu_on_floor(r.floor_id.is_some());
+        let home = self.home.as_ref().expect("checked above");
+        ui.set_room_menu_floors(model(view::floor_choices(home, room).into_iter().map(|f| FloorChoiceItem {
+            id: f.id as i32,
+            name: f.name.into(),
+            current: f.current,
+            can_up: f.can_up,
+            can_down: f.can_down,
+        })));
+        ui.set_room_menu_open(true);
     }
 
     /// Fill the device menu: name and routes.
@@ -493,6 +520,59 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let patch = DevicePatch { name: Some((!name.is_empty()).then_some(name)), ..Default::default() };
             worker.send(Command::Patch { device: id as i64, patch });
         }
+    });
+    ui.on_open_room_menu({
+        let (ui, screen) = (ui.as_weak(), screen.clone());
+        move |id| {
+            let Some(ui) = ui.upgrade() else { return };
+            screen.borrow().open_room_menu(&ui, id as i64);
+        }
+    });
+    ui.on_rename_room({
+        let worker = worker.clone();
+        move |id, name| {
+            let name = name.trim().to_string();
+            // An empty name goes back to the source's name.
+            let patch = RoomPatch { name: Some((!name.is_empty()).then_some(name)), ..Default::default() };
+            worker.send(Command::PatchRoom { room: id as i64, patch });
+        }
+    });
+    ui.on_set_room_floor({
+        let worker = worker.clone();
+        move |room, floor| {
+            let patch = RoomPatch { floor_id: Some((floor != 0).then_some(floor as i64)), ..Default::default() };
+            worker.send(Command::PatchRoom { room: room as i64, patch });
+        }
+    });
+    ui.on_move_floor({
+        let (worker, screen) = (worker.clone(), screen.clone());
+        move |floor, up| {
+            let levels = screen.borrow().home.as_ref().map(|h| view::move_floor(h, floor as i64, up)).unwrap_or_default();
+            if !levels.is_empty() {
+                worker.send(Command::SetLevels(levels));
+            }
+        }
+    });
+    ui.on_add_floor({
+        let (ui, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
+        move |room, name| {
+            let name = name.trim().to_string();
+            let house = screen
+                .borrow()
+                .home
+                .as_ref()
+                .and_then(|h| h.rooms.iter().find(|r| r.id == room as i64))
+                .map(|r| r.house_id);
+            let (Some(house), false) = (house, name.is_empty()) else { return };
+            if let Some(ui) = ui.upgrade() {
+                ui.set_room_menu_new_floor("".into());
+            }
+            worker.send(Command::AddFloor { name, house, room: room as i64 });
+        }
+    });
+    ui.on_set_presence_room({
+        let worker = worker.clone();
+        move |beacon, room| worker.send(Command::SetPresenceRoom { beacon: beacon.to_string(), room: room.to_string() })
     });
     ui.on_merge({
         let worker = worker.clone();

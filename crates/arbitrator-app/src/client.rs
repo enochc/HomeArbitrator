@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
-use arbitrator_api::{ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Home, MergeRequest, Presence};
+use arbitrator_api::{
+    ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence,
+    PresenceRoom, Room, RoomPatch,
+};
 
 /// Why a request failed. `code` values are the server's machine codes
 /// (`unauthorized`, `source_unreachable`, ...) plus three of the app's own:
@@ -93,6 +96,21 @@ impl Client {
         read_json(self.send("PATCH", &format!("/v1/devices/{device}"), patch)?)
     }
 
+    /// `PATCH /v1/rooms/{id}`: rename a room or put it on a floor.
+    pub fn patch_room(&self, room: i64, patch: &RoomPatch) -> Result<Room, ClientError> {
+        read_json(self.send("PATCH", &format!("/v1/rooms/{room}"), patch)?)
+    }
+
+    /// `POST /v1/floors`: a new floor in the room's house.
+    pub fn add_floor(&self, patch: &FloorPatch) -> Result<Floor, ClientError> {
+        read_json(self.send("POST", "/v1/floors", patch)?)
+    }
+
+    /// `PATCH /v1/floors/{id}`: rename a floor or change its level.
+    pub fn patch_floor(&self, floor: i64, patch: &FloorPatch) -> Result<Floor, ClientError> {
+        read_json(self.send("PATCH", &format!("/v1/floors/{floor}"), patch)?)
+    }
+
     /// `GET /v1/duplicates`.
     pub fn duplicates(&self) -> Result<Vec<Duplicate>, ClientError> {
         read_json(self.request("GET", "/v1/duplicates").call().map_err(error)?)
@@ -112,6 +130,12 @@ impl Client {
     /// `GET /v1/presence`: who the room scanners place in which room.
     pub fn presence(&self) -> Result<Presence, ClientError> {
         read_json(self.request("GET", "/v1/presence").call().map_err(error)?)
+    }
+
+    /// `POST /v1/presence/room`: "this person is in this room".
+    pub fn set_presence_room(&self, beacon: &str, room: &str) -> Result<(), ClientError> {
+        self.send("POST", "/v1/presence/room", &PresenceRoom { beacon: beacon.into(), room: room.into() })?;
+        Ok(())
     }
 
     /// `POST /v1/refresh`: have the server re-read its sources. Needed only
