@@ -16,6 +16,7 @@ use arbitrator_api::{ActionRequest, Device, DevicePatch, Duplicate, FloorPatch, 
 
 use crate::client::{Client, HomeReply};
 use crate::secrets::Login;
+use crate::voice::{self, Exchange};
 
 pub enum Command {
     /// Use this server from now on and load the home.
@@ -44,6 +45,12 @@ pub enum Command {
     SetLevels(Vec<(i64, i64)>),
     /// Put a person in a room by hand, then refresh presence.
     SetPresenceRoom { beacon: String, room: String },
+    /// A push-to-talk command. Runs on its own thread, so a slow LLM answer
+    /// never holds up a tap on a light. With `person` set, the scanners'
+    /// room for that person goes along (one small presence request).
+    Voice { text: String, person: String },
+    /// Refresh the server's devices, then send `text` again.
+    VoiceRefreshRetry { text: String, person: String },
 }
 
 #[derive(Debug)]
@@ -63,15 +70,26 @@ pub enum Event {
     },
     /// A machine code from [`crate::client::ClientError`].
     Error(String),
+    /// The voice thread moved on to a slower step ("refreshing").
+    VoiceStatus(&'static str),
+    /// A voice command finished: cards to add, newest last, and what to say.
+    Voice { cards: Vec<Exchange>, say: String },
 }
 
 pub struct Worker {
     tx: Sender<Command>,
+    voice_tx: Sender<Command>,
     presence_pending: Arc<AtomicBool>,
 }
 
 impl Worker {
-    pub fn spawn(emit: impl Fn(Event) + Send + 'static) -> Self {
+    pub fn spawn(emit: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        let emit = Arc::new(emit);
+        let voice_tx = spawn_voice({
+            let emit = emit.clone();
+            move |e| emit(e)
+        });
+        let emit = move |e: Event| emit(e);
         let (tx, rx) = channel::<Command>();
         let presence_pending = Arc::new(AtomicBool::new(false));
         let worker_pending = Arc::clone(&presence_pending);
@@ -96,6 +114,7 @@ impl Worker {
                     emit(Event::Busy(true));
                     let result = match cmd {
                         Command::Presence => unreachable!("handled above"),
+                        Command::Voice { .. } | Command::VoiceRefreshRetry { .. } => unreachable!("sent to the voice thread"),
                         Command::SetLogin(login) => {
                             etag = None;
                             client = None;
@@ -172,10 +191,20 @@ impl Worker {
                 }
             })
             .expect("spawn network thread");
-        Worker { tx, presence_pending }
+        Worker { tx, voice_tx, presence_pending }
     }
 
     pub fn send(&self, cmd: Command) {
+        match cmd {
+            Command::Voice { .. } | Command::VoiceRefreshRetry { .. } => {
+                let _ = self.voice_tx.send(cmd);
+                return;
+            }
+            Command::SetLogin(ref login) => {
+                let _ = self.voice_tx.send(Command::SetLogin(login.clone()));
+            }
+            _ => {}
+        }
         if matches!(cmd, Command::Presence)
             && self.presence_pending.swap(true, Ordering::AcqRel)
         {
@@ -184,6 +213,67 @@ impl Worker {
         if self.tx.send(cmd).is_err() {
             self.presence_pending.store(false, Ordering::Release);
         }
+    }
+}
+
+/// The voice thread: one command at a time, each a request or two.
+fn spawn_voice(emit: impl Fn(Event) + Send + 'static) -> Sender<Command> {
+    let (tx, rx) = channel::<Command>();
+    thread::Builder::new()
+        .name("arbitrator-voice".into())
+        .spawn(move || {
+            let mut client: Option<Client> = None;
+            for cmd in rx {
+                match cmd {
+                    Command::SetLogin(login) => client = Client::new(&login.url, &login.token).ok(),
+                    Command::Voice { text, person } => {
+                        let cards = vec![ask(client.as_ref(), &text, &person)];
+                        let say = cards[0].reply.clone();
+                        emit(Event::Voice { cards, say });
+                    }
+                    Command::VoiceRefreshRetry { text, person } => {
+                        emit(Event::VoiceStatus("refreshing"));
+                        let refreshed = client.as_ref().ok_or_else(no_server).and_then(|c| c.voice_refresh());
+                        let cards = match refreshed {
+                            Ok(r) => {
+                                emit(Event::VoiceStatus("thinking"));
+                                vec![Exchange::note(voice::refresh_summary(&r)), ask(client.as_ref(), &text, &person)]
+                            }
+                            Err(e) => vec![Exchange::error("", voice_error(&e.code), &e.code)],
+                        };
+                        let say = cards.last().map(|c| c.reply.clone()).unwrap_or_default();
+                        emit(Event::Voice { cards, say });
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .expect("spawn voice thread");
+    tx
+}
+
+fn ask(client: Option<&Client>, text: &str, person: &str) -> Exchange {
+    let Some(c) = client else { return Exchange::error(text, voice_error("no_server"), "no_server") };
+    // Presence failing is fine: the command just goes without a room.
+    let room = if person.trim().is_empty() { None } else { c.presence().ok().and_then(|p| voice::room_for(&p, person)) };
+    match c.voice(text, room.as_deref()) {
+        Ok(r) => Exchange::from_reply(text, &r, room.as_deref()),
+        Err(e) => {
+            log::warn!("voice failed: {} ({})", e.code, e.detail);
+            Exchange::error(text, voice_error(&e.code), &e.code)
+        }
+    }
+}
+
+/// Spoken, so plain English like the phone's replies.
+fn voice_error(code: &str) -> String {
+    match code {
+        "no_server" => "Add the server and token in Settings first.".into(),
+        "network" => "I can't reach the server.".into(),
+        "unauthorized" => "The server didn't accept the token. Check it in Settings.".into(),
+        "server_outdated" => "The server is older than this app and has no voice commands. Update Arbitrator.".into(),
+        "refresh_busy" => "The server is already refreshing. Try again in a moment.".into(),
+        other => format!("Something went wrong ({other})."),
     }
 }
 

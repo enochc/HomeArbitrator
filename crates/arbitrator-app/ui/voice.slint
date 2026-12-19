@@ -1,0 +1,214 @@
+// Push-to-talk: the mic button, the conversation, and the typed box.
+// The same screen on desktop and phone; only how speech gets in differs.
+
+import { Button, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export struct ExchangeItem {
+    you: string,
+    reply: string,
+    ok: bool,
+    detail: string,
+    can-refresh: bool,
+}
+
+// Phases: "idle", "listening", "transcribing", "thinking", "refreshing".
+export component MicButton inherits Rectangle {
+    in property <string> phase: "idle";
+    in property <float> level;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    property <bool> listening: root.phase == "listening";
+    property <bool> working: root.phase == "transcribing" || root.phase == "thinking" || root.phase == "refreshing";
+    property <color> accent: root.listening ? #f87171 : root.working ? #fcd34d : #67e8f9;
+
+    width: 168px;
+    height: self.width;
+
+    // Halo: grows with the voice while listening.
+    halo := Rectangle {
+        property <float> grow: root.listening ? 1 + root.level * 0.22 : 1;
+        width: root.width * 0.95 * self.grow;
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: root.accent.with-alpha(root.listening ? 0.24 : 0.12);
+        border-width: 1.5px;
+        border-color: root.accent.with-alpha(root.listening ? 0.7 : 0.35);
+        animate width { duration: 90ms; }
+    }
+
+    face := Rectangle {
+        width: root.width * 0.81;
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: @linear-gradient(135deg, #2e1065 0%, #3730a3 50%, #0e7490 100%);
+        border-width: 1.5px;
+        border-color: #67e8f9.with-alpha(touch.has-hover && root.enabled ? 0.9 : 0.55);
+        drop-shadow-blur: 10px;
+        drop-shadow-color: #00000080;
+        opacity: root.enabled ? 1 : 0.6;
+
+        Rectangle {
+            width: parent.width * 0.78;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: #ffffff12;
+        }
+
+        if !root.working: Path {
+            width: parent.width * 0.42;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            fill: white;
+            commands: "M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z";
+        }
+        if root.working: Spinner {
+            indeterminate: true;
+            width: parent.width * 0.4;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled && !root.working;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ExchangeCard inherits Rectangle {
+    in property <ExchangeItem> item;
+    in property <bool> can-retry;
+    callback retry(string);
+
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 4px;
+        if item.you != "": Text {
+            text: @tr("You: {}", item.you);
+            color: Theme.text;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: item.reply;
+            color: item.ok ? Theme.text : Theme.danger;
+            font-size: 15px;
+            wrap: word-wrap;
+        }
+        Text {
+            text: item.detail;
+            color: Theme.muted;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        if item.can-refresh && item.you != "" && root.can-retry: HorizontalLayout {
+            alignment: start;
+            Button {
+                text: @tr("Refresh devices and try again");
+                clicked => { root.retry(item.you); }
+            }
+        }
+    }
+}
+
+export component VoicePanel inherits Rectangle {
+    in property <string> phase: "idle";
+    in property <float> level;
+    in property <string> partial;
+    in property <[ExchangeItem]> exchanges;
+    // Speech-to-text is ready (model downloaded, microphone allowed).
+    in property <bool> can-listen;
+    in property <string> speech-note;
+    callback talk();
+    callback stop();
+    callback send(string);
+    callback retry(string);
+    callback open-settings();
+
+    property <bool> idle: root.phase == "idle";
+
+    background: Theme.bg;
+    ScrollView {
+        width: parent.width;
+        height: parent.height;
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                max-width: 640px;
+                min-width: 280px;
+                preferred-width: 640px;
+                padding: 20px;
+                spacing: 14px;
+                alignment: start;
+
+                HorizontalLayout {
+                    alignment: center;
+                    MicButton {
+                        phase: root.phase;
+                        level: root.level;
+                        enabled: root.can-listen || root.phase == "listening";
+                        clicked => {
+                            if root.phase == "listening" { root.stop(); } else { root.talk(); }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.phase == "listening" ? (root.partial != "" ? root.partial : @tr("Listening… tap to stop"))
+                        : root.phase == "transcribing" ? @tr("Working out what you said…")
+                        : root.phase == "thinking" ? @tr("“{}” · thinking", root.partial)
+                        : root.phase == "refreshing" ? @tr("Refreshing devices…")
+                        : root.can-listen ? @tr("Tap to talk, or type below.") : root.speech-note;
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                if !root.can-listen && root.idle: HorizontalLayout {
+                    alignment: center;
+                    Button {
+                        text: @tr("Open Settings");
+                        clicked => { root.open-settings(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    typed := LineEdit {
+                        placeholder-text: @tr("Type a command, like “turn on the porch light”");
+                        enabled: root.idle;
+                        accepted(t) => {
+                            if t != "" { root.send(t); self.text = ""; }
+                        }
+                    }
+                    Button {
+                        text: @tr("Send");
+                        primary: true;
+                        enabled: root.idle && typed.text != "";
+                        clicked => { root.send(typed.text); typed.text = ""; }
+                    }
+                }
+
+                for e in root.exchanges: ExchangeCard {
+                    item: e;
+                    can-retry: root.idle;
+                    retry(t) => { root.retry(t); }
+                }
+            }
+        }
+    }
+}

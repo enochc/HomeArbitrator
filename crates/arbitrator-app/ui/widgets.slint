@@ -211,6 +211,7 @@ export global Labels {
         if code == "unsupported_action" { return @tr("That device can't do that."); }
         if code == "server_outdated" { return @tr("The server is older than this app. Update Arbitrator on the Pi with scripts/arbitrator-deploy.sh."); }
         if code == "not_found" { return @tr("That device is gone. Refresh to update the list."); }
+        if code == "prefs_failed" { return @tr("Couldn't save settings to this computer. They last until you quit."); }
         if code == "save_failed" { return @tr("Couldn't save to this computer's keychain. The server is used until you quit."); }
         return @tr("Something went wrong ({}).", code);
     }

@@ -4,10 +4,13 @@
 
 pub mod client;
 pub mod debug;
+pub mod prefs;
 #[doc(hidden)]
 pub mod sample;
 pub mod secrets;
+pub mod speech;
 pub mod view;
+pub mod voice;
 pub mod worker;
 
 use std::cell::RefCell;
@@ -15,9 +18,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use arbitrator_api::{ActionRequest, DevicePatch, Duplicate, Home, Presence, RoomPatch};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use prefs::Prefs;
 use secrets::Login;
+use speech::{Listener, Speaker, SpeechEvent, VoiceChoice};
+use voice::Exchange;
 use worker::{Command, Event, Worker};
 
 slint::include_modules!();
@@ -340,6 +346,24 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }));
     SCREEN.with(|s| *s.borrow_mut() = Some(screen.clone()));
+    WORKER.with(|w| *w.borrow_mut() = Some(worker.clone()));
+
+    let talk = Rc::new(Talk::new());
+    talk.show_prefs(&ui);
+    TALK.with(|t| *t.borrow_mut() = Some(talk.clone()));
+    let listener = Rc::new({
+        let weak = ui.as_weak();
+        Listener::spawn(move |event| {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    with_talk(|t| t.speech_event(&ui, event));
+                }
+            });
+        })
+    });
+    ui.set_has_model_download(cfg!(not(target_os = "android")));
+    set_can_listen(&ui, listener.model_ready());
 
     // The keychain is read once per launch and written only when the login
     // changes: on macOS each keychain call can be its own permission prompt.
@@ -602,6 +626,69 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let worker = worker.clone();
         move |a, b| worker.send(Command::Dismiss { a: a as i64, b: b as i64 })
     });
+    // Push-to-talk. Listening and the server call run off the UI thread;
+    // only their results come back here.
+    let start_talk = {
+        let (ui_w, listener, screen, talk) = (ui.as_weak(), listener.clone(), screen.clone(), talk.clone());
+        move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            if ui.get_voice_phase() != "idle" || !ui.get_can_listen() {
+                return;
+            }
+            talk.speaker.borrow_mut().stop();
+            ui.set_voice_phase("listening".into());
+            ui.set_voice_partial("".into());
+            ui.set_voice_level(0.0);
+            listener.listen(screen.borrow().home.as_ref().map(voice_prompt).unwrap_or_default());
+        }
+    };
+    ui.on_talk({
+        let start = start_talk.clone();
+        move || start()
+    });
+    ui.on_stop_talk({
+        let listener = listener.clone();
+        move || listener.stop()
+    });
+    ui.on_send_voice_text({
+        let (ui_w, worker) = (ui.as_weak(), worker.clone());
+        move |text| {
+            if let Some(ui) = ui_w.upgrade() {
+                with_talk(|t| t.send(&ui, &worker, text.trim(), false));
+            }
+        }
+    });
+    ui.on_voice_retry({
+        let (ui_w, worker) = (ui.as_weak(), worker.clone());
+        move |text| {
+            if let Some(ui) = ui_w.upgrade() {
+                with_talk(|t| t.send(&ui, &worker, text.trim(), true));
+            }
+        }
+    });
+    ui.on_prefs_changed({
+        let (ui_w, talk) = (ui.as_weak(), talk.clone());
+        move || {
+            if let Some(ui) = ui_w.upgrade() {
+                talk.save_prefs(&ui);
+            }
+        }
+    });
+    ui.on_test_voice({
+        let talk = talk.clone();
+        move || talk.say("This is how replies will sound.", true)
+    });
+    ui.on_download_model({
+        let (ui_w, listener) = (ui.as_weak(), listener.clone());
+        move || {
+            if let Some(ui) = ui_w.upgrade() {
+                ui.set_model_downloading(true);
+                ui.set_model_done_mb(0);
+            }
+            listener.download_model();
+        }
+    });
+
     ui.on_save_settings({
         let (ui, worker, stored) = (ui.as_weak(), worker.clone(), stored.clone());
         move |url, token| {
@@ -621,11 +708,223 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
 
+    // "Listen when the app opens", once the window is up.
+    if talk.prefs.borrow().listen_on_open && ui.get_can_listen() && stored.borrow().is_some() {
+        ui.set_voice_open(true);
+        let start = start_talk.clone();
+        slint::Timer::single_shot(Duration::from_millis(300), start);
+    }
+
     ui.run()
+}
+
+/// Push-to-talk state that lives on the UI thread: settings, the system
+/// voice, and the conversation.
+struct Talk {
+    prefs: RefCell<Prefs>,
+    speaker: RefCell<Speaker>,
+    voices: Vec<VoiceChoice>,
+    exchanges: Rc<VecModel<ExchangeItem>>,
+}
+
+impl Talk {
+    fn new() -> Self {
+        let speaker = Speaker::new();
+        let voices = speaker.voices();
+        Talk { prefs: RefCell::new(Prefs::load()), speaker: RefCell::new(speaker), voices, exchanges: Rc::new(VecModel::default()) }
+    }
+
+    fn show_prefs(&self, ui: &AppWindow) {
+        let p = self.prefs.borrow();
+        ui.set_person_name(p.person_name.as_str().into());
+        ui.set_speak_replies(p.speak_replies);
+        ui.set_listen_on_open(p.listen_on_open);
+        ui.set_reply_volume(p.reply_volume as f32);
+        ui.set_ble_beacon(p.ble_beacon);
+        ui.set_ble_fast(p.ble_fast);
+        ui.set_home_ssid(p.home_ssid.as_str().into());
+        ui.set_is_android(cfg!(target_os = "android"));
+        ui.set_speech_out(self.speaker.borrow().available());
+        let names = std::iter::once(SharedString::from("System default")).chain(self.voices.iter().map(|v| v.label.as_str().into()));
+        ui.set_voice_names(model(names));
+        let index = self.voices.iter().position(|v| v.id == p.voice).map(|i| i + 1).unwrap_or(0);
+        ui.set_voice_index(index as i32);
+        ui.set_model_size_mb(MODEL_MB as i32);
+        ui.set_exchanges(ModelRc::from(self.exchanges.clone()));
+    }
+
+    fn save_prefs(&self, ui: &AppWindow) {
+        let mut p = self.prefs.borrow_mut();
+        p.person_name = ui.get_person_name().trim().to_string();
+        p.speak_replies = ui.get_speak_replies();
+        p.listen_on_open = ui.get_listen_on_open();
+        p.reply_volume = ui.get_reply_volume().round().clamp(0.0, 100.0) as u8;
+        p.voice = usize::try_from(ui.get_voice_index() - 1)
+            .ok()
+            .and_then(|i| self.voices.get(i))
+            .map(|v| v.id.clone())
+            .unwrap_or_default();
+        p.ble_beacon = ui.get_ble_beacon();
+        p.ble_fast = ui.get_ble_fast();
+        p.home_ssid = ui.get_home_ssid().trim().to_string();
+        if !p.save() {
+            ui.set_error_code("prefs_failed".into());
+        }
+    }
+
+    /// Read `text` aloud with the chosen voice. `force` ignores "Speak
+    /// replies" (the test button).
+    fn say(&self, text: &str, force: bool) {
+        let p = self.prefs.borrow();
+        if (force || p.speak_replies) && !text.trim().is_empty() {
+            self.speaker.borrow_mut().speak(text, &p.voice, p.reply_volume);
+        }
+    }
+
+    fn add(&self, e: Exchange) {
+        self.exchanges.insert(
+            0,
+            ExchangeItem {
+                you: e.you.into(),
+                reply: e.reply.into(),
+                ok: e.ok,
+                detail: e.detail.into(),
+                can_refresh: e.can_refresh,
+            },
+        );
+        while self.exchanges.row_count() > voice::MAX_EXCHANGES {
+            self.exchanges.remove(self.exchanges.row_count() - 1);
+        }
+    }
+
+    fn send(&self, ui: &AppWindow, worker: &Worker, text: &str, refresh_first: bool) {
+        if text.is_empty() || ui.get_voice_phase() != "idle" {
+            return;
+        }
+        self.speaker.borrow_mut().stop();
+        ui.set_voice_phase(if refresh_first { "refreshing" } else { "thinking" }.into());
+        ui.set_voice_partial(text.into());
+        let (text, person) = (text.to_string(), self.prefs.borrow().person_name.clone());
+        worker.send(if refresh_first { Command::VoiceRefreshRetry { text, person } } else { Command::Voice { text, person } });
+    }
+
+    fn speech_event(&self, ui: &AppWindow, event: SpeechEvent) {
+        match event {
+            SpeechEvent::Listening => ui.set_voice_phase("listening".into()),
+            SpeechEvent::Level(l) => ui.set_voice_level(l),
+            SpeechEvent::Transcribing => ui.set_voice_phase("transcribing".into()),
+            SpeechEvent::Heard(text) => {
+                ui.set_voice_phase("idle".into());
+                if text.is_empty() {
+                    self.add(Exchange::error("", "I didn't catch that.".into(), "speech"));
+                } else {
+                    WORKER.with(|w| {
+                        if let Some(w) = w.borrow().as_ref() {
+                            self.send(ui, w, &text, false);
+                        }
+                    });
+                }
+            }
+            SpeechEvent::Error(code) => {
+                if code == "download_failed" {
+                    ui.set_model_downloading(false);
+                }
+                if code == "model_failed" || code == "no_model" {
+                    set_can_listen(ui, false);
+                }
+                ui.set_voice_phase("idle".into());
+                self.add(Exchange::error("", speech_error(&code), &code));
+            }
+            SpeechEvent::Download { done, total } => {
+                ui.set_model_downloading(true);
+                ui.set_model_done_mb((done / 1_000_000) as i32);
+                if total > 0 {
+                    ui.set_model_size_mb((total / 1_000_000) as i32);
+                }
+            }
+            SpeechEvent::ModelReady => {
+                ui.set_model_downloading(false);
+                set_can_listen(ui, true);
+            }
+        }
+    }
+
+    /// A voice command finished on the worker.
+    fn worker_event(&self, ui: &AppWindow, event: Event) {
+        match event {
+            Event::VoiceStatus(phase) => ui.set_voice_phase(phase.into()),
+            Event::Voice { cards, say } => {
+                cards.into_iter().for_each(|c| self.add(c));
+                ui.set_voice_phase("idle".into());
+                ui.set_voice_partial("".into());
+                self.say(&say, false);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+const MODEL_MB: u32 = speech::model::SIZE_MB;
+#[cfg(target_os = "android")]
+const MODEL_MB: u32 = 0;
+
+fn set_can_listen(ui: &AppWindow, ready: bool) {
+    ui.set_model_ready(ready);
+    ui.set_can_listen(ready);
+    ui.set_speech_note(
+        if cfg!(target_os = "android") {
+            "Talking comes with the Android app's speech support. Typing works now."
+        } else if ready {
+            ""
+        } else {
+            "Talking needs the Whisper speech model, a one-time download in Settings. Typing works now."
+        }
+        .into(),
+    );
+}
+
+/// Spoken-style text for a speech failure, shown on a card.
+fn speech_error(code: &str) -> String {
+    match code {
+        "no_model" => "Download the Whisper speech model in Settings first.".into(),
+        "no_microphone" => "No microphone found.".into(),
+        "mic_failed" => {
+            "I couldn't open the microphone. On a Mac, allow it in System Settings, Privacy & Security, Microphone.".into()
+        }
+        "model_failed" => "The Whisper model didn't load. Download it again in Settings.".into(),
+        "transcribe_failed" => "Speech recognition failed. Try again, or type the command.".into(),
+        "download_failed" => "The Whisper model didn't download. Check the connection and try again.".into(),
+        "unsupported" => "Talking isn't available here yet. Type the command instead.".into(),
+        other => format!("Speech failed ({other})."),
+    }
+}
+
+/// Words that help Whisper spell this home's names: rooms and devices.
+fn voice_prompt(home: &Home) -> String {
+    let mut out = String::from("Home commands for");
+    for name in home.rooms.iter().map(|r| r.name.as_str()).chain(home.devices.iter().filter(|d| !d.hidden).map(|d| d.name.as_str())) {
+        if out.len() + name.len() + 2 > 600 {
+            break;
+        }
+        out.push_str(if out.ends_with("for") { " " } else { ", " });
+        out.push_str(name);
+    }
+    out.push('.');
+    out
+}
+
+fn with_talk(f: impl FnOnce(&Talk)) {
+    let talk = TALK.with(|t| t.borrow().clone());
+    if let Some(t) = talk {
+        f(&t);
+    }
 }
 
 thread_local! {
     static SCREEN: RefCell<Option<Rc<RefCell<Screen>>>> = const { RefCell::new(None) };
+    static TALK: RefCell<Option<Rc<Talk>>> = const { RefCell::new(None) };
+    static WORKER: RefCell<Option<Rc<Worker>>> = const { RefCell::new(None) };
 }
 
 fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
@@ -671,5 +970,6 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             screen.render(ui);
             ui.set_error_code(code.into());
         }
+        e @ (Event::VoiceStatus(_) | Event::Voice { .. }) => with_talk(|t| t.worker_event(ui, e)),
     }
 }

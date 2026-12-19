@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
     ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence,
     PresenceRoom, Room, RoomPatch,
@@ -26,6 +27,7 @@ impl ClientError {
     }
 }
 
+#[derive(Clone)]
 pub struct Client {
     base: String,
     token: String,
@@ -143,6 +145,34 @@ impl Client {
         Ok(())
     }
 
+    /// `POST /v1/voice`: a spoken or typed command. The server may ask the
+    /// LLM, so this can take several seconds.
+    pub fn voice(&self, text: &str, room: Option<&str>) -> Result<VoiceReply, ClientError> {
+        let mut body = serde_json::json!({ "text": text });
+        if let Some(room) = room {
+            body["room"] = room.into();
+        }
+        let res = self
+            .request("POST", "/v1/voice")
+            .timeout(Duration::from_secs(45))
+            .set("Content-Type", "application/json")
+            .send_string(&body.to_string())
+            .map_err(error)?;
+        read_json(res)
+    }
+
+    /// `POST /v1/voice/refresh`: re-read every source and warm the LLM.
+    /// Can take up to a minute when the device list changed.
+    pub fn voice_refresh(&self) -> Result<RefreshReply, ClientError> {
+        let res = self
+            .request("POST", "/v1/voice/refresh")
+            .timeout(Duration::from_secs(90))
+            .set("Content-Type", "application/json")
+            .send_string("{}")
+            .map_err(error)?;
+        read_json(res)
+    }
+
     /// `POST /v1/refresh`: have the server re-read its sources. Needed only
     /// for new devices; state arrives by push.
     pub fn refresh_sources(&self) -> Result<(), ClientError> {
@@ -212,6 +242,19 @@ mod tests {
             String::from_utf8_lossy(&got).to_string()
         });
         (url, handle)
+    }
+
+    #[test]
+    fn voice_sends_text_and_room_and_reads_the_reply() {
+        let body = r#"{"heard":"lights on","say":"Done","ok":true,"source":"matcher","action":"turn_on","entity_id":"light.loft","ms":90,"room":"Loft","can_refresh":false}"#;
+        let reply: &'static str =
+            Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str());
+        let (url, h) = serve(reply);
+        let r = Client::new(&url, "tok").unwrap().voice("lights on", Some("Loft")).unwrap();
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /v1/voice "));
+        assert!(req.contains(r#""room":"Loft""#) && req.contains(r#""text":"lights on""#));
+        assert_eq!((r.say.as_str(), r.ok, r.room.as_deref()), ("Done", true, Some("Loft")));
     }
 
     #[test]
