@@ -27,6 +27,7 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -38,14 +39,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
  * Per-phone BLE beacon identity and service controller.
  *
  * Every install advertises the shared [HOMEVOICE_UUID] (kept from the old
- * HomeVoice app, so the scanners need no change) with its own random
- * `(major, minor)` pair, so the room scanners recognize every family member's
+ * HomeVoice app, so the scanners need no change) with its own
+ * `(major, minor)` pair, fixed per phone (see [majorMinor]), so the room scanners recognize every family member's
  * phone with no setup on the scanners.
  */
 object BleBeacon {
@@ -82,8 +84,32 @@ object BleBeacon {
                 ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
             )
 
-    /** Stable `(major, minor)` pair generated once per app install. */
-    fun majorMinor(context: Context): Pair<Int, Int> {
+    /**
+     * Stable `(major, minor)` pair for this phone, derived from Android's
+     * per-device ID (Settings.Secure.ANDROID_ID). That ID survives reinstalls
+     * and app data wipes; it changes only on a factory reset or if the app is
+     * signed with a different key. Falls back to a random pair, kept in
+     * prefs, if the device gives no usable ID.
+     */
+    fun majorMinor(context: Context): Pair<Int, Int> =
+        fromDeviceId(context) ?: randomPair(context)
+
+    @SuppressLint("HardwareIds")
+    private fun fromDeviceId(context: Context): Pair<Int, Int>? {
+        val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+        // 9774d56d682e549c is the one ID a batch of old phones all shared.
+        if (androidId.isNullOrBlank() || androidId == "9774d56d682e549c") return null
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("arbitrator-beacon:$androidId".toByteArray(Charsets.UTF_8))
+        // Walk the hash two bytes at a time; 0 is not a valid major or minor.
+        val words = (0 until digest.size / 2)
+            .map { ((digest[2 * it].toInt() and 0xFF) shl 8) or (digest[2 * it + 1].toInt() and 0xFF) }
+            .filter { it != 0 }
+        if (words.size < 2) return null
+        return words[0] to words[1]
+    }
+
+    private fun randomPair(context: Context): Pair<Int, Int> {
         val prefs = context.getSharedPreferences("beacon", Context.MODE_PRIVATE)
         var major = prefs.getInt("beacon_major", 0)
         var minor = prefs.getInt("beacon_minor", 0)
