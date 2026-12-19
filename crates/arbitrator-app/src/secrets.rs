@@ -6,9 +6,9 @@
 //! development build may ask again after each rebuild. The app reads the
 //! keychain once per launch and writes only when the login changed (lib.rs).
 //!
-//! Android gets its Keystore-backed store with the Kotlin shell (M5). Until
-//! then, and on any other platform, nothing is remembered rather than stored
-//! badly.
+//! On Android the Kotlin shell encrypts the login with a key held in the
+//! Android Keystore (SecretStore.kt). On any other platform nothing is
+//! remembered rather than stored badly.
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Login {
@@ -75,7 +75,17 @@ mod backend {
     }
 }
 
-#[cfg(not(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), not(target_os = "android"))))]
+#[cfg(target_os = "android")]
+mod backend {
+    pub fn load() -> Result<Option<String>, String> {
+        crate::android::load_secret()
+    }
+    pub fn save(blob: &str) -> Result<(), String> {
+        crate::android::save_secret(blob)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android")))]
 mod backend {
     pub fn load() -> Result<Option<String>, String> {
         Ok(None)

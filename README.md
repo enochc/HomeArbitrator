@@ -324,6 +324,37 @@ started it (Terminal, when run with `cargo run`). Linux builds need the ALSA
 and speech-dispatcher headers: `sudo apt install libasound2-dev
 libspeechd-dev libclang-dev cmake`.
 
+### On Android
+
+`android/` is the Android shell: a small Gradle project whose `MainActivity`
+is a `NativeActivity` that hosts the same Rust library, so the phone runs the
+same screens as the desktop. Kotlin does only what needs Android:
+
+- `Speech.kt`: Android's speech recognizer and voice for push-to-talk (no
+  Whisper model on the phone).
+- `SecretStore.kt`: the server URL and token, encrypted with a key held in
+  the Android Keystore.
+- `MainActivity.kt`: the methods Rust calls through JNI (`src/android.rs`)
+  and the microphone permission prompt.
+
+Settings live in `settings.json` in the app's files folder, where the
+presence services will read them too. The old `homevoice/` app stays as it
+is until this one replaces it.
+
+Build and install from a Mac with Android Studio's SDK and NDK:
+
+```bash
+cargo install cargo-ndk
+rustup target add aarch64-linux-android
+# Android Studio > SDK Manager > SDK Tools: install NDK 27.2.12479018
+cd android
+./gradlew installRelease   # builds the Rust library with cargo-ndk first
+```
+
+`local.properties` (gitignored) needs `sdk.dir`, which Android Studio writes
+when you open `android/`. The release build is signed with the debug key for
+now.
+
 ## The voice LLM
 
 The model is Qwen2.5-1.5B-Instruct in Q4_0, served by llama.cpp's

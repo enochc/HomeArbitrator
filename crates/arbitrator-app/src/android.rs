@@ -1,0 +1,190 @@
+//! The Android side of the app: the entry point, and the JNI bridge to the
+//! Kotlin shell in `android/` (MainActivity, a NativeActivity subclass).
+//!
+//! Rust calls the activity's methods for what only Android can do (speech,
+//! the Keystore). Kotlin calls back through `MainActivity.native*` functions
+//! below, from its own threads; those only hand the news to a callback that
+//! hops onto the Slint event loop.
+
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+use jni::objects::{JObject, JObjectArray, JString, JValue};
+use jni::sys::{jfloat, jint};
+use jni::{JNIEnv, JavaVM};
+use slint::android::AndroidApp;
+
+use crate::speech::SpeechEvent;
+
+static APP: OnceLock<AndroidApp> = OnceLock::new();
+/// Where speech news from Kotlin goes (set by `speech::Listener::spawn`).
+static SPEECH: Mutex<Option<SpeechSink>> = Mutex::new(None);
+
+type SpeechSink = Box<dyn Fn(SpeechEvent) + Send>;
+
+/// Called by NativeActivity once the activity is up.
+#[unsafe(no_mangle)]
+fn android_main(app: AndroidApp) {
+    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("arbitrator"));
+    let _ = APP.set(app.clone());
+    if let Err(e) = slint::android::init(app) {
+        log::error!("slint android init: {e}");
+        return;
+    }
+    if let Err(e) = crate::run() {
+        log::error!("app: {e}");
+    }
+}
+
+/// The app's private files folder (`Context.getFilesDir()`).
+pub fn files_dir() -> Option<PathBuf> {
+    APP.get().and_then(|a| a.internal_data_path())
+}
+
+/// Run `f` with a JNI environment and the activity object.
+fn with_activity<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {
+    let app = APP.get()?;
+    // SAFETY: android-activity hands out the process's JavaVM and a global
+    // reference to the activity, both valid for the activity's lifetime.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut jni::sys::JavaVM) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
+    let out = f(&mut env, &activity);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    match out {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::warn!("JNI call failed: {e}");
+            None
+        }
+    }
+}
+
+fn get_string(env: &mut JNIEnv, obj: JObject) -> jni::errors::Result<Option<String>> {
+    if obj.is_null() {
+        return Ok(None);
+    }
+    let s = JString::from(obj);
+    let text: String = env.get_string(&s)?.into();
+    Ok(Some(text))
+}
+
+// ---------- Rust -> Kotlin ----------
+
+pub fn listen(prompt: &str) -> bool {
+    with_activity(|env, a| {
+        let p = env.new_string(prompt)?;
+        env.call_method(a, "listen", "(Ljava/lang/String;)V", &[JValue::Object(&p)])?;
+        Ok(())
+    })
+    .is_some()
+}
+
+pub fn stop_listening() {
+    with_activity(|env, a| env.call_method(a, "stopListening", "()V", &[]).map(|_| ()));
+}
+
+pub fn speak(text: &str, voice: &str, volume: u8) {
+    with_activity(|env, a| {
+        let (t, v) = (env.new_string(text)?, env.new_string(voice)?);
+        env.call_method(
+            a,
+            "speak",
+            "(Ljava/lang/String;Ljava/lang/String;I)V",
+            &[JValue::Object(&t), JValue::Object(&v), JValue::Int(volume as i32)],
+        )?;
+        Ok(())
+    });
+}
+
+pub fn stop_speaking() {
+    with_activity(|env, a| env.call_method(a, "stopSpeaking", "()V", &[]).map(|_| ()));
+}
+
+/// The phone's voices as (id, label); empty until its voice engine is ready.
+pub fn voices() -> Vec<(String, String)> {
+    with_activity(|env, a| {
+        let arr = JObjectArray::from(env.call_method(a, "voices", "()[Ljava/lang/String;", &[])?.l()?);
+        let n = env.get_array_length(&arr)?;
+        let mut out = Vec::new();
+        for i in 0..n {
+            let item = env.get_object_array_element(&arr, i)?;
+            if let Some(line) = get_string(env, item)? {
+                if let Some((id, label)) = line.split_once('\t') {
+                    out.push((id.to_string(), label.to_string()));
+                }
+            }
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
+}
+
+/// The saved login blob, decrypted by the Keystore-backed store in Kotlin.
+pub fn load_secret() -> Result<Option<String>, String> {
+    with_activity(|env, a| {
+        let obj = env.call_method(a, "loadSecret", "()Ljava/lang/String;", &[])?.l()?;
+        get_string(env, obj)
+    })
+    .ok_or_else(|| "keystore unavailable".to_string())
+}
+
+pub fn save_secret(blob: &str) -> Result<(), String> {
+    let ok = with_activity(|env, a| {
+        let b = env.new_string(blob)?;
+        env.call_method(a, "saveSecret", "(Ljava/lang/String;)Z", &[JValue::Object(&b)])?.z()
+    });
+    match ok {
+        Some(true) => Ok(()),
+        _ => Err("keystore save failed".into()),
+    }
+}
+
+/// Tell the shell the settings file changed, so its services (beacon,
+/// motion, stairs) reread it.
+pub fn prefs_changed() {
+    with_activity(|env, a| env.call_method(a, "prefsChanged", "()V", &[]).map(|_| ()));
+}
+
+pub fn set_speech_sink(f: SpeechSink) {
+    *SPEECH.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
+}
+
+fn emit(e: SpeechEvent) {
+    if let Some(f) = SPEECH.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        f(e);
+    }
+}
+
+// ---------- Kotlin -> Rust ----------
+//
+// `kind`: 0 listening, 1 level, 2 working, 3 heard, 4 error, 5 partial. `text` carries
+// what was heard or the error code; `level` is 0 to 1.
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeSpeech<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JObject<'l>,
+    kind: jint,
+    text: JString<'l>,
+    level: jfloat,
+) {
+    let text: String = env.get_string(&text).map(Into::into).unwrap_or_default();
+    emit(match kind {
+        0 => SpeechEvent::Listening,
+        1 => SpeechEvent::Level(level.clamp(0.0, 1.0)),
+        2 => SpeechEvent::Transcribing,
+        3 => SpeechEvent::Heard(crate::voice::tidy_transcript(&text)),
+        5 => SpeechEvent::Partial(text),
+        _ => SpeechEvent::Error(if text.is_empty() { "speech_failed".into() } else { text }),
+    });
+}
+
+/// The voice engine finished starting: its voices can be listed now.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeVoicesReady<'l>(_env: JNIEnv<'l>, _class: JObject<'l>) {
+    emit(SpeechEvent::VoicesReady);
+}
