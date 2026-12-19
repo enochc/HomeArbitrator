@@ -42,12 +42,21 @@ dependencies {
 //
 // Needs: cargo install cargo-ndk; rustup target add aarch64-linux-android;
 // the NDK above (Android Studio > SDK Manager > SDK Tools > NDK).
-val sdkDir: String = run {
-    // Imported: a bare `java.` here means the project's `java` extension.
-    val props = Properties()
-    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { props.load(it) }
-    props.getProperty("sdk.dir") ?: System.getenv("ANDROID_HOME") ?: ""
+// Imported: a bare `java.` here means the project's `java` extension.
+val localProps = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
+val sdkDir: String = localProps.getProperty("sdk.dir") ?: System.getenv("ANDROID_HOME") ?: ""
+
+// Android Studio started from the Dock does not get the shell's PATH, so
+// ~/.cargo/bin is missing there. Look for cargo ourselves: cargo.dir in
+// local.properties, then $CARGO_HOME/bin, then ~/.cargo/bin.
+val cargoBin: File = listOfNotNull(
+    localProps.getProperty("cargo.dir"),
+    System.getenv("CARGO_HOME")?.let { "$it/bin" },
+    "${System.getProperty("user.home")}/.cargo/bin",
+).map { File(it) }.firstOrNull { File(it, "cargo").exists() }
+    ?: File("${System.getProperty("user.home")}/.cargo/bin")
 
 val cargoBuild by tasks.registering(Exec::class) {
     group = "build"
@@ -57,8 +66,31 @@ val cargoBuild by tasks.registering(Exec::class) {
     // Slint compiles and dexes a small Java helper; give it this JDK.
     environment("JAVA_HOME", System.getProperty("java.home"))
     environment("ANDROID_NDK_HOME", "$sdkDir/ndk/${android.ndkVersion}")
+    // cargo-ndk runs cargo and rustc by name, so they must be on PATH too.
+    environment("PATH", "${cargoBin.absolutePath}${File.pathSeparator}${System.getenv("PATH") ?: ""}")
+    doFirst {
+        val ndkDir = File("$sdkDir/ndk/${android.ndkVersion}")
+        if (!ndkDir.isDirectory) {
+            throw GradleException(
+                "NDK ${android.ndkVersion} not found in $sdkDir/ndk. Install it in " +
+                    "Android Studio > SDK Manager > SDK Tools > NDK (Show Package Details)."
+            )
+        }
+        if (!File(cargoBin, "cargo").exists()) {
+            throw GradleException(
+                "cargo not found in ${cargoBin.absolutePath}. Install Rust with rustup, " +
+                    "or set cargo.dir in android/local.properties to the folder holding cargo."
+            )
+        }
+        if (!File(cargoBin, "cargo-ndk").exists()) {
+            throw GradleException(
+                "cargo-ndk not found in ${cargoBin.absolutePath}. Run: cargo install cargo-ndk " +
+                    "&& rustup target add aarch64-linux-android"
+            )
+        }
+    }
     commandLine(
-        "cargo", "ndk",
+        File(cargoBin, "cargo").absolutePath, "ndk",
         "-t", "arm64-v8a",
         "--platform", "28",
         "-o", project.file("src/main/jniLibs").absolutePath,

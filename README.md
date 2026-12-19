@@ -368,6 +368,11 @@ Java 17 bytecode either way.
 when you open `android/`. The release build is signed with the debug key for
 now.
 
+The build finds cargo in `~/.cargo/bin` (or `$CARGO_HOME/bin`) even when
+Android Studio, started from the Dock, doesn't have your shell's PATH. If Rust
+lives somewhere else, add `cargo.dir=/path/to/folder/with/cargo` to
+`local.properties`.
+
 ## The voice LLM
 
 The model is Qwen2.5-1.5B-Instruct in Q4_0, served by llama.cpp's
