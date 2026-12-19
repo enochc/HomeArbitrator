@@ -354,10 +354,15 @@ Build and install from a Mac with Android Studio's SDK and NDK:
 ```bash
 cargo install cargo-ndk
 rustup target add aarch64-linux-android
-# Android Studio > SDK Manager > SDK Tools: install NDK 27.2.12479018
+# Android Studio > SDK Manager > SDK Tools: install NDK 28.2.13676358
 cd android
 ./gradlew installRelease   # builds the Rust library with cargo-ndk first
 ```
+
+The project uses Gradle 9.5.1 and AGP 9.2 (with AGP's built-in Kotlin). Gradle
+runs on whatever JDK your setup picks (`JAVA_HOME`, `org.gradle.java.home` or
+Android Studio's Gradle JDK); any JDK from 17 to 26 works. The app compiles to
+Java 17 bytecode either way.
 
 `local.properties` (gitignored) needs `sdk.dir`, which Android Studio writes
 when you open `android/`. The release build is signed with the debug key for
