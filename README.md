@@ -335,7 +335,15 @@ same screens as the desktop. Kotlin does only what needs Android:
 - `SecretStore.kt`: the server URL and token, encrypted with a key held in
   the Android Keystore.
 - `MainActivity.kt`: the methods Rust calls through JNI (`src/android.rs`)
-  and the microphone permission prompt.
+  and the permission prompts.
+- Room presence: `BleBeaconService.kt` advertises this phone's beacon while
+  on home Wi-Fi, `MotionWatcher.kt` and `StairTracker.kt` report walking and
+  stairs. They report to Arbitrator (`POST /v1/presence/register`, `/motion`,
+  `/away`), which passes them on to MeatHandler, so the phone needs only its
+  Arbitrator token. The beacon keeps the old app's UUID, so the scanners need
+  no change, but a new install has a new beacon id.
+- `PttWidget.kt`: the home screen push-to-talk button. It opens the app
+  listening and shows the last reply.
 
 Settings live in `settings.json` in the app's files folder, where the
 presence services will read them too. The old `homevoice/` app stays as it

@@ -21,6 +21,8 @@ static APP: OnceLock<AndroidApp> = OnceLock::new();
 static SPEECH: Mutex<Option<SpeechSink>> = Mutex::new(None);
 
 type SpeechSink = Box<dyn Fn(SpeechEvent) + Send>;
+/// Where a widget tap goes while the app is open.
+static LISTEN: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 
 /// Called by NativeActivity once the activity is up.
 #[unsafe(no_mangle)]
@@ -149,6 +151,34 @@ pub fn prefs_changed() {
     with_activity(|env, a| env.call_method(a, "prefsChanged", "()V", &[]).map(|_| ()));
 }
 
+/// True once if the app was opened from the home screen widget.
+pub fn take_listen_request() -> bool {
+    with_activity(|env, a| env.call_method(a, "takeListenRequest", "()Z", &[])?.z()).unwrap_or(false)
+}
+
+/// Show the last reply on the home screen widget.
+pub fn widget_status(text: &str) {
+    with_activity(|env, a| {
+        let t = env.new_string(text)?;
+        env.call_method(a, "widgetStatus", "(Ljava/lang/String;)V", &[JValue::Object(&t)]).map(|_| ())
+    });
+}
+
+/// One line on the beacon and the motion gate, for Settings.
+pub fn presence_status() -> String {
+    with_activity(|env, a| {
+        let obj = env.call_method(a, "presenceStatus", "()Ljava/lang/String;", &[])?.l()?;
+        get_string(env, obj)
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// What to do when the widget is tapped while the app is open.
+pub fn set_listen_sink(f: Box<dyn Fn() + Send>) {
+    *LISTEN.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
+}
+
 pub fn set_speech_sink(f: SpeechSink) {
     *SPEECH.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
 }
@@ -187,4 +217,12 @@ pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeSpeech<'l>(
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeVoicesReady<'l>(_env: JNIEnv<'l>, _class: JObject<'l>) {
     emit(SpeechEvent::VoicesReady);
+}
+
+/// The widget was tapped while the app was already open.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeListenRequested<'l>(_env: JNIEnv<'l>, _class: JObject<'l>) {
+    if let Some(f) = LISTEN.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        f();
+    }
 }

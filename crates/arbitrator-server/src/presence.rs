@@ -16,6 +16,7 @@ use axum::{
     response::Response,
     Json,
 };
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{bad_body, error, App};
@@ -59,9 +60,94 @@ pub async fn post_room(State(app): State<Arc<App>>, body: Result<Json<PresenceRo
     }
 }
 
+// ---------- The phone's own reports ----------
+//
+// The app on the phone advertises a BLE beacon and watches its motion and
+// stairs. These pass its reports on to MeatHandler, so the phone needs only
+// its Arbitrator token. Each answers `204`.
+
+#[derive(Debug, Deserialize)]
+pub struct PhoneRegister {
+    beacon: String,
+    person: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PhoneMotion {
+    beacon: String,
+    /// `None` when the phone can't tell (no permission or no sensor).
+    #[serde(default)]
+    moving: Option<bool>,
+    /// Metres climbed (negative: down) since the last report, from the barometer.
+    #[serde(default)]
+    climb_m: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PhoneAway {
+    beacon: String,
+}
+
+/// `POST /v1/presence/register {beacon, person}`: this phone's beacon is this person.
+pub async fn post_register(State(app): State<Arc<App>>, body: Result<Json<PhoneRegister>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    let (beacon, person) = (req.beacon.trim(), req.person.trim());
+    if beacon.is_empty() || person.is_empty() || person.len() > 60 {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    forward(app, "register", serde_json::json!({ "beacon": beacon, "person": person })).await
+}
+
+/// `POST /v1/presence/motion {beacon, moving, climb_m}`: the phone started or
+/// stopped moving, or climbed stairs.
+pub async fn post_motion(State(app): State<Arc<App>>, body: Result<Json<PhoneMotion>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if req.beacon.trim().is_empty() || req.climb_m.is_some_and(|c| !c.is_finite() || c.abs() > 100.0) {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    let mut body = serde_json::json!({ "beacon": req.beacon.trim(), "moving": req.moving });
+    if let Some(c) = req.climb_m {
+        body["climb_m"] = c.into();
+    }
+    forward(app, "motion", body).await
+}
+
+/// `POST /v1/presence/away {beacon}`: the phone left home Wi-Fi.
+pub async fn post_away(State(app): State<Arc<App>>, body: Result<Json<PhoneAway>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if req.beacon.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    forward(app, "away", serde_json::json!({ "beacon": req.beacon.trim() })).await
+}
+
+async fn forward(app: Arc<App>, what: &'static str, body: Value) -> Response {
+    let Some(src) = app.voice_config().presence.clone() else {
+        return error(StatusCode::NOT_FOUND, codes::PRESENCE_OFF);
+    };
+    match tokio::task::spawn_blocking(move || send(&src, what, &body)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(code)) => error(StatusCode::BAD_GATEWAY, code),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, codes::INTERNAL),
+    }
+}
+
 fn set_room(src: &PresenceSource, req: &PresenceRoom) -> Result<(), &'static str> {
-    let url = format!("{}/api/voice/presence/here", src.url.trim_end_matches('/'));
-    let body = serde_json::json!({ "beacon": req.beacon.trim(), "room": req.room.trim() });
+    send(src, "here", &serde_json::json!({ "beacon": req.beacon.trim(), "room": req.room.trim() }))
+}
+
+/// `POST /api/voice/presence/{what}` on MeatHandler.
+fn send(src: &PresenceSource, what: &str, body: &Value) -> Result<(), &'static str> {
+    let url = format!("{}/api/voice/presence/{what}", src.url.trim_end_matches('/'));
     match ureq::post(&url)
         .timeout(Duration::from_secs(5))
         .set("Authorization", &format!("Bearer {}", src.token))
@@ -71,8 +157,8 @@ fn set_room(src: &PresenceSource, req: &PresenceRoom) -> Result<(), &'static str
         Ok(_) => Ok(()),
         Err(ureq::Error::Status(401, _)) => Err(codes::AUTH_FAILED),
         Err(ureq::Error::Status(s, _)) => {
-            // 404: a MeatHandler from before "I'm here".
-            tracing::warn!(status = s, "presence: MeatHandler refused the room");
+            // 404: a MeatHandler from before this route.
+            tracing::warn!(status = s, what, "presence: MeatHandler refused the report");
             Err(codes::SOURCE_ERROR)
         }
         Err(e) => {

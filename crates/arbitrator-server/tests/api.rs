@@ -271,6 +271,52 @@ async fn presence_comes_from_meathandler() {
 }
 
 #[tokio::test]
+async fn phone_motion_is_passed_on_to_meathandler() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 2048];
+        // Headers and the small body may arrive in separate reads.
+        while !String::from_utf8_lossy(&got).contains("climb_m") {
+            let n = s.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&buf[..n]);
+        }
+        let body = r#"{"ok":true}"#;
+        write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        String::from_utf8_lossy(&got).to_string()
+    });
+    let conn = db::open_in_memory().unwrap();
+    let token = clients::add_client(&conn, "test", 0).unwrap();
+    let voice = arbitrator_server::voice::VoiceConfig {
+        presence: Some(arbitrator_server::presence::PresenceSource { url, token: "mh-secret".into() }),
+        ..Default::default()
+    };
+    let r = router(App::new(conn, vec![], 30, voice).unwrap());
+    let res = r
+        .clone()
+        .oneshot(json_req("POST", "/v1/presence/motion", &token, serde_json::json!({ "beacon": "1-2", "moving": true, "climb_m": 2.5 })))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let request = served.join().unwrap();
+    assert!(request.starts_with("POST /api/voice/presence/motion "));
+    assert!(request.to_lowercase().contains("authorization: bearer mh-secret"));
+    assert!(request.contains(r#""climb_m":2.5"#) && request.contains(r#""moving":true"#));
+
+    let res = r
+        .oneshot(json_req("POST", "/v1/presence/register", &token, serde_json::json!({ "beacon": "1-2", "person": " " })))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn room_and_floor_edits_are_written_back_to_the_source() {
     let (r, app, fake, token) = setup();
     app.refresh().await.unwrap();

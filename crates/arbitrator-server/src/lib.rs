@@ -154,6 +154,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/push/traffic", get(push::get_traffic))
         .route("/v1/presence", get(presence::get_presence))
         .route("/v1/presence/room", post(presence::post_room))
+        .route("/v1/presence/register", post(presence::post_register))
+        .route("/v1/presence/motion", post(presence::post_motion))
+        .route("/v1/presence/away", post(presence::post_away))
         .merge(voice::routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
     // Alexa can't send a bearer token; /v1/alexa checks Amazon's signature instead.
