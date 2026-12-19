@@ -7,6 +7,8 @@ plugins {
 android {
     namespace = "com.enoch.arbitrator"
     compileSdk = 36
+    // NDK 29 needs the std::__hash_memory shim in
+    // crates/arbitrator-app/native/hash_memory.cpp, or the app crashes at launch.
     ndkVersion = "29.0.13846066"
 
     defaultConfig {

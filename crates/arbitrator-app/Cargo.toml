@@ -62,3 +62,4 @@ slint = { version = "1.19", features = ["renderer-software", "software-renderer-
 
 [build-dependencies]
 slint-build = "1.19"
+cc = "1"
