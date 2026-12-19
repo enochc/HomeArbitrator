@@ -40,9 +40,10 @@ pub struct HaSettings {
     /// `ARB_HA_IGNORE`, comma separated Home Assistant integrations whose
     /// entities are left out. Empty means `proximity`.
     pub ignore_platforms: Vec<String>,
-    /// `ARB_HA_WRITE_LAYOUT`, default on: room and floor edits made in
-    /// Arbitrator (room name, its floor, new floors, floor order) are written
-    /// back to Home Assistant's area and floor registries. `0` turns it off.
+    /// `ARB_HA_WRITE_LAYOUT`, default on: layout edits made in Arbitrator
+    /// (room name, its floor, room merges, new floors, floor order, moving a
+    /// device to another room) are written back to Home Assistant's area,
+    /// floor, device and entity registries. `0` turns it off.
     pub write_layout: bool,
 }
 

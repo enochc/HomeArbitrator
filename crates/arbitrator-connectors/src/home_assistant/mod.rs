@@ -16,12 +16,14 @@ mod ws;
 
 use std::{collections::HashMap, time::Duration};
 
-use arbitrator_core::{Action, Discovery, EntityState, LayoutChange, Outcome, SourceTraffic, StateChange, TrafficCounter};
+use arbitrator_core::{
+    Action, Discovery, EntityState, LayoutChange, MovedEntity, Outcome, SourceTraffic, StateChange, TrafficCounter,
+};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use crate::{Connector, ConnectorError, Push};
+use crate::{Connector, ConnectorError, LayoutSync, Push, PushSource};
 pub use map::{
     actions_for, build_discovery, entity_state, ignored_entities, service_for, tidy_name, wanted_domain,
     DEFAULT_DOMAINS, DEFAULT_IGNORE_PLATFORMS,
@@ -45,8 +47,8 @@ pub struct Config {
     /// Integrations (registry `platform`) whose entities are left out, in
     /// discovery and in push. Empty means [`DEFAULT_IGNORE_PLATFORMS`].
     pub ignore_platforms: Vec<String>,
-    /// Write room and floor changes made in Arbitrator back to Home
-    /// Assistant's area and floor registries.
+    /// Write room, floor and device-room changes made in Arbitrator back to
+    /// Home Assistant's area, floor, device and entity registries.
     pub write_layout: bool,
 }
 
@@ -133,10 +135,11 @@ impl HomeAssistant {
         res.map(|_| Outcome { ok: true })
     }
 
-    async fn change_layout_inner(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
+    async fn apply_layout_inner(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
         let mut s = ws::Session::connect(&self.ws_url(), &self.cfg.token).await?;
         let res = match change {
-            LayoutChange::MergeArea { from, into, names } => merge_area(&mut s, from, into, names).await,
+            LayoutChange::MergeRooms { from, into, names } => merge_area(&mut s, from, into, names).await,
+            LayoutChange::MoveDevice { entities, room } => move_device(&mut s, entities, room.as_deref()).await,
             _ => match layout_command(change) {
                 Some(msg) => s.request(msg).await,
                 None => Err(ConnectorError::Unsupported),
@@ -145,6 +148,8 @@ impl HomeAssistant {
         s.close().await;
         let res = res?;
         Ok(match change {
+            // `{"area_id": "loft", "name": ..., ...}`
+            LayoutChange::CreateRoom { .. } => res.get("area_id").and_then(Value::as_str).map(str::to_string),
             // `{"floor_id": "basement", "name": ..., "level": ...}`
             LayoutChange::CreateFloor { .. } => res.get("floor_id").and_then(Value::as_str).map(str::to_string),
             _ => None,
@@ -185,6 +190,60 @@ impl HomeAssistant {
             }
         }
     }
+}
+
+/// Puts one Arbitrator device in `room` (or none) using the current entity
+/// registry. See [`move_device_commands`].
+async fn move_device(
+    s: &mut ws::Session,
+    entities: &[MovedEntity],
+    room: Option<&str>,
+) -> Result<Value, ConnectorError> {
+    let registry = s.request(json!({ "type": "config/entity_registry/list" })).await?;
+    let mut last = Value::Null;
+    for msg in move_device_commands(entities, room, &registry) {
+        last = s.request(msg).await?;
+    }
+    Ok(last)
+}
+
+/// The registry commands that put one Arbitrator device in area `room`.
+///
+/// Every Home Assistant device the entities belong to moves as a whole
+/// (`device_registry/update`), so a fan and its built-in light always stay
+/// together, and entities pinned to some other area are set back to follow
+/// their device. An entity with no device gets its own area. Entities missing
+/// from the registry (YAML ones without a unique id) can't hold an area and
+/// are left out.
+pub fn move_device_commands(entities: &[MovedEntity], room: Option<&str>, registry: &Value) -> Vec<Value> {
+    let area_of = |id: &str| {
+        registry
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|e| e.get("entity_id").and_then(Value::as_str) == Some(id))
+            .map(|e| e.get("area_id").and_then(Value::as_str))
+    };
+    let mut out = Vec::new();
+    let mut moved: Vec<&str> = Vec::new();
+    for g in entities.iter().filter_map(|e| e.group.as_deref()) {
+        if !moved.contains(&g) {
+            moved.push(g);
+            out.push(json!({ "type": "config/device_registry/update", "device_id": g, "area_id": room }));
+        }
+    }
+    for e in entities {
+        let Some(own) = area_of(&e.external_id) else { continue };
+        let on_device = e.group.is_some();
+        let want = if on_device { None } else { room };
+        // Already following its device (or pinned to the new room), or
+        // already in the room.
+        if own == want || (on_device && own == room) {
+            continue;
+        }
+        out.push(json!({ "type": "config/entity_registry/update", "entity_id": e.external_id, "area_id": want }));
+    }
+    out
 }
 
 /// Moves everything in area `from` to `into`, adds the old names to `into`'s
@@ -246,14 +305,17 @@ pub fn merge_area_commands(
 }
 
 /// The registry command for a layout change that takes just one (all but
-/// [`LayoutChange::MergeArea`]).
+/// [`LayoutChange::MergeRooms`] and [`LayoutChange::MoveDevice`]).
 pub fn layout_command(change: &LayoutChange) -> Option<Value> {
     Some(match change {
-        LayoutChange::AreaFloor { area, floor } => {
-            json!({ "type": "config/area_registry/update", "area_id": area, "floor_id": floor })
+        LayoutChange::CreateRoom { name } => {
+            json!({ "type": "config/area_registry/create", "name": name })
         }
-        LayoutChange::RenameArea { area, name } => {
-            json!({ "type": "config/area_registry/update", "area_id": area, "name": name })
+        LayoutChange::RoomFloor { room, floor } => {
+            json!({ "type": "config/area_registry/update", "area_id": room, "floor_id": floor })
+        }
+        LayoutChange::RenameRoom { room, name } => {
+            json!({ "type": "config/area_registry/update", "area_id": room, "name": name })
         }
         LayoutChange::CreateFloor { name, level } => {
             json!({ "type": "config/floor_registry/create", "name": name, "level": level })
@@ -268,7 +330,7 @@ pub fn layout_command(change: &LayoutChange) -> Option<Value> {
             }
             m
         }
-        LayoutChange::MergeArea { .. } => return None,
+        LayoutChange::MergeRooms { .. } | LayoutChange::MoveDevice { .. } => return None,
     })
 }
 
@@ -294,25 +356,32 @@ impl Connector for HomeAssistant {
             .map_err(|_| ConnectorError::Unreachable("timed out".into()))?
     }
 
-    fn supports_push(&self) -> bool {
-        self.cfg.push
+    fn push(&self) -> Option<&dyn PushSource> {
+        self.cfg.push.then_some(self as &dyn PushSource)
     }
 
-    async fn change_layout(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
-        if !self.cfg.write_layout {
-            return Err(ConnectorError::Unsupported);
-        }
-        tokio::time::timeout(TIMEOUT, self.change_layout_inner(change))
-            .await
-            .map_err(|_| ConnectorError::Unreachable("timed out".into()))?
+    fn layout(&self) -> Option<&dyn LayoutSync> {
+        self.cfg.write_layout.then_some(self as &dyn LayoutSync)
     }
+}
 
+#[async_trait]
+impl PushSource for HomeAssistant {
     async fn subscribe(&self, tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
         self.subscribe_inner(tx).await
     }
 
-    fn traffic(&self) -> Option<SourceTraffic> {
-        self.cfg.push.then(|| self.traffic.snapshot())
+    fn traffic(&self) -> SourceTraffic {
+        self.traffic.snapshot()
+    }
+}
+
+#[async_trait]
+impl LayoutSync for HomeAssistant {
+    async fn apply_layout(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
+        tokio::time::timeout(TIMEOUT, self.apply_layout_inner(change))
+            .await
+            .map_err(|_| ConnectorError::Unreachable("timed out".into()))?
     }
 }
 

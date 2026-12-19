@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use arbitrator_connectors::{Connector, ConnectorError, Push};
+use arbitrator_connectors::{Connector, ConnectorError, Push, PushSource};
 use arbitrator_core::{
     clients, db, Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, Discovery, EntityState, Outcome,
     StateChange,
@@ -59,9 +59,13 @@ impl Connector for Fake {
         self.done.lock().unwrap().push(a.clone());
         Ok(Outcome { ok: true })
     }
-    fn supports_push(&self) -> bool {
-        true
+    fn push(&self) -> Option<&dyn PushSource> {
+        Some(self)
     }
+}
+
+#[async_trait]
+impl PushSource for Fake {
     async fn subscribe(&self, tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
         let _ = tx.send(Push::Subscribed("fake".into())).await;
         let change = |id: &str, value: &str| {
@@ -75,6 +79,9 @@ impl Connector for Fake {
         let _ = tx.send(change("light.unknown", "on")).await;
         std::future::pending::<()>().await;
         Ok(())
+    }
+    fn traffic(&self) -> arbitrator_core::SourceTraffic {
+        arbitrator_core::TrafficCounter::new("fake").snapshot()
     }
 }
 

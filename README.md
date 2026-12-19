@@ -132,7 +132,7 @@ ever read from the environment.
 | `GET /v1/home` | bearer | Rooms, devices and current state, with an `ETag`. Send `If-None-Match` to get `304` when nothing changed. `?include_hidden=true` adds hidden devices. |
 | `POST /v1/refresh` | bearer | Re-run discovery on every source and report what changed per source |
 | `GET /v1/devices/{id}` | bearer | One device, hidden or not |
-| `PATCH /v1/devices/{id}` | bearer | Set `name`, `aliases`, `room_id`, `hidden`, `preferred_entity` (the entity id whose route is tried first). Leave a field out to keep it. `"name": null` goes back to the source's name; `"room_id": null` takes it out of any room. |
+| `PATCH /v1/devices/{id}` | bearer | Set `name`, `aliases`, `room_id`, `hidden`, `preferred_entity` (the entity id whose route is tried first). Leave a field out to keep it. `"name": null` goes back to the source's name; `"room_id": null` takes it out of any room. With layout write-back on, a room change goes to the device's sources too (see Layout write-back below). |
 | `POST /v1/devices/{id}/action` | bearer | `{"action": "turn_on", "value": 40, "entity_id": "..."}`. Runs it through the device's connector and answers with the device once the source reports the new state (2 s at most). `entity_id` is optional: the entity matching the device's kind is used. |
 | `POST /v1/devices/{id}/merge` | bearer | `{"from": 11}`: one thing reached two ways. `from`'s entities move into this device, its name becomes an alias, and it is deleted. Syncs keep them together. |
 | `GET /v1/duplicates` | bearer | Device pairs that look like one thing: same room and kind, and the same name (`same_name`) or, for devices reached through different integrations, the same state and levels such as brightness and color temperature (`same_state`) |
@@ -190,8 +190,8 @@ Entities of the integrations in `ARB_HA_IGNORE` (default `proximity`, the
 phone's distance from home) are left out of discovery and push.
 
 Push keeps state current between refreshes. Any connector can offer it by
-returning true from `Connector::supports_push` and implementing `subscribe`,
-which sends `Push::Subscribed` and then one `Push::Change` per change. The
+implementing `PushSource` and returning it from `Connector::push`. Its
+`subscribe` sends `Push::Subscribed` and then one `Push::Change` per change. The
 server keeps each subscription open, reconnects with backoff (2 s doubling to
 5 minutes), writes changes in small batches, and refreshes after a reconnect
 to catch what it missed. Home Assistant's subscription is one more websocket
@@ -199,6 +199,19 @@ with `subscribe_events` for `state_changed`; the connector drops other
 domains and changes to attributes Arbitrator does not keep before they reach
 the database. Push only updates entities Arbitrator already knows: a new
 device still needs a refresh. `ARB_HA_PUSH=0` turns it off.
+
+Layout write-back is the other direction, and works the same way for any
+source. A connector that keeps its own rooms and floors implements
+`LayoutSync` and returns it from `Connector::layout`. The server then sends
+it a `LayoutChange` (create or rename a room, put a room on a floor, merge
+two rooms, create or update a floor, move a device to a room) in the
+source's own ids, and the connector maps that onto its registries. A room or
+floor made in Arbitrator is created in the source the first time something
+from that source is put in it. For Home Assistant, moving a device moves every
+Home Assistant device behind it as a whole, so a fan and its built-in light
+always move together. Write-back is best effort: the edit is saved in Arbitrator either way.
+`ARB_HA_WRITE_LAYOUT=0` turns it off (Home Assistant needs an admin token
+for it).
 
 Each refresh is one SQLite transaction. State rows are rewritten only when a
 value or a kept attribute changes, and only those changes go to `events`,

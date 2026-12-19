@@ -248,9 +248,7 @@ fn edit_error(e: edit::EditError) -> Response {
         | edit::EditError::EmptyName
         | edit::EditError::UnknownEntity
         | edit::EditError::SameDevice
-        | edit::EditError::SameRoom => {
-            StatusCode::UNPROCESSABLE_ENTITY
-        }
+        | edit::EditError::SameRoom => StatusCode::UNPROCESSABLE_ENTITY,
         edit::EditError::Db(ref err) => return internal(err),
     };
     error(status, e.code())
@@ -341,6 +339,8 @@ async fn get_device(State(app): State<Arc<App>>, Path(id): Path<i64>) -> Respons
 }
 
 /// `PATCH /v1/devices/{id}`: name, aliases, room, hidden. Returns the device.
+/// A room change goes back to the device's sources when they take layout
+/// changes.
 async fn patch_device(
     State(app): State<Arc<App>>,
     Path(id): Path<i64>,
@@ -350,8 +350,12 @@ async fn patch_device(
         Ok(b) => b,
         Err(e) => return bad_body(e),
     };
+    let sent = p.clone();
     match app.db(move |c| Ok(edit::patch_device(c, id, &p))).await {
-        Ok(Ok(d)) => Json(d).into_response(),
+        Ok(Ok(d)) => {
+            layout::device_moved(&app, id, &sent).await;
+            Json(d).into_response()
+        }
         Ok(Err(e)) => edit_error(e),
         Err(e) => internal(e),
     }

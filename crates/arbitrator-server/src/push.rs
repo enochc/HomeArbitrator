@@ -10,9 +10,9 @@
 //! (`GET /v1/push/traffic`), and once an hour the busiest entities of that
 //! hour are logged, so a chatty sensor is easy to spot.
 //!
-//! Any future connector (Bond, Z-Wave, the BLE scanners) joins by returning
-//! true from `supports_push` and implementing `subscribe`; nothing here
-//! changes.
+//! Any future connector (Bond, Z-Wave, the BLE scanners) joins by
+//! implementing `PushSource` and returning it from `Connector::push`;
+//! nothing here changes.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -41,7 +41,7 @@ const BATCH: Duration = Duration::from_millis(250);
 
 /// Start a subscription per push-capable connector, plus the writer.
 pub fn spawn(app: Arc<App>) {
-    let pushing: Vec<Arc<dyn Connector>> = app.connectors.iter().filter(|c| c.supports_push()).cloned().collect();
+    let pushing: Vec<Arc<dyn Connector>> = app.connectors.iter().filter(|c| c.push().is_some()).cloned().collect();
     if pushing.is_empty() {
         return;
     }
@@ -56,7 +56,7 @@ pub fn spawn(app: Arc<App>) {
 /// `GET /v1/push/traffic`: per source, every entity the subscription has
 /// heard about since the service started, busiest first.
 pub async fn get_traffic(State(app): State<Arc<App>>) -> impl IntoResponse {
-    let sources: Vec<SourceTraffic> = app.connectors.iter().filter_map(|c| c.traffic()).collect();
+    let sources: Vec<SourceTraffic> = app.connectors.iter().filter_map(|c| c.push().map(|p| p.traffic())).collect();
     Json(serde_json::json!({ "sources": sources }))
 }
 
@@ -97,7 +97,7 @@ async fn log_traffic(app: Arc<App>) {
         if let Err(e) = trimmed {
             tracing::warn!("hourly trim failed: {e:#}");
         }
-        for now in app.connectors.iter().filter_map(|c| c.traffic()) {
+        for now in app.connectors.iter().filter_map(|c| c.push().map(|p| p.traffic())) {
             let (events, bytes, rows) = hour_of(last.get(&now.source), &now);
             let top: Vec<String> =
                 rows.iter().take(TRAFFIC_LOG_TOP).map(|(id, r, k)| format!("{id} {r} ({k} kept)")).collect();
@@ -111,7 +111,8 @@ async fn keep_subscribed(c: Arc<dyn Connector>, tx: mpsc::Sender<Push>) {
     let mut delay = FIRST_RETRY;
     loop {
         let started = Instant::now();
-        match c.subscribe(tx.clone()).await {
+        let Some(push) = c.push() else { return };
+        match push.subscribe(tx.clone()).await {
             Ok(()) if tx.is_closed() => return,
             Ok(()) => tracing::warn!(source = c.id(), "push subscription ended"),
             Err(e) => tracing::warn!(source = c.id(), "push subscription dropped: {e}"),

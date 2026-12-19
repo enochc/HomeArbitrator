@@ -149,21 +149,40 @@ impl TrafficCounter {
     }
 }
 
-/// A room or floor change made in Arbitrator, sent back to the source so the
-/// two stay in step. Ids are the source's own (Home Assistant area and floor ids).
+/// A layout change made in Arbitrator (rooms, floors, which room a device is
+/// in), sent back to a source so the two show the same house. The words are
+/// Arbitrator's, not any one source's: a connector maps them onto its own
+/// registries. Ids are the source's own (for Home Assistant, area, floor,
+/// device registry and entity ids).
 #[derive(Debug, Clone, PartialEq)]
 pub enum LayoutChange {
-    /// Put an area on a floor, or on none.
-    AreaFloor { area: String, floor: Option<String> },
-    RenameArea { area: String, name: String },
+    /// Make a room. The connector answers with the new room's id.
+    CreateRoom { name: String },
+    RenameRoom { room: String, name: String },
+    /// Put a room on a floor, or on none.
+    RoomFloor { room: String, floor: Option<String> },
+    /// Fold room `from` into room `into`: its devices move over, `names`
+    /// (the old room's name and aliases) become aliases of `into`, and
+    /// `from` is deleted.
+    MergeRooms { from: String, into: String, names: Vec<String> },
     /// Make a floor. The connector answers with the new floor's id.
     CreateFloor { name: String, level: Option<i64> },
     /// Rename a floor or change its level; `None` keeps that field.
     UpdateFloor { floor: String, name: Option<String>, level: Option<i64> },
-    /// Fold area `from` into area `into`: its devices and entities move
-    /// over, `names` (the old area's name and aliases) become aliases of
-    /// `into`, and `from` is deleted.
-    MergeArea { from: String, into: String, names: Vec<String> },
+    /// Put one Arbitrator device in `room`, or in none. `entities` are the
+    /// device's entities in this source; every source device they belong to
+    /// moves with them.
+    MoveDevice { entities: Vec<MovedEntity>, room: Option<String> },
+}
+
+/// One entity of a device being moved, for [`LayoutChange::MoveDevice`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovedEntity {
+    pub external_id: String,
+    /// The source's own device grouping for the entity, if it has one. A
+    /// grouping always moves whole: a fan and the light built into it are
+    /// one thing, so one is never moved without the other.
+    pub group: Option<String>,
 }
 
 /// One command for one entity, in Arbitrator's action vocabulary.
