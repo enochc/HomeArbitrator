@@ -16,7 +16,9 @@ export struct DeviceItem {
     on: bool,
     can-toggle: bool,
     can-dim: bool,
-    can-open-close: bool,
+    show-open: bool,
+    show-close: bool,
+    show-stop: bool,
     can-lock: bool,
     can-run: bool,
     can-set-temp: bool,
@@ -411,11 +413,14 @@ export component DeviceTile inherits Rectangle {
                 clicked => { root.action("", "set_temperature", device.target + 0.5); }
             }
         }
-        if device.can-open-close: HorizontalLayout {
+        // A garage door shows only the move that fits (Open when closed,
+        // Close when open, Stop while it moves); blinds show all they have.
+        if device.show-open || device.show-close || device.show-stop: HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            Pill { text: @tr("Open"); enabled: !unavailable && !busy; clicked => { root.action("", "open", 0); } }
-            Pill { text: @tr("Close"); enabled: !unavailable && !busy; clicked => { root.action("", "close", 0); } }
+            if device.show-open: Pill { text: @tr("Open"); enabled: !unavailable && !busy; clicked => { root.action("", "open", 0); } }
+            if device.show-close: Pill { text: @tr("Close"); enabled: !unavailable && !busy; clicked => { root.action("", "close", 0); } }
+            if device.show-stop: Pill { text: @tr("Stop"); enabled: !unavailable && !busy; clicked => { root.action("", "stop", 0); } }
         }
         if device.can-lock: HorizontalLayout {
             alignment: start;

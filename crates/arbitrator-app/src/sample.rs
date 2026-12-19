@@ -123,6 +123,21 @@ pub fn home() -> Home {
                 vec![entity("cover.blinds", &["open", "close"], "open", json!({ "current_position": 40 }))],
             ),
             device(8, "Bedside Lamp", Some(3), "light", vec![entity("light.bedside", LIGHT, "off", json!({}))]),
+            device(
+                16,
+                "Garage Door",
+                Some(4),
+                "cover",
+                vec![
+                    entity(
+                        "cover.garage_door",
+                        &["open", "close", "stop"],
+                        "closed",
+                        json!({ "device_class": "garage", "current_position": 0 }),
+                    ),
+                    entity("light.garage_door_light", &["turn_on", "turn_off", "toggle"], "off", json!({})),
+                ],
+            ),
             device(10, "Side Door", Some(4), "lock", vec![entity("lock.side", &["lock", "unlock"], "locked", json!({}))]),
             device(11, "Backyard Motion", None, "binary_sensor", vec![entity("binary_sensor.yard", &[], "off", json!({}))]),
             // Home Assistant automations: rules, not devices.

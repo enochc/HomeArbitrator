@@ -207,10 +207,11 @@ pub struct Outcome {
 }
 
 /// Which domain best describes a device made of several entities. A ceiling
-/// fan with a light is a fan; a thermostat with a fan mode is a climate.
+/// fan with a light is a fan; a thermostat with a fan mode is a climate; a
+/// garage door opener with a light (and often a remote lockout) is a cover.
 pub fn device_kind<'a>(domains: impl IntoIterator<Item = &'a str>) -> String {
     const PRIORITY: [&str; 10] =
-        ["climate", "fan", "light", "cover", "lock", "media_player", "switch", "scene", "script", "automation"];
+        ["climate", "fan", "cover", "light", "lock", "media_player", "switch", "scene", "script", "automation"];
     let domains: Vec<&str> = domains.into_iter().collect();
     PRIORITY
         .iter()
@@ -223,6 +224,13 @@ pub fn device_kind<'a>(domains: impl IntoIterator<Item = &'a str>) -> String {
 #[cfg(test)]
 mod traffic_tests {
     use super::*;
+
+    #[test]
+    fn a_garage_opener_with_a_light_is_a_cover() {
+        assert_eq!(device_kind(["light", "cover", "lock", "binary_sensor"]), "cover");
+        assert_eq!(device_kind(["light", "fan"]), "fan");
+        assert_eq!(device_kind(["sensor", "light"]), "light");
+    }
 
     #[test]
     fn traffic_counts_are_bounded() {
