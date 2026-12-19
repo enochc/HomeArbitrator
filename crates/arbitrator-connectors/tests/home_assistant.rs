@@ -263,42 +263,36 @@ fn layout_commands_match_home_assistants_registry_api() {
 }
 
 #[test]
-fn moving_a_device_moves_whole_groups_and_pins_shared_ones() {
+fn moving_a_device_moves_its_whole_ha_device() {
     use arbitrator_connectors::home_assistant::move_device_commands;
     use arbitrator_core::MovedEntity;
     let registry = json!([
         { "entity_id": "fan.loft", "device_id": "d1", "area_id": null },
         { "entity_id": "light.loft_fan", "device_id": "d1", "area_id": "office" },
-        { "entity_id": "light.hub_1", "device_id": "hub", "area_id": null },
+        { "entity_id": "light.porch", "device_id": "d2", "area_id": null },
         { "entity_id": "automation.lone", "device_id": null, "area_id": "loft" }
     ]);
-    let e = |id: &str, group: Option<&str>, whole: bool| MovedEntity {
-        external_id: id.into(),
-        group: group.map(str::to_string),
-        whole_group: whole,
-    };
+    let e = |id: &str, group: Option<&str>| MovedEntity { external_id: id.into(), group: group.map(str::to_string) };
+    // A fan and its light, combined with a second device, plus loose entities.
     let entities = vec![
-        e("fan.loft", Some("d1"), true),
-        e("light.loft_fan", Some("d1"), true),
-        e("light.hub_1", Some("hub"), false),
-        e("automation.lone", None, false),
-        e("light.yaml_only", None, false),
+        e("fan.loft", Some("d1")),
+        e("light.loft_fan", Some("d1")),
+        e("light.porch", Some("d2")),
+        e("automation.lone", None),
+        e("light.yaml_only", None),
     ];
     assert_eq!(
         move_device_commands(&entities, Some("loft"), &registry),
         [
             json!({ "type": "config/device_registry/update", "device_id": "d1", "area_id": "loft" }),
-            // Pinned elsewhere: set back to follow its device.
+            json!({ "type": "config/device_registry/update", "device_id": "d2", "area_id": "loft" }),
+            // The light was pinned elsewhere: set back to follow its fan.
             json!({ "type": "config/entity_registry/update", "entity_id": "light.loft_fan", "area_id": null }),
-            // The hub has other devices' entities: only this one moves.
-            json!({ "type": "config/entity_registry/update", "entity_id": "light.hub_1", "area_id": "loft" }),
         ]
     );
     let cmds = move_device_commands(&entities, None, &registry);
     assert_eq!(cmds[0], json!({ "type": "config/device_registry/update", "device_id": "d1", "area_id": null }));
-    assert!(cmds.contains(
-        &json!({ "type": "config/entity_registry/update", "entity_id": "automation.lone", "area_id": null })
-    ));
+    assert!(cmds.contains(&json!({ "type": "config/entity_registry/update", "entity_id": "automation.lone", "area_id": null })));
 }
 
 #[test]

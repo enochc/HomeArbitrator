@@ -53,23 +53,13 @@ fn device_links(c: &Connection, device: i64) -> rusqlite::Result<Option<DeviceLi
     else {
         return Ok(None);
     };
-    // A source grouping is whole when no other Arbitrator device has a
-    // present entity in it.
     let mut stmt = c.prepare(
-        "SELECT e.source_id, e.external_id, e.external_device,
-                NOT EXISTS (SELECT 1 FROM entities o
-                            WHERE o.source_id = e.source_id AND o.external_device = e.external_device
-                              AND o.device_id <> e.device_id AND o.present = 1)
-         FROM entities e WHERE e.device_id = ?1 AND e.present = 1 ORDER BY e.source_id, e.external_id",
+        "SELECT source_id, external_id, external_device FROM entities
+         WHERE device_id = ?1 AND present = 1 ORDER BY source_id, external_id",
     )?;
     let mut by_source: BTreeMap<String, Vec<MovedEntity>> = BTreeMap::new();
     for row in stmt.query_map([device], |r| {
-        let group: Option<String> = r.get(2)?;
-        let whole: bool = r.get(3)?;
-        Ok((
-            r.get::<_, String>(0)?,
-            MovedEntity { external_id: r.get(1)?, whole_group: whole && group.is_some(), group },
-        ))
+        Ok((r.get::<_, String>(0)?, MovedEntity { external_id: r.get(1)?, group: r.get(2)? }))
     })? {
         let (source, e) = row?;
         by_source.entry(source).or_default().push(e);

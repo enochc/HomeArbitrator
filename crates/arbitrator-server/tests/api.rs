@@ -383,7 +383,7 @@ async fn moving_a_device_is_written_back_to_its_source() {
     }
 
     let moved = |room: Option<&str>| LayoutChange::MoveDevice {
-        entities: vec![MovedEntity { external_id: "light.k".into(), group: Some("d".into()), whole_group: true }],
+        entities: vec![MovedEntity { external_id: "light.k".into(), group: Some("d".into()) }],
         room: room.map(str::to_string),
     };
     assert_eq!(

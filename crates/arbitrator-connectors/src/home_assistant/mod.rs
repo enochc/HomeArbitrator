@@ -209,15 +209,12 @@ async fn move_device(
 
 /// The registry commands that put one Arbitrator device in area `room`.
 ///
-/// A Home Assistant device whose every known entity belongs to this
-/// Arbitrator device moves as a whole (`device_registry/update`), and its
-/// entities that were pinned to some other area are set back to follow it.
-/// An entity whose device is shared with other Arbitrator devices, or that
-/// has no device, gets its own area instead, so its siblings stay put.
-/// Entities missing from the registry (YAML ones without a unique id) can't
-/// hold an area and are left out. Home Assistant has no "no area" for an
-/// entity on a device that has one, so moving such an entity to no room
-/// leaves it following its device.
+/// Every Home Assistant device the entities belong to moves as a whole
+/// (`device_registry/update`), so a fan and its built-in light always stay
+/// together, and entities pinned to some other area are set back to follow
+/// their device. An entity with no device gets its own area. Entities missing
+/// from the registry (YAML ones without a unique id) can't hold an area and
+/// are left out.
 pub fn move_device_commands(entities: &[MovedEntity], room: Option<&str>, registry: &Value) -> Vec<Value> {
     let area_of = |id: &str| {
         registry
@@ -228,23 +225,20 @@ pub fn move_device_commands(entities: &[MovedEntity], room: Option<&str>, regist
             .map(|e| e.get("area_id").and_then(Value::as_str))
     };
     let mut out = Vec::new();
-    let mut moved_groups: Vec<&str> = Vec::new();
-    for e in entities {
-        if let (Some(g), true) = (e.group.as_deref(), e.whole_group) {
-            if !moved_groups.contains(&g) {
-                moved_groups.push(g);
-                out.push(json!({ "type": "config/device_registry/update", "device_id": g, "area_id": room }));
-            }
+    let mut moved: Vec<&str> = Vec::new();
+    for g in entities.iter().filter_map(|e| e.group.as_deref()) {
+        if !moved.contains(&g) {
+            moved.push(g);
+            out.push(json!({ "type": "config/device_registry/update", "device_id": g, "area_id": room }));
         }
     }
     for e in entities {
-        let Some(own) = area_of(&e.external_id) else {
-            continue;
-        };
-        let follows_group = e.group.as_deref().is_some_and(|g| moved_groups.contains(&g));
-        let want = if follows_group { None } else { room };
-        // Pinned to the new room already, or following a device that moved.
-        if own == want || (follows_group && own == room) {
+        let Some(own) = area_of(&e.external_id) else { continue };
+        let on_device = e.group.is_some();
+        let want = if on_device { None } else { room };
+        // Already following its device (or pinned to the new room), or
+        // already in the room.
+        if own == want || (on_device && own == room) {
             continue;
         }
         out.push(json!({ "type": "config/entity_registry/update", "entity_id": e.external_id, "area_id": want }));

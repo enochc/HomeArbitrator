@@ -207,11 +207,9 @@ it a `LayoutChange` (create or rename a room, put a room on a floor, merge
 two rooms, create or update a floor, move a device to a room) in the
 source's own ids, and the connector maps that onto its registries. A room or
 floor made in Arbitrator is created in the source the first time something
-from that source is put in it. For Home Assistant, moving a device moves its
-Home Assistant device when every entity Arbitrator knows on it belongs to
-that one Arbitrator device; when the Home Assistant device is shared (a hub,
-a fan and light split in two), only the device's own entities get the new
-area. Write-back is best effort: the edit is saved in Arbitrator either way.
+from that source is put in it. For Home Assistant, moving a device moves every
+Home Assistant device behind it as a whole, so a fan and its built-in light
+always move together. Write-back is best effort: the edit is saved in Arbitrator either way.
 `ARB_HA_WRITE_LAYOUT=0` turns it off (Home Assistant needs an admin token
 for it).
 

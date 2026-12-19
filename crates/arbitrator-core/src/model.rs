@@ -170,7 +170,8 @@ pub enum LayoutChange {
     /// Rename a floor or change its level; `None` keeps that field.
     UpdateFloor { floor: String, name: Option<String>, level: Option<i64> },
     /// Put one Arbitrator device in `room`, or in none. `entities` are the
-    /// device's entities in this source.
+    /// device's entities in this source; every source device they belong to
+    /// moves with them.
     MoveDevice { entities: Vec<MovedEntity>, room: Option<String> },
 }
 
@@ -178,13 +179,10 @@ pub enum LayoutChange {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MovedEntity {
     pub external_id: String,
-    /// The source's own device grouping for the entity, if it has one.
+    /// The source's own device grouping for the entity, if it has one. A
+    /// grouping always moves whole: a fan and the light built into it are
+    /// one thing, so one is never moved without the other.
     pub group: Option<String>,
-    /// Every entity Arbitrator knows in `group` belongs to the device being
-    /// moved, so the source can move the whole group. False when the group
-    /// is shared with other Arbitrator devices (a split fan and light, a hub):
-    /// then only this entity moves.
-    pub whole_group: bool,
 }
 
 /// One command for one entity, in Arbitrator's action vocabulary.
