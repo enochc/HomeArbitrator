@@ -354,7 +354,7 @@ Build and install from a Mac with Android Studio's SDK and NDK:
 ```bash
 cargo install cargo-ndk
 rustup target add aarch64-linux-android
-# Android Studio > SDK Manager > SDK Tools: install NDK 29.0.13846066
+# Android Studio > SDK Manager > SDK Tools: install NDK 28.2.13676358
 cd android
 ./gradlew installRelease   # builds the Rust library with cargo-ndk first
 ```
