@@ -6,10 +6,10 @@ use std::sync::{
 };
 
 use arbitrator_api::{Home, RefreshReport};
-use arbitrator_connectors::{Connector, ConnectorError};
+use arbitrator_connectors::{Connector, ConnectorError, LayoutSync};
 use arbitrator_core::{
     clients, db, Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, Discovery, EntityState, LayoutChange,
-    Outcome,
+    MovedEntity, Outcome,
 };
 use arbitrator_server::{router, App};
 use async_trait::async_trait;
@@ -57,9 +57,20 @@ impl Connector for Fake {
     async fn execute(&self, _: &Action) -> Result<Outcome, ConnectorError> {
         Err(ConnectorError::Unsupported)
     }
-    async fn change_layout(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
+    fn layout(&self) -> Option<&dyn LayoutSync> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl LayoutSync for Fake {
+    async fn apply_layout(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
         self.layout.lock().unwrap().push(change.clone());
-        Ok(matches!(change, LayoutChange::CreateFloor { .. }).then(|| "top".to_string()))
+        Ok(match change {
+            LayoutChange::CreateFloor { .. } => Some("top".to_string()),
+            LayoutChange::CreateRoom { .. } => Some("new_room".to_string()),
+            _ => None,
+        })
     }
 }
 
@@ -296,11 +307,11 @@ async fn room_and_floor_edits_are_written_back_to_the_source() {
     assert_eq!(
         sent,
         vec![
-            LayoutChange::RenameArea { area: "k".into(), name: "Loft".into() },
+            LayoutChange::RenameRoom { room: "k".into(), name: "Loft".into() },
             LayoutChange::CreateFloor { name: "Upstairs".into(), level: Some(1) },
-            LayoutChange::AreaFloor { area: "k".into(), floor: Some("top".into()) },
+            LayoutChange::RoomFloor { room: "k".into(), floor: Some("top".into()) },
             LayoutChange::UpdateFloor { floor: "top".into(), name: None, level: Some(2) },
-            LayoutChange::AreaFloor { area: "k".into(), floor: None },
+            LayoutChange::RoomFloor { room: "k".into(), floor: None },
         ]
     );
 }
@@ -320,7 +331,9 @@ async fn merging_rooms_moves_devices_and_merges_the_areas_in_the_source() {
     let home: Home = body(r.clone().oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap()).await;
     let kitchen = home.rooms.iter().find(|x| x.name == "Kitchen").unwrap().id;
 
-    let merge = |into: i64, from: i64| json_req("POST", &format!("/v1/rooms/{into}/merge"), &token, serde_json::json!({ "from": from }));
+    let merge = |into: i64, from: i64| {
+        json_req("POST", &format!("/v1/rooms/{into}/merge"), &token, serde_json::json!({ "from": from }))
+    };
     let res = r.clone().oneshot(merge(pantry, pantry)).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body::<serde_json::Value>(res).await["code"], "same_room");
@@ -332,7 +345,7 @@ async fn merging_rooms_moves_devices_and_merges_the_areas_in_the_source() {
     assert_eq!(room.aliases, ["Kitchen"]);
     assert_eq!(
         fake.layout.lock().unwrap().clone(),
-        vec![LayoutChange::MergeArea { from: "k".into(), into: "p".into(), names: vec!["Kitchen".into()] }]
+        vec![LayoutChange::MergeRooms { from: "k".into(), into: "p".into(), names: vec!["Kitchen".into()] }]
     );
 
     // The fake source still reports the kitchen area: the light stays put.
@@ -340,4 +353,52 @@ async fn merging_rooms_moves_devices_and_merges_the_areas_in_the_source() {
     let home: Home = body(r.oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap()).await;
     assert_eq!(home.rooms.len(), 1);
     assert_eq!(home.devices[0].room_id, Some(pantry));
+}
+
+#[tokio::test]
+async fn moving_a_device_is_written_back_to_its_source() {
+    let (r, app, fake, token) = setup();
+    app.refresh().await.unwrap();
+    let (pantry, den) = app
+        .db(|c| {
+            c.execute("INSERT INTO rooms (name, source_name, source_id, external_id) VALUES ('Pantry', 'Pantry', 'fake', 'p')", [])?;
+            let pantry = c.last_insert_rowid();
+            // Made in Arbitrator: the source has never heard of it.
+            c.execute("INSERT INTO rooms (name) VALUES ('Den')", [])?;
+            Ok((pantry, c.last_insert_rowid()))
+        })
+        .await
+        .unwrap();
+    let home: Home = body(r.clone().oneshot(req("GET", "/v1/home", Some(&token))).await.unwrap()).await;
+    let light = home.devices[0].id;
+    let patch = |v: serde_json::Value| json_req("PATCH", &format!("/v1/devices/{light}"), &token, v);
+
+    for v in [
+        serde_json::json!({ "room_id": pantry }),
+        serde_json::json!({ "aliases": ["lamp"] }),
+        serde_json::json!({ "room_id": den }),
+        serde_json::json!({ "room_id": null }),
+    ] {
+        assert_eq!(r.clone().oneshot(patch(v)).await.unwrap().status(), StatusCode::OK);
+    }
+
+    let moved = |room: Option<&str>| LayoutChange::MoveDevice {
+        entities: vec![MovedEntity { external_id: "light.k".into(), group: Some("d".into()), whole_group: true }],
+        room: room.map(str::to_string),
+    };
+    assert_eq!(
+        fake.layout.lock().unwrap().clone(),
+        vec![
+            moved(Some("p")),
+            LayoutChange::CreateRoom { name: "Den".into() },
+            moved(Some("new_room")),
+            moved(None),
+        ]
+    );
+    // The new room is linked, so the next move doesn't create it again.
+    let linked: (String, String) = app
+        .db(move |c| Ok(c.query_row("SELECT source_id, external_id FROM rooms WHERE id = ?1", [den], |r| Ok((r.get(0)?, r.get(1)?)))?))
+        .await
+        .unwrap();
+    assert_eq!(linked, ("fake".to_string(), "new_room".to_string()));
 }

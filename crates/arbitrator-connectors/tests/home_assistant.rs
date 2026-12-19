@@ -142,9 +142,9 @@ async fn execute_sends_one_call_service() {
 async fn subscribe_reports_kept_changes_until_the_connection_drops() {
     let (url, _) = fake_ha(true).await;
     let ha = connector(url, "good");
-    assert!(ha.supports_push());
+    let push = ha.push().expect("push is on");
     let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-    let err = ha.subscribe(tx).await.unwrap_err();
+    let err = push.subscribe(tx).await.unwrap_err();
     assert_eq!(err.code(), "source_unreachable");
     let mut got = Vec::new();
     while let Ok(p) = rx.try_recv() {
@@ -163,7 +163,7 @@ async fn subscribe_reports_kept_changes_until_the_connection_drops() {
         [("light.one".to_string(), "on".to_string()), ("sun.sun".to_string(), "below_horizon".to_string())]
     );
 
-    let t = ha.traffic().unwrap();
+    let t = push.traffic();
     assert_eq!(t.events, 4);
     assert!(t.bytes > 0);
     let get = |id: &str| t.entities.iter().find(|e| e.entity_id == id).unwrap().clone();
@@ -178,7 +178,12 @@ async fn subscribe_reports_kept_changes_until_the_connection_drops() {
 async fn layout_changes_go_to_the_registries() {
     let (url, mut seen) = fake_ha(true).await;
     let ha = connector(url, "good");
-    let id = ha.change_layout(&LayoutChange::CreateFloor { name: "Upstairs".into(), level: Some(1) }).await.unwrap();
+    let id = ha
+        .layout()
+        .unwrap()
+        .apply_layout(&LayoutChange::CreateFloor { name: "Upstairs".into(), level: Some(1) })
+        .await
+        .unwrap();
     assert_eq!(id.as_deref(), Some("upstairs"));
     let mut cmds = Vec::new();
     while let Ok(m) = seen.try_recv() {
@@ -196,16 +201,15 @@ async fn layout_changes_go_to_the_registries() {
         ignore_platforms: vec![],
         write_layout: false,
     });
-    let err = off.change_layout(&LayoutChange::AreaFloor { area: "a1".into(), floor: None }).await.unwrap_err();
-    assert!(matches!(err, ConnectorError::Unsupported));
+    assert!(off.layout().is_none(), "write-back off: no layout sync");
 }
 
 #[tokio::test]
 async fn merging_an_area_moves_its_contents_before_deleting_it() {
     let (url, mut seen) = fake_ha(true).await;
     let ha = connector(url, "good");
-    let change = LayoutChange::MergeArea { from: "a1".into(), into: "a2".into(), names: vec!["Den".into()] };
-    ha.change_layout(&change).await.unwrap();
+    let change = LayoutChange::MergeRooms { from: "a1".into(), into: "a2".into(), names: vec!["Den".into()] };
+    ha.layout().unwrap().apply_layout(&change).await.unwrap();
     let mut writes = Vec::new();
     while let Ok(m) = seen.try_recv() {
         if !matches!(m["type"].as_str(), Some("auth" | "config/area_registry/list" | "config/device_registry/list" | "config/entity_registry/list")) {
@@ -250,10 +254,56 @@ fn merge_area_commands_move_devices_entities_and_names() {
 #[test]
 fn layout_commands_match_home_assistants_registry_api() {
     use arbitrator_connectors::home_assistant::layout_command;
-    let m = layout_command(&LayoutChange::AreaFloor { area: "loft".into(), floor: Some("top".into()) }).unwrap();
+    let m = layout_command(&LayoutChange::RoomFloor { room: "loft".into(), floor: Some("top".into()) }).unwrap();
     assert_eq!(m, json!({ "type": "config/area_registry/update", "area_id": "loft", "floor_id": "top" }));
-    let m = layout_command(&LayoutChange::AreaFloor { area: "loft".into(), floor: None }).unwrap();
+    let m = layout_command(&LayoutChange::RoomFloor { room: "loft".into(), floor: None }).unwrap();
     assert!(m["floor_id"].is_null());
     let m = layout_command(&LayoutChange::UpdateFloor { floor: "top".into(), name: None, level: Some(2) }).unwrap();
     assert_eq!(m, json!({ "type": "config/floor_registry/update", "floor_id": "top", "level": 2 }));
+}
+
+#[test]
+fn moving_a_device_moves_whole_groups_and_pins_shared_ones() {
+    use arbitrator_connectors::home_assistant::move_device_commands;
+    use arbitrator_core::MovedEntity;
+    let registry = json!([
+        { "entity_id": "fan.loft", "device_id": "d1", "area_id": null },
+        { "entity_id": "light.loft_fan", "device_id": "d1", "area_id": "office" },
+        { "entity_id": "light.hub_1", "device_id": "hub", "area_id": null },
+        { "entity_id": "automation.lone", "device_id": null, "area_id": "loft" }
+    ]);
+    let e = |id: &str, group: Option<&str>, whole: bool| MovedEntity {
+        external_id: id.into(),
+        group: group.map(str::to_string),
+        whole_group: whole,
+    };
+    let entities = vec![
+        e("fan.loft", Some("d1"), true),
+        e("light.loft_fan", Some("d1"), true),
+        e("light.hub_1", Some("hub"), false),
+        e("automation.lone", None, false),
+        e("light.yaml_only", None, false),
+    ];
+    assert_eq!(
+        move_device_commands(&entities, Some("loft"), &registry),
+        [
+            json!({ "type": "config/device_registry/update", "device_id": "d1", "area_id": "loft" }),
+            // Pinned elsewhere: set back to follow its device.
+            json!({ "type": "config/entity_registry/update", "entity_id": "light.loft_fan", "area_id": null }),
+            // The hub has other devices' entities: only this one moves.
+            json!({ "type": "config/entity_registry/update", "entity_id": "light.hub_1", "area_id": "loft" }),
+        ]
+    );
+    let cmds = move_device_commands(&entities, None, &registry);
+    assert_eq!(cmds[0], json!({ "type": "config/device_registry/update", "device_id": "d1", "area_id": null }));
+    assert!(cmds.contains(
+        &json!({ "type": "config/entity_registry/update", "entity_id": "automation.lone", "area_id": null })
+    ));
+}
+
+#[test]
+fn creating_a_room_makes_an_area() {
+    use arbitrator_connectors::home_assistant::layout_command;
+    let m = layout_command(&LayoutChange::CreateRoom { name: "Den".into() }).unwrap();
+    assert_eq!(m, json!({ "type": "config/area_registry/create", "name": "Den" }));
 }

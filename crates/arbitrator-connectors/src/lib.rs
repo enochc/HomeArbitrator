@@ -1,9 +1,20 @@
 //! Sources that feed the house database.
 //!
-//! Each source implements [`Connector`]. The server holds them as
-//! `Arc<dyn Connector>` and never needs to know which kind it is, so adding a
-//! source (Bond, the Z-Wave garage controller, the BLE scanners) is a new
-//! module here plus one line where the server builds its list.
+//! Each source implements [`Connector`], the part every source has: an id,
+//! discovery and actions. What only some sources can do lives in capability
+//! traits, and a connector hands out the ones it supports:
+//!
+//! - [`PushSource`] through [`Connector::push`]: live state changes.
+//! - [`LayoutSync`] through [`Connector::layout`]: rooms, floors and device
+//!   moves made in Arbitrator go back to the source.
+//!
+//! The server holds connectors as `Arc<dyn Connector>` and never needs to
+//! know which kind it is. It asks each one for a capability and skips those
+//! that answer `None`, so adding a source (Bond, the Z-Wave garage
+//! controller, the BLE scanners) is a new module here, implementing whichever
+//! capability traits fit, plus one line where the server builds its list.
+//! Everything specific to one source (Home Assistant's area and device
+//! registries, its websocket commands) stays in that source's module.
 
 use std::fmt;
 
@@ -23,28 +34,42 @@ pub trait Connector: Send + Sync {
     async fn discover(&self) -> Result<Discovery, ConnectorError>;
     /// Carry out one action on one of this source's entities.
     async fn execute(&self, action: &Action) -> Result<Outcome, ConnectorError>;
-    /// Whether [`Connector::subscribe`] does anything. The server only keeps
-    /// a subscription running for connectors that say yes.
-    fn supports_push(&self) -> bool {
-        false
-    }
-    /// Push updates. Sends [`Push::Subscribed`] once the subscription is in
-    /// place, then a [`Push::Change`] per state change, and runs until the
-    /// connection drops. Sources without push are refreshed on demand.
-    async fn subscribe(&self, _tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
-        Err(ConnectorError::Unsupported)
-    }
-    /// Send a room or floor change made in Arbitrator back to the source.
-    /// Answers the new floor's id for [`LayoutChange::CreateFloor`], else
-    /// `None`. Sources that can't take layout changes say `Unsupported`.
-    async fn change_layout(&self, _change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
-        Err(ConnectorError::Unsupported)
-    }
-    /// What the subscription has received so far, per entity. None for
-    /// sources without push.
-    fn traffic(&self) -> Option<SourceTraffic> {
+    /// Live updates, for sources that push them. The server keeps a
+    /// subscription running for each connector that answers `Some`. Sources
+    /// without push are refreshed on demand.
+    fn push(&self) -> Option<&dyn PushSource> {
         None
     }
+    /// Layout write-back, for sources that keep their own rooms and floors.
+    /// `None` when the source has none, or when write-back is turned off.
+    fn layout(&self) -> Option<&dyn LayoutSync> {
+        None
+    }
+}
+
+/// A source that pushes state changes as they happen.
+#[async_trait]
+pub trait PushSource: Send + Sync {
+    /// Sends [`Push::Subscribed`] once the subscription is in place, then a
+    /// [`Push::Change`] per state change, and runs until the connection
+    /// drops. The server reconnects with backoff.
+    async fn subscribe(&self, tx: mpsc::Sender<Push>) -> Result<(), ConnectorError>;
+    /// What the subscription has received so far, per entity.
+    fn traffic(&self) -> SourceTraffic;
+}
+
+/// A source that takes layout changes made in Arbitrator, so rooms, floors
+/// and device placement match on both sides.
+///
+/// The server works out which source a room, floor or device belongs to and
+/// passes that source's own ids; the connector turns each [`LayoutChange`]
+/// into whatever its registries need. A change a source can't express
+/// answers [`ConnectorError::Unsupported`], which the server skips quietly.
+#[async_trait]
+pub trait LayoutSync: Send + Sync {
+    /// Apply one change. Answers the new id for [`LayoutChange::CreateRoom`]
+    /// and [`LayoutChange::CreateFloor`], else `None`.
+    async fn apply_layout(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError>;
 }
 
 /// What a subscription sends to the server.
