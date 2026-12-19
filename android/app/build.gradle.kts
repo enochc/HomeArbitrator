@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
 }
@@ -41,7 +43,8 @@ dependencies {
 // Needs: cargo install cargo-ndk; rustup target add aarch64-linux-android;
 // the NDK above (Android Studio > SDK Manager > SDK Tools > NDK).
 val sdkDir: String = run {
-    val props = java.util.Properties()
+    // Imported: a bare `java.` here means the project's `java` extension.
+    val props = Properties()
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { props.load(it) }
     props.getProperty("sdk.dir") ?: System.getenv("ANDROID_HOME") ?: ""
 }
