@@ -714,7 +714,7 @@ component Settings inherits ScrollView {
         Text { text: @tr("Voice"); color: Theme.text; font-size: 16px; font-weight: 600; }
         if root.has-model-download: SettingRow {
             title: @tr("Speech recognition");
-            note: root.model-ready ? @tr("Whisper runs on this computer. Nothing you say leaves it except the words.")
+            note: root.model-ready ? @tr("Whisper turns speech into text on this computer. The recording never leaves it; only the text goes to your server.")
                 : root.model-downloading ? @tr("Downloading the Whisper model: {} of {} MB", root.model-done-mb, root.model-size-mb)
                 : @tr("Talking needs the Whisper model, a one-time {} MB download. Typing works without it.", root.model-size-mb);
             if !root.model-ready && !root.model-downloading: Button {
