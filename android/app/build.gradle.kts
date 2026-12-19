@@ -7,7 +7,7 @@ plugins {
 android {
     namespace = "com.enoch.arbitrator"
     compileSdk = 36
-    ndkVersion = "28.2.13676358"
+    ndkVersion = "29.0.13846066"
 
     defaultConfig {
         applicationId = "com.enoch.arbitrator"
