@@ -2,6 +2,29 @@ fn main() {
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("ui/app.slint", config).expect("compile ui/app.slint");
     default_server();
+    android_libcxx_shim();
+}
+
+/// See native/hash_memory.cpp. Built only for Android, and without asking cc
+/// to link libc++_shared (Skia already links the static libc++).
+fn android_libcxx_shim() {
+    println!("cargo:rerun-if-changed=native/hash_memory.cpp");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
+        return;
+    }
+    cc::Build::new()
+        .cpp(true)
+        .cpp_link_stdlib(None)
+        .flag_if_supported("-std=c++17")
+        .flag("-fno-exceptions")
+        .file("native/hash_memory.cpp")
+        .cargo_metadata(false)
+        .compile("arbitrator_libcxx_shim");
+    // Whole archive: the references come from Skia, which the linker sees
+    // after this crate, so a plain static lib would be skipped.
+    let out = std::env::var("OUT_DIR").expect("OUT_DIR");
+    println!("cargo:rustc-link-search=native={out}");
+    println!("cargo:rustc-link-lib=static:+whole-archive=arbitrator_libcxx_shim");
 }
 
 /// The server the app points at before anything is saved comes from

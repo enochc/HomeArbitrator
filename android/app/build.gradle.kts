@@ -7,10 +7,9 @@ plugins {
 android {
     namespace = "com.enoch.arbitrator"
     compileSdk = 36
-    // Not NDK 29: its libc++ headers call std::__hash_memory, which the
-    // C++ in Skia (Slint's renderer) then can't find at load time and the
-    // app crashes on launch with UnsatisfiedLinkError.
-    ndkVersion = "28.2.13676358"
+    // NDK 29 needs the std::__hash_memory shim in
+    // crates/arbitrator-app/native/hash_memory.cpp, or the app crashes at launch.
+    ndkVersion = "29.0.13846066"
 
     defaultConfig {
         applicationId = "com.enoch.arbitrator"
