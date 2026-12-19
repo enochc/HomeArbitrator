@@ -3,8 +3,8 @@
 //! small JSON file in the OS settings folder. The server URL and token are
 //! not here: they stay in the OS keychain (secrets.rs).
 //!
-//! Android gets its folder from the Kotlin shell (M5). Until then the
-//! settings there last only while the app runs.
+//! On Android the file is in the app's private files folder, where the
+//! Kotlin shell's services read it too (beacon, motion, stairs).
 
 use std::path::{Path, PathBuf};
 
@@ -82,7 +82,11 @@ impl Prefs {
     pub fn save(&self) -> bool {
         let Some(path) = settings_file() else { return false };
         match self.save_to(&path) {
-            Ok(()) => true,
+            Ok(()) => {
+                #[cfg(target_os = "android")]
+                crate::android::prefs_changed();
+                true
+            }
             Err(e) => {
                 log::warn!("could not save settings to {}: {e}", path.display());
                 false
@@ -103,7 +107,7 @@ fn config_dir() -> Option<PathBuf> {
 
 #[cfg(target_os = "android")]
 fn config_dir() -> Option<PathBuf> {
-    None
+    crate::android::files_dir()
 }
 
 #[cfg(test)]

@@ -4,8 +4,7 @@
 //!   this computer (`whisper-rs`, GPU on Macs), and the system voice through
 //!   `tts`. The Whisper model is downloaded once, from Settings.
 //! - Android: the phone's own recognizer and voice, through the Kotlin shell
-//!   (M5). Until that lands, [`Listener`] and [`Speaker`] say speech isn't
-//!   available and the typed box still works.
+//!   (`android/`, see android.rs). No model to download.
 //!
 //! [`Listener`] runs on its own thread and reports through a callback that
 //! must hop to the UI thread, like the network worker. [`Speaker`] lives on
@@ -27,6 +26,8 @@ pub use android::{Listener, Speaker};
 pub enum SpeechEvent {
     /// Recording started.
     Listening,
+    /// Words heard so far (Android's recognizer shows them live).
+    Partial(String),
     /// Microphone level, 0 to 1, about ten times a second while recording.
     Level(f32),
     /// Recording ended; Whisper is working.
@@ -41,6 +42,8 @@ pub enum SpeechEvent {
     Download { done: u64, total: u64 },
     /// The model is on disk and ready.
     ModelReady,
+    /// The system voices can be listed now (Android's engine starts late).
+    VoicesReady,
 }
 
 /// A system voice the person can pick.
@@ -53,40 +56,56 @@ pub struct VoiceChoice {
 #[cfg(target_os = "android")]
 mod android {
     use super::{SpeechEvent, VoiceChoice};
+    use crate::android as shell;
 
-    pub struct Listener {
-        emit: Box<dyn Fn(SpeechEvent) + Send>,
-    }
+    /// Android's SpeechRecognizer, run by the Kotlin shell on the main
+    /// thread. Its news arrives through `MainActivity.nativeSpeech`.
+    pub struct Listener;
 
     impl Listener {
         pub fn spawn(emit: impl Fn(SpeechEvent) + Send + 'static) -> Self {
-            Listener { emit: Box::new(emit) }
+            shell::set_speech_sink(Box::new(emit));
+            Listener
         }
-        pub fn listen(&self, _prompt: String) {
-            (self.emit)(SpeechEvent::Error("unsupported".into()));
+        pub fn listen(&self, prompt: String) {
+            if !shell::listen(&prompt) {
+                log::warn!("could not reach the activity to listen");
+            }
         }
-        pub fn stop(&self) {}
-        pub fn download_model(&self) {
-            (self.emit)(SpeechEvent::Error("unsupported".into()));
+        pub fn stop(&self) {
+            shell::stop_listening();
         }
+        pub fn download_model(&self) {}
+        /// The phone's recognizer needs no download.
         pub fn model_ready(&self) -> bool {
-            false
+            true
         }
     }
 
+    /// Android's TextToSpeech, through the shell.
     pub struct Speaker;
+
+    impl Default for Speaker {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
 
     impl Speaker {
         pub fn new() -> Self {
             Speaker
         }
         pub fn available(&self) -> bool {
-            false
+            true
         }
         pub fn voices(&self) -> Vec<VoiceChoice> {
-            Vec::new()
+            shell::voices().into_iter().map(|(id, label)| VoiceChoice { id, label }).collect()
         }
-        pub fn speak(&mut self, _text: &str, _voice: &str, _volume: u8) {}
-        pub fn stop(&mut self) {}
+        pub fn speak(&mut self, text: &str, voice: &str, volume: u8) {
+            shell::speak(text, voice, volume);
+        }
+        pub fn stop(&mut self) {
+            shell::stop_speaking();
+        }
     }
 }

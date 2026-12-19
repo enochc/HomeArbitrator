@@ -2,6 +2,8 @@
 //! shell, M5) Android: the client, worker and view code here are shared, and
 //! the Slint UI adapts from phone width to desktop width.
 
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod client;
 pub mod debug;
 pub mod prefs;
@@ -364,6 +366,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
             });
         })
     });
+    // Android's voice engine starts late; list its voices again now that
+    // the listener is wired to hear when it's ready.
+    talk.speech_event(&ui, SpeechEvent::VoicesReady);
     ui.set_has_model_download(cfg!(not(target_os = "android")));
     set_can_listen(&ui, listener.model_ready());
 
@@ -725,7 +730,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
 struct Talk {
     prefs: RefCell<Prefs>,
     speaker: RefCell<Speaker>,
-    voices: Vec<VoiceChoice>,
+    voices: RefCell<Vec<VoiceChoice>>,
     exchanges: Rc<VecModel<ExchangeItem>>,
 }
 
@@ -733,7 +738,12 @@ impl Talk {
     fn new() -> Self {
         let speaker = Speaker::new();
         let voices = speaker.voices();
-        Talk { prefs: RefCell::new(Prefs::load()), speaker: RefCell::new(speaker), voices, exchanges: Rc::new(VecModel::default()) }
+        Talk {
+            prefs: RefCell::new(Prefs::load()),
+            speaker: RefCell::new(speaker),
+            voices: RefCell::new(voices),
+            exchanges: Rc::new(VecModel::default()),
+        }
     }
 
     fn show_prefs(&self, ui: &AppWindow) {
@@ -747,12 +757,19 @@ impl Talk {
         ui.set_home_ssid(p.home_ssid.as_str().into());
         ui.set_is_android(cfg!(target_os = "android"));
         ui.set_speech_out(self.speaker.borrow().available());
-        let names = std::iter::once(SharedString::from("System default")).chain(self.voices.iter().map(|v| v.label.as_str().into()));
-        ui.set_voice_names(model(names));
-        let index = self.voices.iter().position(|v| v.id == p.voice).map(|i| i + 1).unwrap_or(0);
-        ui.set_voice_index(index as i32);
+        drop(p);
+        self.show_voices(ui);
         ui.set_model_size_mb(MODEL_MB as i32);
         ui.set_exchanges(ModelRc::from(self.exchanges.clone()));
+    }
+
+    fn show_voices(&self, ui: &AppWindow) {
+        let voices = self.voices.borrow();
+        let names = std::iter::once(SharedString::from("System default")).chain(voices.iter().map(|v| v.label.as_str().into()));
+        ui.set_voice_names(model(names));
+        let current = self.prefs.borrow().voice.clone();
+        let index = voices.iter().position(|v| v.id == current).map(|i| i + 1).unwrap_or(0);
+        ui.set_voice_index(index as i32);
     }
 
     fn save_prefs(&self, ui: &AppWindow) {
@@ -763,7 +780,7 @@ impl Talk {
         p.reply_volume = ui.get_reply_volume().round().clamp(0.0, 100.0) as u8;
         p.voice = usize::try_from(ui.get_voice_index() - 1)
             .ok()
-            .and_then(|i| self.voices.get(i))
+            .and_then(|i| self.voices.borrow().get(i).cloned())
             .map(|v| v.id.clone())
             .unwrap_or_default();
         p.ble_beacon = ui.get_ble_beacon();
@@ -814,6 +831,7 @@ impl Talk {
         match event {
             SpeechEvent::Listening => ui.set_voice_phase("listening".into()),
             SpeechEvent::Level(l) => ui.set_voice_level(l),
+            SpeechEvent::Partial(t) => ui.set_voice_partial(t.into()),
             SpeechEvent::Transcribing => ui.set_voice_phase("transcribing".into()),
             SpeechEvent::Heard(text) => {
                 ui.set_voice_phase("idle".into());
@@ -848,6 +866,10 @@ impl Talk {
                 ui.set_model_downloading(false);
                 set_can_listen(ui, true);
             }
+            SpeechEvent::VoicesReady => {
+                *self.voices.borrow_mut() = self.speaker.borrow().voices();
+                self.show_voices(ui);
+            }
         }
     }
 
@@ -875,9 +897,7 @@ fn set_can_listen(ui: &AppWindow, ready: bool) {
     ui.set_model_ready(ready);
     ui.set_can_listen(ready);
     ui.set_speech_note(
-        if cfg!(target_os = "android") {
-            "Talking comes with the Android app's speech support. Typing works now."
-        } else if ready {
+        if ready {
             ""
         } else {
             "Talking needs the Whisper speech model, a one-time download in Settings. Typing works now."
@@ -891,6 +911,10 @@ fn speech_error(code: &str) -> String {
     match code {
         "no_model" => "Download the Whisper speech model in Settings first.".into(),
         "no_microphone" => "No microphone found.".into(),
+        "mic_permission" => "I need the microphone to listen. Allow it when Android asks, or in the app's settings.".into(),
+        "recognizer_network" => "The phone's speech recognizer needs the internet and couldn't reach it.".into(),
+        "recognizer_busy" => "The speech recognizer is busy. Try again.".into(),
+        "no_recognizer" => "This phone has no speech recognizer. Type the command instead.".into(),
         "mic_failed" => {
             "I couldn't open the microphone. On a Mac, allow it in System Settings, Privacy & Security, Microphone.".into()
         }
