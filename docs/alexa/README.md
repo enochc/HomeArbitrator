@@ -12,55 +12,55 @@ developer account. Nobody else can find or use it.
 ## How it fits together
 
 ```
-Echo -> Amazon -> https://<public-host>/v1/alexa -> MeatHandler TLS -> Arbitrator /v1/alexa -> voice pipeline
+Echo -> Amazon -> AWS Lambda relay -> https://<public-host>:<port>/v1/alexa -> MeatHandler TLS -> Arbitrator /v1/alexa -> voice pipeline
 ```
+
+Alexa only calls HTTPS URLs on port 443, and MeatHandler's public port isn't
+443. So a small AWS Lambda function (`lambda_relay.py`) sits in between: Alexa
+calls the function, and the function forwards the request to MeatHandler's
+existing public port with an Arbitrator client token.
 
 Arbitrator's `POST /v1/alexa` (crates/arbitrator-server/src/alexa/):
 
-- Accepts a request only if it carries Amazon's signature (`Signature-256`,
-  checked against Amazon's certificate chain) or an Arbitrator client token
-  (used only by the optional Lambda relay below).
+- Accepts a request only with an Arbitrator client token (the relay) or
+  Amazon's own signature (if Alexa ever calls it directly on 443).
 - Checks that the request is for your skill id and is no more than 150 seconds old.
 - Runs the words through the same pipeline as `/v1/voice`, so names, aliases,
   rooms, facts and the command log all work the same.
 - Answers "Working on it" if the command takes longer than about 6.5 s (Alexa
   gives up at 8 s). The command still finishes.
 
-MeatHandler passes `/v1/*` through to Arbitrator, including Alexa's signature
-headers, so no new route is needed there.
+MeatHandler already passes `/v1/*` through to Arbitrator, so no new route or
+port is needed there.
 
-## The port 443 problem
+### Why not forward port 443 on the router?
 
-Alexa calls only HTTPS URLs on port 443. MeatHandler's public port isn't 443.
-Two ways around it:
+It would skip AWS, and Arbitrator can check Amazon's signature on its own.
+But many home routers, Linksys mesh routers among them, serve their own admin
+page on 443. Forwarding 443 to the Pi then cuts you off from the router's
+admin page. That happened here, so the Lambda relay is the setup to use. Only
+forward 443 if you know your router's admin page is on another port.
 
-| | Router forward (recommended) | AWS Lambda relay |
-|---|---|---|
-| What you do | Forward external TCP 443 to the Pi's MeatHandler HTTPS port, next to the forward you already have | Create a small Lambda function that relays requests to MeatHandler's existing public port |
-| Accounts | None beyond the Alexa developer account | An AWS account (free tier covers this) |
-| Code | None | `lambda_relay.py` in this folder, pasted into the Lambda console |
-| How requests are checked | Arbitrator checks Amazon's signature itself | Lambda's skill id check, then Arbitrator checks a client token, the skill id and the timestamp |
-| Cost per command | Nothing extra | A Lambda call, plus a little latency |
-| Downside | Port 443 is scanned more than odd ports. Every request that isn't signed by Amazon gets a 400, and the rest of MeatHandler keeps its own auth, as on today's port | One more thing to keep running, and a token stored in AWS |
+### What the relay costs
 
-**Recommendation: the router forward.** It is one rule on the router, keeps
-everything on the Pi in Rust, and Amazon's signature is checked end to end.
-Use the Lambda relay only if the router can't map external 443 to a different
-internal port, or your ISP blocks inbound 443.
+AWS Lambda's free tier covers a million calls a month, far more than a house
+will use, so this should cost nothing. Creating an AWS account asks for a
+card. Each command picks up a few hundred milliseconds, more on the first
+call after a quiet spell while the function starts.
 
 ### The certificate
 
-Alexa must trust the certificate it sees on the public hostname. MeatHandler
-serves its public certificate (`MH_PUBLIC_CERT`) to clients that ask for
-`MH_PUBLIC_HOST`. When you set the endpoint below, pick:
-
-- "My development endpoint has a certificate from a trusted certificate
-  authority" if that certificate comes from a public CA (Let's Encrypt,
-  DigiCert, Sectigo and so on). This is the usual case.
-- "I will upload a self-signed certificate in X.509 format" only if it is
-  self-signed. That option is allowed for skills in development.
+The relay calls `https://<public-host>:<port>`, so it must trust MeatHandler's
+public certificate (`MH_PUBLIC_CERT`, served to clients that ask for
+`MH_PUBLIC_HOST`). A certificate from a public CA (Let's Encrypt, DigiCert,
+Sectigo and so on) just works. If it is from your own CA, paste that CA's
+certificate into the relay's `ARBITRATOR_CA_PEM` setting (step 5).
 
 ## Setup
+
+Order matters a little: the Lambda trigger needs the skill id, and the skill
+needs the Lambda's ARN, so create the skill first, then the function, then
+point the skill at the function.
 
 ### 1. Arbitrator
 
@@ -82,9 +82,8 @@ ARB_ALEXA_ROOMS=amzn1.ask.device.<id>=Loft; amzn1.ask.device.<id>=Office
 ```
 
 Restart Arbitrator (`sudo systemctl restart arbitrator`). Without
-`ARB_ALEXA_SKILL_ID`, `/v1/alexa` answers 404. MeatHandler needs the new build
-that passes the signature headers through (meatpi PR) and `MH_ARBITRATOR_URL`
-set, which it already has.
+`ARB_ALEXA_SKILL_ID`, `/v1/alexa` answers 404. MeatHandler needs
+`MH_ARBITRATOR_URL` set, which it already has.
 
 ### 2. Create the skill
 
@@ -115,36 +114,63 @@ sample `<word> {rest}` and rebuild; no Arbitrator change is needed. Use
 underscores for spaces (`Say_good_night`). Words with apostrophes are
 `Say_whats`, `Say_wheres`, `Say_whos`, `Say_hows` and `Say_dont`.
 
-### 4. Endpoint
+### 4. A token for the relay
 
-**With the router forward:**
+From the Mac, in `~/HomeArbitrator`:
 
-1. On the router, forward external TCP 443 to the Pi's MeatHandler HTTPS port.
-2. In the console, open **Endpoint**, choose **HTTPS**, and set Default Region
-   to `https://<public-host>/v1/alexa` (no port, so 443).
-3. Pick the certificate type (see "The certificate" above) and **Save Endpoints**.
+```
+scripts/arbitrator-deploy.sh --token alexa-relay
+```
 
-**With the Lambda relay instead:**
+or on the Pi: `arbitrator client add alexa-relay`. The token is shown once;
+keep it for step 5. To cut the relay off later: `arbitrator client revoke alexa-relay`.
 
-1. On the Pi: `arbitrator client add alexa-relay` and keep the token.
-2. In the AWS console, create a Lambda function: Author from scratch, runtime
-   Python 3.12 or later, region US East (N. Virginia) for English (US).
-3. Paste `lambda_relay.py` into the code editor and Deploy. Under
-   Configuration, set the timeout to 8 seconds and add environment variables
-   `ARBITRATOR_URL=https://<public-host>:<port>/v1/alexa` and
-   `ARBITRATOR_TOKEN=<the token>`.
-4. Add a trigger: **Alexa Skills Kit**, with skill id verification on and your
-   skill id.
-5. In the Alexa console's **Endpoint**, choose **AWS Lambda ARN** and paste the
-   function's ARN. Save Endpoints.
+### 5. The Lambda function
 
-### 5. Test
+1. Sign in to the AWS console (console.aws.amazon.com). Any AWS account works;
+   it doesn't have to match the Amazon account your Echos use.
+2. Pick the region in the top right **before** creating anything: **US East
+   (N. Virginia)** for English (US). Alexa only calls Lambda in a few regions,
+   and that one is always allowed.
+3. Open **Lambda > Create function**. Choose **Author from scratch**. Name:
+   `arbi-relay`. Runtime: **Python 3.12** or later. Architecture: either.
+   Leave the execution role on "Create a new role with basic Lambda
+   permissions". Click **Create function**.
+4. In the **Code** tab, replace the contents of `lambda_function.py` with
+   `lambda_relay.py` from this folder. Click **Deploy**.
+5. **Configuration > General configuration > Edit**: set Timeout to **8 sec**.
+   Memory can stay at 128 MB. Save.
+6. **Configuration > Environment variables > Edit**, add:
+   - `ARBITRATOR_URL` = `https://<public-host>:<port>/v1/alexa`, MeatHandler's
+     public hostname and port, the same ones the phone app uses.
+   - `ARBITRATOR_TOKEN` = the token from step 4.
+   - `ARBITRATOR_CA_PEM` (only if MeatHandler's public certificate is from
+     your own CA) = that CA certificate's PEM text.
+   Save.
+7. **Add trigger** (in the function overview): choose **Alexa** (Alexa Skills
+   Kit). Keep **Skill ID verification** on and paste your skill id. Add.
+8. Copy the function's **ARN** from the top of the page
+   (`arn:aws:lambda:us-east-1:...:function:arbi-relay`).
+
+Quick check before wiring Alexa: in the **Test** tab, make a test event
+named `ping` with `{}` as its body and click **Test**. Arbitrator answers 400
+to an empty request, so the result is "Sorry, I can't reach the house right
+now" and the log shows `relay failed: HTTP Error 400`. A 400 means the relay
+reached Arbitrator; a timeout or certificate error means it didn't.
+
+### 6. Point the skill at the function
+
+In the Alexa console, open **Build > Endpoint**, choose **AWS Lambda ARN**,
+paste the ARN into **Default Region**, and click **Save Endpoints**.
+
+### 7. Test
 
 1. In the console's **Test** tab, set "Skill testing is enabled in" to
    **Development**.
 2. Type `tell arbi to turn on the loft lights`. The JSON output pane shows the
-   request and Arbitrator's reply. If the reply is empty, check Arbitrator's log
-   (`journalctl -u arbitrator -f`): a refused request is logged with the reason.
+   request and Arbitrator's reply. If something is off, check the relay's log
+   (Lambda > Monitor > View CloudWatch logs) and Arbitrator's
+   (`journalctl -u arbitrator -f`), which logs why it refused a request.
 3. Say it to an Echo. Development skills are enabled on your account's
    devices automatically.
 
@@ -154,13 +180,31 @@ wifi password is on the fridge".
 
 ## Troubleshooting
 
-- **Alexa: "There was a problem with the requested skill's response."**
-  Arbitrator answered with an error or not at all. `journalctl -u arbitrator`
-  shows `alexa: refused a request: ...` with the reason (wrong skill id,
-  certificate, signature, or clock). Check the Pi's clock if it says the
-  timestamp is too far from now.
-- **The console says it can't reach the endpoint.** Check the port forward and
-  that `https://<public-host>/v1/health` answers `ok` from outside your network
-  (a phone on mobile data).
+- **Alexa says "Sorry, I can't reach the house right now."** The relay
+  couldn't get an answer. Its CloudWatch log shows `relay failed:` and why:
+  - `HTTP Error 401`: the token is wrong or revoked. Make a new one (step 4).
+  - `HTTP Error 400`: Arbitrator refused the request. `journalctl -u arbitrator`
+    shows `alexa: refused a request: ...` (wrong skill id, or the Pi's clock is
+    off and the timestamp is too far from now).
+  - `HTTP Error 404`: `ARB_ALEXA_SKILL_ID` isn't set, or Arbitrator wasn't restarted.
+  - `CERTIFICATE_VERIFY_FAILED`: the relay doesn't trust MeatHandler's
+    certificate. Set `ARBITRATOR_CA_PEM` (step 5).
+  - A timeout: the URL or port is wrong, or the router's forward for
+    MeatHandler's public port is missing. Check that
+    `https://<public-host>:<port>/v1/health` answers `ok` from a phone on
+    mobile data.
+- **Alexa says "There was a problem with the requested skill's response."**
+  The function itself failed or timed out. Check its timeout is 8 seconds and
+  its log for a Python error (a missing environment variable, for example).
 - **It works in the console but an Echo says it doesn't know the skill.** The
   Echo is signed in to a different Amazon account than the developer console.
+
+## Calling Arbitrator directly instead
+
+If you ever have port 443 free on the router, Alexa can call Arbitrator
+without the relay: forward external TCP 443 to MeatHandler's HTTPS port, then
+in **Endpoint** choose **HTTPS** with `https://<public-host>/v1/alexa` and the
+certificate type that matches MeatHandler's public certificate ("trusted
+certificate authority", or upload it if it is self-signed). Arbitrator then
+checks Amazon's signature itself. Check first that the router's own admin
+page isn't on 443.
