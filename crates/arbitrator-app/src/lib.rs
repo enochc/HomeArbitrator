@@ -715,12 +715,49 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
 
-    // "Listen when the app opens", once the window is up.
-    if talk.prefs.borrow().listen_on_open && ui.get_can_listen() && stored.borrow().is_some() {
+    // Opened from the home screen widget, or "Listen when the app opens":
+    // start listening once the window is up.
+    #[cfg(target_os = "android")]
+    let from_widget = android::take_listen_request();
+    #[cfg(not(target_os = "android"))]
+    let from_widget = false;
+    if (from_widget || talk.prefs.borrow().listen_on_open) && ui.get_can_listen() && stored.borrow().is_some() {
         ui.set_voice_open(true);
         let start = start_talk.clone();
         slint::Timer::single_shot(Duration::from_millis(300), start);
     }
+    // A widget tap while the app is open.
+    #[cfg(target_os = "android")]
+    {
+        let (ui_w, start) = (ui.as_weak(), start_talk.clone());
+        TALK_START.with(|t| {
+            *t.borrow_mut() = Some(Rc::new(move || {
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.set_settings_open(false);
+                    ui.set_voice_open(true);
+                }
+                start();
+            }))
+        });
+        android::set_listen_sink(Box::new(|| {
+            let _ = slint::invoke_from_event_loop(|| {
+                if let Some(f) = TALK_START.with(|t| t.borrow().clone()) {
+                    f();
+                }
+            });
+        }));
+    }
+    ui.on_settings_shown({
+        let ui_w = ui.as_weak();
+        move || {
+            #[cfg(target_os = "android")]
+            if let Some(ui) = ui_w.upgrade() {
+                ui.set_phone_status(android::presence_status().into());
+            }
+            #[cfg(not(target_os = "android"))]
+            let _ = &ui_w;
+        }
+    });
 
     ui.run()
 }
@@ -797,6 +834,10 @@ impl Talk {
         let p = self.prefs.borrow();
         if (force || p.speak_replies) && !text.trim().is_empty() {
             self.speaker.borrow_mut().speak(text, &p.voice, p.reply_volume);
+        }
+        #[cfg(target_os = "android")]
+        if !force && !text.trim().is_empty() {
+            android::widget_status(text);
         }
     }
 
@@ -951,6 +992,7 @@ thread_local! {
     static SCREEN: RefCell<Option<Rc<RefCell<Screen>>>> = const { RefCell::new(None) };
     static TALK: RefCell<Option<Rc<Talk>>> = const { RefCell::new(None) };
     static WORKER: RefCell<Option<Rc<Worker>>> = const { RefCell::new(None) };
+    static TALK_START: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
 fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {

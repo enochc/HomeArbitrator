@@ -35,6 +35,7 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.16.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 }
 
 // The app itself is Rust (crates/arbitrator-app), built with cargo-ndk into

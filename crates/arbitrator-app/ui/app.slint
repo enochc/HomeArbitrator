@@ -659,6 +659,7 @@ component Settings inherits ScrollView {
     in-out property <bool> ble-beacon;
     in-out property <bool> ble-fast;
     in-out property <string> home-ssid;
+    in property <string> phone-status;
     callback prefs-changed();
     callback test-voice();
     callback download-model();
@@ -770,6 +771,7 @@ component Settings inherits ScrollView {
         if root.is-android: VerticalLayout {
             spacing: 10px;
             Text { text: @tr("This phone"); color: Theme.text; font-size: 16px; font-weight: 600; }
+            if root.phone-status != "": Text { text: root.phone-status; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
             SettingRow {
                 title: @tr("Room presence beacon");
                 note: @tr("Lets the room scanners tell which room you're in.");
@@ -832,6 +834,9 @@ export component AppWindow inherits Window {
     in-out property <string> server-url;
     in-out property <string> token;
     in-out property <bool> settings-open;
+    changed settings-open => { if self.settings-open { root.settings-shown(); } }
+    // Android: the beacon's and motion gate's state, read when Settings opens.
+    in property <string> phone-status;
 
     // Settings shared with the phone (prefs.rs).
     in-out property <string> person-name;
@@ -950,6 +955,7 @@ export component AppWindow inherits Window {
     callback set-poll-interval(int);
     callback set-debug-filter(string);
     callback prefs-changed();
+    callback settings-shown();
     callback test-voice();
     callback download-model();
     callback talk();
@@ -1028,6 +1034,7 @@ export component AppWindow inherits Window {
                 ble-beacon <=> root.ble-beacon;
                 ble-fast <=> root.ble-fast;
                 home-ssid <=> root.home-ssid;
+                phone-status: root.phone-status;
                 prefs-changed => { root.prefs-changed(); }
                 test-voice => { root.test-voice(); }
                 download-model => { root.download-model(); }

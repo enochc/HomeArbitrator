@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Arbitrator</string>
+    <string name="widget_talk">Talk to Arbitrator</string>
+    <string name="widget_idle">Tap to talk</string>
+    <string name="widget_description">Push-to-talk button for your home</string>
 </resources>
