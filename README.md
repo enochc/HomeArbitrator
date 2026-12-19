@@ -256,6 +256,9 @@ binary and, in M5, the Android shell load the same code:
 - `worker.rs`: the network thread, so the UI thread never waits on a request.
 - `view.rs`: turns a `Home` into floors, rooms and device tiles. Pure and tested.
 - `secrets.rs`: keeps the server URL and token in the OS keychain.
+- `prefs.rs`: everyday settings (your name, reply voice and volume, the
+  phone's beacon options) in a JSON file in the OS settings folder.
+- `voice.rs` and `speech/`: push-to-talk. See [Talking to the app](#talking-to-the-app).
 - `ui/`: the window. Under 640 px wide it shows room chips over one column of
   tiles (the phone layout); wider, a room list sits beside a tile grid.
 
@@ -287,6 +290,26 @@ ask for your password after each rebuild; a signed release build won't.
 
 On Linux the keychain is the Secret Service (GNOME Keyring or KWallet).
 If none is running, the app still works but asks for the token each launch.
+
+### Talking to the app
+
+The mic button (bottom right of the home view) works like the phone's
+push-to-talk: tap, speak, and it stops by itself after a pause (or tap again).
+The words go to `POST /v1/voice` with the room the scanners put you in (set
+"Your name" in Settings), and the reply is shown and read aloud. You can also
+type a command. When a reply says a device is unknown, "Refresh devices and
+try again" runs `POST /v1/voice/refresh` and resends it.
+
+On desktop, speech-to-text is Whisper running on your computer (`whisper-rs`,
+on the GPU on Macs). Settings downloads the `base.en` model once (about
+148 MB) into the OS data folder; `ARB_WHISPER_MODEL=/path/to/ggml-*.bin`
+uses another model file instead. Replies use the system voice (`tts`). On
+Android the Kotlin shell will provide the phone's own recognizer and voice.
+
+The first time you talk, macOS asks to allow the microphone for the app that
+started it (Terminal, when run with `cargo run`). Linux builds need the ALSA
+and speech-dispatcher headers: `sudo apt install libasound2-dev
+libspeechd-dev libclang-dev cmake`.
 
 ## The voice LLM
 

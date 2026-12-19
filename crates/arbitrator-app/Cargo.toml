@@ -24,6 +24,19 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 env_logger = "0.11"
+# Settings file location (src/prefs.rs).
+dirs = "7"
+# Push-to-talk on desktop (src/speech): microphone capture, Whisper
+# speech-to-text on this computer, and the system voice for replies. Android
+# uses its own recognizer and voice through the Kotlin shell instead.
+cpal = "0.18"
+tts = "0.26"
+whisper-rs = { version = "0.16", features = ["log_backend"] }
+
+# Whisper on the GPU on Macs.
+[target.'cfg(target_os = "macos")'.dependencies.whisper-rs]
+version = "0.16"
+features = ["log_backend", "metal"]
 
 # OS secret stores for the server URL and token (src/secrets.rs).
 [target.'cfg(target_os = "macos")'.dependencies]

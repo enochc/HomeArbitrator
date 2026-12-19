@@ -136,5 +136,44 @@ fn main() {
     ui.set_settings_open(true);
     // A stand-in, so a screenshot never shows the real address.
     ui.set_server_url("https://meathandler.example.net".into());
-    shot(&window, &ui, 1000, 640, &dir.join("settings.png"));
+    ui.set_person_name("Enoch".into());
+    ui.set_speech_out(true);
+    ui.set_has_model_download(true);
+    ui.set_model_size_mb(148);
+    ui.set_voice_names(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from("System default"), "Samantha (en-US)".into()])));
+    shot(&window, &ui, 1000, 1100, &dir.join("settings.png"));
+    ui.set_model_downloading(true);
+    ui.set_model_done_mb(61);
+    ui.set_is_android(true);
+    shot(&window, &ui, 400, 1300, &dir.join("settings-phone.png"));
+    ui.set_settings_open(false);
+    ui.set_model_downloading(false);
+    ui.set_model_ready(true);
+
+    // Push-to-talk: the button on the home view, then the conversation.
+    ui.set_can_listen(true);
+    shot(&window, &ui, 1000, 640, &dir.join("talk-button.png"));
+    let cards = slint::VecModel::from(vec![
+        arbitrator_app::ExchangeItem {
+            you: "turn on the desk lamp".into(),
+            reply: "Done, the desk lamp is on.".into(),
+            ok: true,
+            detail: "matcher · turn_on light.desk_lamp · room Office · 140 ms".into(),
+            can_refresh: false,
+        },
+        arbitrator_app::ExchangeItem {
+            you: "turn on the patio heater".into(),
+            reply: "I don't know a patio heater.".into(),
+            ok: false,
+            detail: "llm · in Office, no devices there · 2310 ms".into(),
+            can_refresh: true,
+        },
+    ]);
+    ui.set_exchanges(slint::ModelRc::new(cards));
+    ui.set_voice_open(true);
+    ui.set_voice_phase("listening".into());
+    ui.set_voice_level(0.6);
+    shot(&window, &ui, 1000, 680, &dir.join("talk.png"));
+    ui.set_voice_phase("idle".into());
+    shot(&window, &ui, 400, 820, &dir.join("talk-phone.png"));
 }

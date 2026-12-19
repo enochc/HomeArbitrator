@@ -1,8 +1,9 @@
-import { AboutSlint, Button, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
+import { AboutSlint, Button, ComboBox, LineEdit, ScrollView, Slider, Spinner, Switch } from "std-widgets.slint";
+import { ExchangeItem, MicButton, VoicePanel } from "voice.slint";
 import { Theme } from "theme.slint";
 import { ChangeItem, DebugEventItem, DeviceItem, DeviceGrid, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar } from "widgets.slint";
 
-export { ChangeItem, DebugEventItem, DeviceItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
+export { ChangeItem, DebugEventItem, DeviceItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
 
 // "These two look like one device", with the answer buttons.
 // First "is it one thing?", then which name to keep.
@@ -550,8 +551,10 @@ component Header inherits Rectangle {
     in property <bool> settings-open;
     in property <bool> debug-open;
     in property <bool> show-debug-button: true;
+    in property <bool> voice-open;
     in property <int> people-count;
     callback house-chosen(int);
+    callback voice-done();
     callback refresh();
     callback settings();
     callback people();
@@ -589,16 +592,21 @@ component Header inherits Rectangle {
             indeterminate: true;
             width: 22px;
         }
-        if !settings-open: Button {
+        if voice-open && !settings-open: Button {
+            text: @tr("Done");
+            primary: true;
+            clicked => { root.voice-done(); }
+        }
+        if !settings-open && !voice-open: Button {
             text: root.people-count > 0 ? @tr("People ({})", root.people-count) : @tr("People");
             clicked => { root.people(); }
         }
-        if !settings-open && (root.show-debug-button || root.debug-open): Button {
+        if !settings-open && !voice-open && (root.show-debug-button || root.debug-open): Button {
             text: root.debug-open ? @tr("Done") : @tr("Debug");
             primary: root.debug-open;
             clicked => { root.debug(); }
         }
-        if !settings-open && !debug-open: Button {
+        if !settings-open && !debug-open && !voice-open: Button {
             text: @tr("Refresh");
             enabled: !root.busy;
             clicked => { root.refresh(); }
@@ -610,6 +618,19 @@ component Header inherits Rectangle {
     }
 }
 
+component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> note;
+    spacing: 12px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        Text { text: root.title; color: Theme.text; wrap: word-wrap; }
+        if root.note != "": Text { text: root.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+    }
+    @children
+}
+
 component Settings inherits ScrollView {
     in-out property <string> url;
     in-out property <string> token;
@@ -618,6 +639,29 @@ component Settings inherits ScrollView {
     callback save(string, string);
     callback refresh-sources();
     callback show(int);
+
+    // Shared with the phone: who you are and how replies sound.
+    in-out property <string> person-name;
+    in-out property <bool> speak-replies;
+    in-out property <bool> listen-on-open;
+    in-out property <float> reply-volume;
+    in property <[string]> voice-names;
+    in-out property <int> voice-index;
+    in property <bool> speech-out;
+    // Speech-to-text model (desktop): ready, downloading, or neither.
+    in property <bool> has-model-download;
+    in property <bool> model-ready;
+    in property <bool> model-downloading;
+    in property <int> model-done-mb;
+    in property <int> model-size-mb;
+    // Phone-only options, shown only on Android.
+    in property <bool> is-android;
+    in-out property <bool> ble-beacon;
+    in-out property <bool> ble-fast;
+    in-out property <string> home-ssid;
+    callback prefs-changed();
+    callback test-voice();
+    callback download-model();
 
     VerticalLayout {
         padding: 20px;
@@ -654,6 +698,101 @@ component Settings inherits ScrollView {
                 clicked => { root.refresh-sources(); }
             }
         }
+        Text { text: @tr("You"); color: Theme.text; font-size: 16px; font-weight: 600; }
+        SettingRow {
+            title: @tr("Your name");
+            note: @tr("As the room scanners know your phone. Voice commands then use the room you're in.");
+            LineEdit {
+                width: 180px;
+                max-height: 34px;
+                text <=> root.person-name;
+                placeholder-text: @tr("e.g. Enoch");
+                edited => { root.prefs-changed(); }
+            }
+        }
+
+        Text { text: @tr("Voice"); color: Theme.text; font-size: 16px; font-weight: 600; }
+        if root.has-model-download: SettingRow {
+            title: @tr("Speech recognition");
+            note: root.model-ready ? @tr("Whisper runs on this computer. Nothing you say leaves it except the words.")
+                : root.model-downloading ? @tr("Downloading the Whisper model: {} of {} MB", root.model-done-mb, root.model-size-mb)
+                : @tr("Talking needs the Whisper model, a one-time {} MB download. Typing works without it.", root.model-size-mb);
+            if !root.model-ready && !root.model-downloading: Button {
+                text: @tr("Download");
+                clicked => { root.download-model(); }
+            }
+            if root.model-downloading: Spinner { indeterminate: true; width: 22px; }
+        }
+        SettingRow {
+            title: @tr("Speak replies");
+            note: root.speech-out ? "" : @tr("No system voice found on this computer.");
+            Switch {
+                checked <=> root.speak-replies;
+                enabled: root.speech-out;
+                toggled => { root.prefs-changed(); }
+            }
+        }
+        SettingRow {
+            title: @tr("Listen when the app opens");
+            Switch {
+                checked <=> root.listen-on-open;
+                toggled => { root.prefs-changed(); }
+            }
+        }
+        SettingRow {
+            title: @tr("Reply volume: {}%", Math.round(root.reply-volume));
+            Slider {
+                width: 180px;
+                minimum: 0;
+                maximum: 100;
+                value <=> root.reply-volume;
+                enabled: root.speech-out;
+                released => { root.prefs-changed(); }
+            }
+        }
+        if root.speech-out: SettingRow {
+            title: @tr("Voice");
+            ComboBox {
+                width: 220px;
+                model: root.voice-names;
+                current-index <=> root.voice-index;
+                selected => { root.prefs-changed(); }
+            }
+        }
+        if root.speech-out: HorizontalLayout {
+            alignment: start;
+            Button {
+                text: @tr("Test voice and volume");
+                clicked => { root.test-voice(); }
+            }
+        }
+
+        if root.is-android: VerticalLayout {
+            spacing: 10px;
+            Text { text: @tr("This phone"); color: Theme.text; font-size: 16px; font-weight: 600; }
+            SettingRow {
+                title: @tr("Room presence beacon");
+                note: @tr("Lets the room scanners tell which room you're in.");
+                Switch { checked <=> root.ble-beacon; toggled => { root.prefs-changed(); } }
+            }
+            if root.ble-beacon: SettingRow {
+                title: @tr("Faster room changes");
+                note: @tr("Advertises more often. Uses a little more battery.");
+                Switch { checked <=> root.ble-fast; toggled => { root.prefs-changed(); } }
+            }
+            if root.ble-beacon: SettingRow {
+                title: @tr("Home Wi-Fi");
+                note: @tr("The beacon only runs on this network. Empty means any Wi-Fi.");
+                LineEdit {
+                    width: 180px;
+                    max-height: 34px;
+                    text <=> root.home-ssid;
+                    placeholder-text: @tr("Any Wi-Fi");
+                    edited => { root.prefs-changed(); }
+                }
+            }
+        }
+
         if hidden.length > 0: VerticalLayout {
             spacing: 6px;
             padding-top: 12px;
@@ -693,6 +832,33 @@ export component AppWindow inherits Window {
     in-out property <string> server-url;
     in-out property <string> token;
     in-out property <bool> settings-open;
+
+    // Settings shared with the phone (prefs.rs).
+    in-out property <string> person-name;
+    in-out property <bool> speak-replies: true;
+    in-out property <bool> listen-on-open;
+    in-out property <float> reply-volume: 80;
+    in property <[string]> voice-names;
+    in-out property <int> voice-index;
+    in property <bool> speech-out;
+    in property <bool> has-model-download;
+    in property <bool> model-ready;
+    in property <bool> model-downloading;
+    in property <int> model-done-mb;
+    in property <int> model-size-mb;
+    in property <bool> is-android;
+    in-out property <bool> ble-beacon: true;
+    in-out property <bool> ble-fast;
+    in-out property <string> home-ssid;
+
+    // Push-to-talk.
+    in-out property <bool> voice-open;
+    in property <string> voice-phase: "idle";
+    in property <float> voice-level;
+    in property <string> voice-partial;
+    in property <[ExchangeItem]> exchanges;
+    in property <bool> can-listen;
+    in property <string> speech-note;
 
     in property <bool> dup-shown;
     in property <int> dup-keep;
@@ -783,6 +949,13 @@ export component AppWindow inherits Window {
     callback clear-debug-log();
     callback set-poll-interval(int);
     callback set-debug-filter(string);
+    callback prefs-changed();
+    callback test-voice();
+    callback download-model();
+    callback talk();
+    callback stop-talk();
+    callback send-voice-text(string);
+    callback voice-retry(string);
 
     VerticalLayout {
         Header {
@@ -793,6 +966,8 @@ export component AppWindow inherits Window {
             settings-open: root.settings-open;
             debug-open: root.debug-open;
             show-debug-button: root.width >= 380px;
+            voice-open: root.voice-open;
+            voice-done => { root.voice-open = false; }
             people-count: root.people-count;
             house-chosen(i) => { root.select-house(i); }
             refresh => { root.refresh(); }
@@ -837,9 +1012,44 @@ export component AppWindow inherits Window {
                 show(id) => { root.set-hidden(id, false); }
                 save(u, t) => { root.save-settings(u, t); }
                 refresh-sources => { root.refresh-sources(); }
+                person-name <=> root.person-name;
+                speak-replies <=> root.speak-replies;
+                listen-on-open <=> root.listen-on-open;
+                reply-volume <=> root.reply-volume;
+                voice-names: root.voice-names;
+                voice-index <=> root.voice-index;
+                speech-out: root.speech-out;
+                has-model-download: root.has-model-download;
+                model-ready: root.model-ready;
+                model-downloading: root.model-downloading;
+                model-done-mb: root.model-done-mb;
+                model-size-mb: root.model-size-mb;
+                is-android: root.is-android;
+                ble-beacon <=> root.ble-beacon;
+                ble-fast <=> root.ble-fast;
+                home-ssid <=> root.home-ssid;
+                prefs-changed => { root.prefs-changed(); }
+                test-voice => { root.test-voice(); }
+                download-model => { root.download-model(); }
             }
 
-            if !settings-open && debug-open: DebugPanel {
+            if !settings-open && voice-open: VoicePanel {
+                width: parent.width;
+                height: parent.height;
+                phase: root.voice-phase;
+                level: root.voice-level;
+                partial: root.voice-partial;
+                exchanges: root.exchanges;
+                can-listen: root.can-listen;
+                speech-note: root.speech-note;
+                talk => { root.talk(); }
+                stop => { root.stop-talk(); }
+                send(t) => { root.send-voice-text(t); }
+                retry(t) => { root.voice-retry(t); }
+                open-settings => { root.settings-open = true; }
+            }
+
+            if !settings-open && !voice-open && debug-open: DebugPanel {
                 width: parent.width;
                 height: parent.height;
                 narrow: root.narrow;
@@ -866,7 +1076,7 @@ export component AppWindow inherits Window {
                 set-filter(f) => { root.set-debug-filter(f); }
             }
 
-            if !settings-open && !debug-open && !loaded: Text {
+            if !settings-open && !voice-open && !debug-open && !loaded: Text {
                 width: parent.width;
                 height: parent.height;
                 text: root.busy ? @tr("Loading your home…") : @tr("Nothing to show yet.");
@@ -875,7 +1085,7 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
             }
 
-            if !settings-open && !debug-open && loaded && narrow: VerticalLayout {
+            if !settings-open && !voice-open && !debug-open && loaded && narrow: VerticalLayout {
                 width: parent.width;
                 height: parent.height;
                 Flickable {
@@ -922,7 +1132,7 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if !settings-open && !debug-open && loaded && !narrow: HorizontalLayout {
+            if !settings-open && !voice-open && !debug-open && loaded && !narrow: HorizontalLayout {
                 width: parent.width;
                 height: parent.height;
                 Rectangle {
@@ -1023,6 +1233,19 @@ export component AppWindow inherits Window {
                         action(id, entity, name, value) => { root.device-action(id, entity, name, value); }
                         menu(id) => { root.open-menu(id); }
                     }
+                }
+            }
+
+            // Push-to-talk from anywhere in the home view, like the phone's
+            // home screen button: opens the conversation and starts listening.
+            if !settings-open && !debug-open && !voice-open && loaded: MicButton {
+                width: 64px;
+                x: parent.width - self.width - 18px;
+                y: parent.height - self.height - 18px;
+                phase: root.voice-phase;
+                clicked => {
+                    root.voice-open = true;
+                    if root.can-listen { root.talk(); }
                 }
             }
         }
