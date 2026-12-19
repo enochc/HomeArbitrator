@@ -86,6 +86,17 @@ fn main() {
     screen.room = Some(3);
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("fan.png"));
+
+    // The garage: the door offers Open when closed, Close and Stop while opening.
+    screen.room = Some(4);
+    screen.render(&ui);
+    shot(&window, &ui, 1000, 640, &dir.join("garage.png"));
+    let mut opening = sample::home();
+    let door = opening.devices.iter_mut().find(|d| d.id == 16).unwrap();
+    door.entities[0].state.as_mut().unwrap().value = "opening".into();
+    let mut moving = Screen { home: Some(opening), house: None, room: Some(4), ..Default::default() };
+    moving.render(&ui);
+    shot(&window, &ui, 1000, 640, &dir.join("garage-opening.png"));
     screen.room = Some(2);
 
     // After a merge: one lamp, two routes.

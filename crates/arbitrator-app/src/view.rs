@@ -79,7 +79,12 @@ pub struct Tile {
     pub on: bool,
     pub can_toggle: bool,
     pub can_dim: bool,
-    pub can_open_close: bool,
+    /// Cover buttons to show. A garage door, gate or door offers the one
+    /// move that makes sense now (Open when closed, Close when open) plus Stop
+    /// while it moves; blinds and shades offer every move they support.
+    pub show_open: bool,
+    pub show_close: bool,
+    pub show_stop: bool,
     pub can_lock: bool,
     pub can_run: bool,
     pub can_set_temp: bool,
@@ -295,7 +300,6 @@ pub fn tile(d: &Device) -> Tile {
     let raw = e.state.as_ref().map(|s| s.value.as_str()).unwrap_or("unknown");
     t.can_toggle = can("turn_on") && can("turn_off") && !matches!(e.domain.as_str(), "climate" | "scene" | "script");
     t.can_dim = can("set_brightness");
-    t.can_open_close = can("open") && can("close");
     t.can_lock = can("lock") && can("unlock");
     t.can_set_temp = can("set_temperature");
     // An automation runs its actions with `trigger`; its switch turns the
@@ -336,7 +340,23 @@ pub fn tile(d: &Device) -> Tile {
                 t.warmth = Some((lo.min(hi), hi.max(lo)));
             }
         }
-        "cover" => t.level = num(e, "current_position").map(|p| p.round() as i32),
+        "cover" => {
+            t.level = num(e, "current_position").map(|p| p.round() as i32);
+            let class = e.state.as_ref().and_then(|s| s.attributes.get("device_class")).and_then(Value::as_str);
+            let door = matches!(class, Some("garage" | "gate" | "door"));
+            let (open, close) = match (door, t.status.as_str()) {
+                (true, "closed") => (true, false),
+                (true, "open") => (false, true),
+                // Moving: the way back, so a person can reverse it.
+                (true, "opening") => (false, true),
+                (true, "closing") => (true, false),
+                (true, "unavailable") => (false, false),
+                _ => (true, true),
+            };
+            t.show_open = open && can("open");
+            t.show_close = close && can("close");
+            t.show_stop = can("stop") && (!door || matches!(t.status.as_str(), "opening" | "closing"));
+        }
         "climate" => {
             t.target = num(e, "temperature").map(|v| v as f32);
             t.current = num(e, "current_temperature").map(|v| v as f32);
@@ -595,6 +615,39 @@ mod tests {
 
         let living = tiles(&h, 2);
         assert_eq!(living.last().unwrap().status, "value", "sensors sort after controls");
+
+        let blinds = tile(h.devices.iter().find(|d| d.name == "Blinds").unwrap());
+        assert_eq!((blinds.show_open, blinds.show_close, blinds.show_stop), (true, true, false));
+    }
+
+    #[test]
+    fn a_garage_door_offers_the_move_that_fits_its_state() {
+        let h = home();
+        let garage = h.devices.iter().find(|d| d.name == "Garage Door").unwrap();
+        let t = tile(garage);
+        assert_eq!(t.kind, "cover");
+        assert_eq!((t.status.as_str(), t.on), ("closed", false));
+        assert_eq!((t.show_open, t.show_close, t.show_stop), (true, false, false));
+        let light = t.light.expect("the opener's light is a part of it");
+        assert_eq!(light.entity_id, "light.garage_door_light");
+
+        let with_state = |v: &str| {
+            let mut d = garage.clone();
+            d.entities[0].state.as_mut().unwrap().value = v.into();
+            let t = tile(&d);
+            (t.show_open, t.show_close, t.show_stop)
+        };
+        assert_eq!(with_state("open"), (false, true, false));
+        assert_eq!(with_state("opening"), (false, true, true));
+        assert_eq!(with_state("closing"), (true, false, true));
+        assert_eq!(with_state("unknown"), (true, true, false));
+        assert_eq!(with_state("unavailable"), (false, false, false));
+        assert!(tile(&{
+            let mut d = garage.clone();
+            d.entities[0].state.as_mut().unwrap().value = "open".into();
+            d
+        })
+        .on, "an open garage door stands out like a light left on");
     }
 
     #[test]

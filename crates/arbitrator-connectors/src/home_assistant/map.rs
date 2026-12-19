@@ -79,7 +79,7 @@ pub fn actions_for(domain: &str) -> &'static [&'static str] {
     match domain {
         "light" => &["turn_on", "turn_off", "toggle", "set_brightness", "set_color", "set_color_temp"],
         "switch" | "fan" => &["turn_on", "turn_off", "toggle"],
-        "cover" => &["open", "close"],
+        "cover" => &["open", "close", "stop"],
         "lock" => &["lock", "unlock"],
         "climate" => &["set_temperature", "turn_on", "turn_off"],
         "media_player" => &["turn_on", "turn_off", "set_volume"],
@@ -87,6 +87,25 @@ pub fn actions_for(domain: &str) -> &'static [&'static str] {
         "automation" => &["turn_on", "turn_off", "trigger"],
         _ => &[],
     }
+}
+
+/// The actions one entity offers: its domain's, less what the entity says it
+/// can't do. Covers report a `supported_features` bit mask (open 1, close 2,
+/// stop 8): a garage door opener usually stops, a simple relay often doesn't.
+/// A cover that reports no mask gets open and close only.
+pub fn entity_actions(domain: &str, state: &Value) -> Vec<String> {
+    let all = actions_for(domain);
+    let features = state["attributes"]["supported_features"].as_u64();
+    all.iter()
+        .filter(|a| match (domain, **a, features) {
+            ("cover", "open", Some(f)) => f & 1 != 0,
+            ("cover", "close", Some(f)) => f & 2 != 0,
+            ("cover", "stop", Some(f)) => f & 8 != 0,
+            ("cover", "stop", None) => false,
+            _ => true,
+        })
+        .map(|a| a.to_string())
+        .collect()
 }
 
 /// The Home Assistant service for an action: (domain, service, service_data).
@@ -102,6 +121,7 @@ pub fn service_for(a: &Action) -> Option<(String, &'static str, Value)> {
         ("unlock", "lock") => ("lock", "unlock", json!({})),
         ("open", "cover") => ("cover", "open_cover", json!({})),
         ("close", "cover") => ("cover", "close_cover", json!({})),
+        ("stop", "cover") => ("cover", "stop_cover", json!({})),
         ("set_brightness", "light") => ("light", "turn_on", json!({ "brightness_pct": a.value?.clamp(0.0, 100.0) })),
         ("set_color", "light") => {
             let hue = a.value?.rem_euclid(360.0);
@@ -309,7 +329,7 @@ pub fn build_discovery(
         out.entities.push(DiscoveredEntity {
             external_id: k.id.to_string(),
             name,
-            actions: actions_for(&domain).iter().map(|a| a.to_string()).collect(),
+            actions: entity_actions(&domain, s),
             domain,
             device,
             area,
@@ -474,6 +494,7 @@ mod tests {
             Some(("media_player".into(), "volume_set", json!({ "volume_level": 0.3 })))
         );
         assert_eq!(service_for(&act("cover.c", "open", None)).unwrap().1, "open_cover");
+        assert_eq!(service_for(&act("cover.c", "stop", None)).unwrap().1, "stop_cover");
         assert_eq!(service_for(&act("lock.front", "unlock", None)).unwrap().1, "unlock");
         assert_eq!(
             service_for(&act("light.l", "set_color", Some(400.0))),
@@ -489,5 +510,17 @@ mod tests {
         assert_eq!(service_for(&act("light.l", "set_volume", Some(1.0))), None);
         assert_eq!(service_for(&act("climate.c", "set_temperature", None)), None);
         assert_eq!(service_for(&act("lock.front", "turn_on", None)), None);
+    }
+
+    #[test]
+    fn covers_offer_only_what_they_support() {
+        let st = |f: Value| json!({ "state": "closed", "attributes": { "device_class": "garage", "supported_features": f } });
+        // A garage door opener that opens, closes and stops (1 + 2 + 8).
+        assert_eq!(entity_actions("cover", &st(json!(11))), ["open", "close", "stop"]);
+        // A relay that only opens and closes.
+        assert_eq!(entity_actions("cover", &st(json!(3))), ["open", "close"]);
+        // No mask reported: open and close, never a stop it may not have.
+        assert_eq!(entity_actions("cover", &json!({ "state": "open", "attributes": {} })), ["open", "close"]);
+        assert_eq!(entity_actions("light", &json!({})), actions_for("light"));
     }
 }
