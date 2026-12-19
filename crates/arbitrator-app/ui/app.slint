@@ -963,7 +963,26 @@ export component AppWindow inherits Window {
     callback send-voice-text(string);
     callback voice-retry(string);
 
+    // Android draws the app edge to edge, under the status and navigation
+    // bars. Slint reports their size here (zero on desktop); keep content
+    // and dialogs inside it.
+    property <length> inset-top: self.safe-area-insets.top;
+    property <length> inset-bottom: self.safe-area-insets.bottom;
+    property <length> inset-left: self.safe-area-insets.left;
+    property <length> inset-right: self.safe-area-insets.right;
+
+    // The status bar sits over the header's colour, not the page's.
+    Rectangle {
+        y: 0;
+        height: root.inset-top;
+        background: Theme.surface;
+    }
+
     VerticalLayout {
+        padding-top: root.inset-top;
+        padding-bottom: root.inset-bottom;
+        padding-left: root.inset-left;
+        padding-right: root.inset-right;
         Header {
             title: houses.length > 1 ? @tr("Home Arbitrator") : houses.length == 1 ? houses[0].name : @tr("Home Arbitrator");
             house-names: root.house-names;
@@ -1265,7 +1284,8 @@ export component AppWindow inherits Window {
         TouchArea { clicked => { root.people-open = false; } }
         Rectangle {
             width: Math.min(parent.width - 32px, 640px);
-            height: Math.min(parent.height - 48px, people-layout.preferred-height);
+            height: Math.min(parent.height - root.inset-top - root.inset-bottom - 48px, people-layout.preferred-height);
+            y: root.inset-top + (parent.height - root.inset-top - root.inset-bottom - self.height) / 2;
             background: Theme.surface;
             border-radius: Theme.radius;
             border-width: 1px;
@@ -1432,6 +1452,7 @@ export component AppWindow inherits Window {
         Rectangle {
             width: Math.min(parent.width - 32px, 420px);
             height: menu-layout.preferred-height;
+            y: root.inset-top + (parent.height - root.inset-top - root.inset-bottom - self.height) / 2;
             background: Theme.surface;
             border-radius: Theme.radius;
             border-width: 1px;
@@ -1524,7 +1545,8 @@ export component AppWindow inherits Window {
         TouchArea { clicked => { root.room-menu-open = false; } }
         Rectangle {
             width: Math.min(parent.width - 32px, 420px);
-            height: Math.min(parent.height - 32px, room-menu-layout.preferred-height);
+            height: Math.min(parent.height - root.inset-top - root.inset-bottom - 32px, room-menu-layout.preferred-height);
+            y: root.inset-top + (parent.height - root.inset-top - root.inset-bottom - self.height) / 2;
             background: Theme.surface;
             border-radius: Theme.radius;
             border-width: 1px;
