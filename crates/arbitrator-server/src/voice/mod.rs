@@ -8,7 +8,8 @@
 //!    by Home Assistant), the forecast from Home Assistant's REST API.
 //! 2. Questions about a device's state ("is the porch light on") are answered
 //!    from the database (state.rs).
-//! 3. A phrase matcher handles plain "turn on/off <device>" commands.
+//! 3. A phrase matcher handles plain "turn on/off <device>" commands, and
+//!    "turn on/off the lights" acts on the room said, or the speaker's room.
 //! 4. Home Assistant's Assist gets the next try, when it is on.
 //! 5. Anything else goes to llama-server on the EVK, held to a grammar of the
 //!    real devices and their actions. Its spoken answers pass the answer gate
@@ -53,7 +54,7 @@ use tokio::runtime::Handle;
 
 use self::{
     house::{AnswerRules, MemoryCmd},
-    logic::{Entity, Intent, Outcome},
+    logic::{Entity, Intent, Outcome, RoomCommand, RoomName},
 };
 use crate::{error, internal, App};
 
@@ -154,6 +155,8 @@ fn voice_entities(home: &Home) -> (Vec<Entity>, HashMap<String, String>) {
                 name,
                 room: d.room_id.and_then(|r| rooms.get(&r)).map(|s| s.to_string()),
                 aliases: d.aliases.clone(),
+                kind: d.kind.clone(),
+                actions: e.actions.clone(),
             });
             sources.insert(e.id.clone(), e.source.clone());
         }
@@ -378,6 +381,28 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
     let (text, room_used) = logic::with_room(heard, room, entities);
     let text = text.as_str();
     let matched = logic::match_phrase(heard, entities);
+    // Why a command that names a kind of device, not a device, couldn't be
+    // settled here. Said if the model can't settle it either.
+    let mut unsettled: Option<String> = None;
+    if matched.is_none() {
+        let rooms: Vec<RoomName> =
+            snap.home.rooms.iter().map(|r| RoomName { name: &r.name, aliases: &r.aliases }).collect();
+        match logic::room_command(heard, room, &rooms, entities) {
+            RoomCommand::NotOne => {}
+            RoomCommand::Act { action, room, word, ids } => {
+                return room_reply(app, rt, heard, &snap, &action, &room, &word, &ids, started);
+            }
+            RoomCommand::NoneThere { room, word } => {
+                unsettled = Some(format!("I don't see a {word} in the {room} that I can control."));
+            }
+            RoomCommand::NoRoom { word } => {
+                unsettled = Some(format!(
+                    "I'm not sure which {word} you mean, and I don't know which room you're in. \
+                     Try saying the room, like \"turn off the family room {word}\"."
+                ));
+            }
+        }
+    }
     if matched.is_none() {
         if let Some(a) = ask_assist(v, text) {
             tracing::info!(text, kind = %a.kind, "voice: Home Assistant Assist handled it");
@@ -405,10 +430,14 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
     let mut intent = match intent {
         Ok(i) => i,
         Err(e) => {
-            tracing::warn!("voice: llm failed: {e:#}");
-            return json!({ "heard": heard, "room": room_used, "ok": false,
-                           "say": "Sorry, the assistant isn't answering right now.",
-                           "source": source, "error": "llm_unavailable", "ms": think_ms, "can_refresh": false });
+            tracing::warn!("voice: llm failed: {e}");
+            let say = match &unsettled {
+                Some(why) => why.clone(),
+                None => e.say(),
+            };
+            return json!({ "heard": heard, "room": room_used, "ok": false, "say": say,
+                           "source": source, "error": e.code(), "detail": e.to_string(),
+                           "ms": think_ms, "can_refresh": false });
         }
     };
     if source == "llm" {
@@ -491,19 +520,71 @@ fn carry_out(app: &App, rt: &Handle, i: &Intent, text: &str, snap: &Snapshot) ->
         return o;
     }
     // check() returned None: the entity exists and the action fits it.
-    let name = snap.entities.iter().find(|e| e.id == i.entity_id).map(|e| e.name.clone()).unwrap_or_default();
-    let Some(action) = logic::action_for(i) else { return logic::outcome(false, "Okay.", false) };
+    let name = entity_name(snap, &i.entity_id);
+    match execute(app, rt, i, snap) {
+        Ok(()) => logic::outcome(true, logic::confirmation(i, &name), false),
+        Err(say) => logic::outcome(false, say, false),
+    }
+}
+
+fn entity_name(snap: &Snapshot, id: &str) -> String {
+    snap.entities.iter().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_default()
+}
+
+/// Hand one action to the connector that owns the entity. Err is what to say.
+fn execute(app: &App, rt: &Handle, i: &Intent, snap: &Snapshot) -> Result<(), String> {
+    let name = entity_name(snap, &i.entity_id);
+    let Some(action) = logic::action_for(i, &snap.entities) else { return Err(format!("I can't do that with {name}.")) };
     let connector = snap.sources.get(&i.entity_id).and_then(|s| app.connectors.iter().find(|c| c.id() == s));
     let Some(connector) = connector else {
-        return logic::outcome(false, format!("I can't reach whatever controls {name} right now."), false);
+        return Err(format!("I can't reach whatever controls {name} right now."));
     };
-    match rt.block_on(connector.execute(&action)) {
-        Ok(_) => logic::outcome(true, logic::confirmation(i, &name), false),
-        Err(e) => {
-            tracing::warn!(entity = %i.entity_id, action = %i.action, "voice: action failed: {e}");
-            logic::outcome(false, format!("Home Assistant didn't accept that for {name}."), false)
+    rt.block_on(connector.execute(&action)).map(|_| ()).map_err(|e| {
+        tracing::warn!(entity = %i.entity_id, action = %i.action, source = connector.id(), "voice: action failed: {e}");
+        format!("{name} didn't respond to that ({}).", e.code().replace('_', " "))
+    })
+}
+
+/// Run a room-level command ("turn off the lights") on every match.
+#[allow(clippy::too_many_arguments)]
+fn room_reply(
+    app: &App,
+    rt: &Handle,
+    heard: &str,
+    snap: &Snapshot,
+    action: &str,
+    room: &str,
+    word: &str,
+    ids: &[String],
+    started: Instant,
+) -> Value {
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    for id in ids {
+        let i = Intent { action: action.into(), entity_id: id.clone(), value: None, say: String::new() };
+        match execute(app, rt, &i, snap) {
+            Ok(()) => done.push(entity_name(snap, id)),
+            Err(say) => failed.push(say),
         }
     }
+    let say = match (done.is_empty(), failed.as_slice()) {
+        (false, []) => logic::room_confirmation(action, room, word, &done),
+        (true, [one]) => one.clone(),
+        (true, _) => format!("None of the {word}s in the {room} responded. {}", failed[0]),
+        (false, _) => format!("{} {}", logic::room_confirmation(action, room, word, &done), failed.join(" ")),
+    };
+    json!({
+        "heard": heard,
+        "room": if room.is_empty() { Value::Null } else { json!(room) },
+        "ok": failed.is_empty(),
+        "say": say,
+        "can_refresh": false,
+        "source": "room",
+        "action": action,
+        "entity_id": ids.join(", "),
+        "value": null,
+        "ms": started.elapsed().as_millis() as u64,
+    })
 }
 
 // ---------- Home Assistant REST ----------
@@ -586,20 +667,99 @@ fn ask_assist(v: &Voice, text: &str) -> Option<logic::AssistReply> {
 
 // ---------- The LLM ----------
 
-fn ask_llm(v: &Voice, text: &str, entities: &[Entity], facts: &str) -> anyhow::Result<Intent> {
-    let Some(url) = &v.cfg.llm_url else { anyhow::bail!("no LLM configured (ARB_LLM_URL)") };
+/// Why the model gave no intent. `say()` is the spoken reason, so a failure
+/// says what went wrong instead of a catch-all.
+#[derive(Debug)]
+enum LlmError {
+    /// ARB_LLM_URL is off.
+    NotConfigured,
+    /// Nothing answered at the address.
+    Unreachable(String),
+    /// It answered too slowly.
+    TimedOut,
+    /// It answered with an error status.
+    Status(u16),
+    /// It answered, but not with a line we can read.
+    Unreadable(String),
+}
+
+impl std::fmt::Display for LlmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LlmError::NotConfigured => write!(f, "no LLM configured (ARB_LLM_URL)"),
+            LlmError::Unreachable(e) => write!(f, "llm unreachable: {e}"),
+            LlmError::TimedOut => write!(f, "llm timed out"),
+            LlmError::Status(s) => write!(f, "llm answered {s}"),
+            LlmError::Unreadable(e) => write!(f, "unreadable llm reply: {e}"),
+        }
+    }
+}
+
+impl LlmError {
+    fn code(&self) -> &'static str {
+        match self {
+            LlmError::NotConfigured => "llm_not_configured",
+            LlmError::Unreachable(_) => "llm_unreachable",
+            LlmError::TimedOut => "llm_timeout",
+            LlmError::Status(_) => "llm_error",
+            LlmError::Unreadable(_) => "llm_unreadable",
+        }
+    }
+
+    fn say(&self) -> String {
+        match self {
+            LlmError::NotConfigured => "I only understand simple commands right now, like \"turn off the family room \
+                                        light\", because the language model isn't set up."
+                .into(),
+            LlmError::Unreachable(_) => "I couldn't reach the language model, so I only understand simple commands \
+                                         right now, like \"turn off the family room light\"."
+                .into(),
+            LlmError::TimedOut => "The language model took too long to answer. Try again in a moment.".into(),
+            LlmError::Status(s) => format!("The language model returned an error ({s}). Try again in a moment."),
+            LlmError::Unreadable(_) => "The language model's answer didn't make sense to me. Try saying it another way."
+                .into(),
+        }
+    }
+
+    fn from_ureq(e: ureq::Error) -> Self {
+        match e {
+            ureq::Error::Status(code, _) => LlmError::Status(code),
+            ureq::Error::Transport(t) => match t.kind() {
+                ureq::ErrorKind::Io if is_timeout(&t) => LlmError::TimedOut,
+                _ => LlmError::Unreachable(t.to_string()),
+            },
+        }
+    }
+}
+
+fn is_timeout(t: &ureq::Transport) -> bool {
+    use std::error::Error;
+    let mut src = t.source();
+    while let Some(e) = src {
+        if let Some(io) = e.downcast_ref::<std::io::Error>() {
+            return matches!(io.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock);
+        }
+        src = e.source();
+    }
+    t.to_string().contains("timed out")
+}
+
+fn ask_llm(v: &Voice, text: &str, entities: &[Entity], facts: &str) -> Result<Intent, LlmError> {
+    let Some(url) = &v.cfg.llm_url else { return Err(LlmError::NotConfigured) };
     let body = logic::llm_body(entities, facts, text, 48);
     let reply = ureq::post(&format!("{url}/v1/chat/completions"))
         .timeout(Duration::from_secs(90))
         .set("Content-Type", "application/json")
-        .send_string(&body.to_string())?
-        .into_string()?;
-    let reply: Value = serde_json::from_str(&reply)?;
+        .send_string(&body.to_string())
+        .map_err(LlmError::from_ureq)?
+        .into_string()
+        .map_err(|e| LlmError::Unreadable(e.to_string()))?;
+    let reply: Value = serde_json::from_str(&reply).map_err(|e| LlmError::Unreadable(e.to_string()))?;
     let content = reply
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!("no message in llm reply"))?;
-    logic::parse_line(content).ok_or_else(|| anyhow::anyhow!("unreadable llm reply: {content:?}"))
+        .ok_or_else(|| LlmError::Unreadable("no message in the reply".into()))?;
+    logic::parse_line(content).ok_or_else(|| LlmError::Unreadable(format!("{content:?}")))
 }
 
 fn llm_healthy(v: &Voice) -> bool {

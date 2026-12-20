@@ -156,10 +156,28 @@ async fn without_a_model_other_requests_fail_softly() {
     let (r, _, _, token) = setup().await;
     let v = say(&r, &token, "make it cozy in here").await;
     assert_eq!(v["ok"], false);
-    assert_eq!(v["error"], "llm_unavailable");
+    assert_eq!(v["error"], "llm_not_configured");
+    assert!(v["say"].as_str().unwrap().contains("language model isn't set up"), "{v}");
     let (status, v) = call(&r, &token, "POST", "/v1/voice", Some(json!({ "text": "  " }))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(v["code"], "invalid_request");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_light_with_no_room_said_uses_the_speakers_room() {
+    let (r, _, fake, token) = setup().await;
+    // One light in the house: no room needed.
+    let v = say(&r, &token, "turn off the light").await;
+    assert_eq!((v["source"].as_str(), v["ok"].as_bool()), (Some("room"), Some(true)), "{v}");
+    assert_eq!(v["say"], "Turning off Kitchen light.");
+    // The phone's room.
+    let (_, v) = call(&r, &token, "POST", "/v1/voice", Some(json!({ "text": "turn on the lights", "room": "kitchen" }))).await;
+    assert_eq!((v["source"].as_str(), v["room"].as_str()), (Some("room"), Some("Kitchen")), "{v}");
+    assert_eq!(fake.done.lock().unwrap().len(), 2);
+    // A room with nothing to turn on says so, even with no model to ask.
+    let v = say(&r, &token, "turn on the kitchen fan").await;
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["say"], "I don't see a fan in the Kitchen that I can control.");
 }
 
 #[tokio::test(flavor = "multi_thread")]
