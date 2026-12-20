@@ -79,17 +79,22 @@ impl Prefs {
         settings_file().map(|p| Prefs::load_from(&p)).unwrap_or_default()
     }
 
-    pub fn save(&self) -> bool {
-        let Some(path) = settings_file() else { return false };
+    /// Save to the settings file. The error is a short reason people can
+    /// read, shown under the "couldn't save" banner.
+    pub fn save(&self) -> Result<(), String> {
+        let Some(path) = settings_file() else {
+            log::warn!("could not save settings: no settings folder");
+            return Err("no settings folder found".into());
+        };
         match self.save_to(&path) {
             Ok(()) => {
                 #[cfg(target_os = "android")]
                 crate::android::prefs_changed();
-                true
+                Ok(())
             }
             Err(e) => {
                 log::warn!("could not save settings to {}: {e}", path.display());
-                false
+                Err(format!("{}: {e}", path.display()))
             }
         }
     }

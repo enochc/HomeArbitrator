@@ -76,6 +76,8 @@ fn main() {
     };
     ui.set_live_active(true);
     ui.set_poll_interval_s(2);
+    // The header shows the room the scanners put this person in.
+    ui.set_person_name("Sam".into());
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("desktop.png"));
     shot(&window, &ui, 400, 820, &dir.join("phone.png"));

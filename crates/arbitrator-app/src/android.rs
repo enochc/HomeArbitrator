@@ -29,6 +29,9 @@ static LISTEN: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 fn android_main(app: AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("arbitrator"));
     let _ = APP.set(app.clone());
+    // Look up the files folder now, while the activity is alive: once Android
+    // destroys and rebuilds NativeActivity, internalDataPath is gone.
+    let _ = files_dir();
     if let Err(e) = slint::android::init(app) {
         log::error!("slint android init: {e}");
         return;
@@ -38,9 +41,27 @@ fn android_main(app: AndroidApp) {
     }
 }
 
-/// The app's private files folder (`Context.getFilesDir()`).
+/// The app's private files folder (`Context.getFilesDir()`), the same one
+/// the Kotlin side reads settings.json from. Found once at startup and kept:
+/// asked later, after Android destroyed and rebuilt the NativeActivity,
+/// android-activity's `internal_data_path()` returns nothing ("Can't get
+/// internal data path after NativeActivity has been destroyed"), which left
+/// settings with nowhere to go. Asked of the activity over JNI first, with
+/// `internal_data_path()` as the fallback.
 pub fn files_dir() -> Option<PathBuf> {
-    APP.get().and_then(|a| a.internal_data_path())
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let from_java = with_activity(|env, activity| {
+            let file = env.call_method(activity, "getFilesDir", "()Ljava/io/File;", &[])?.l()?;
+            let path = env.call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])?.l()?;
+            let path: String = env.get_string(&JString::from(path))?.into();
+            Ok(PathBuf::from(path))
+        });
+        let dir = from_java.or_else(|| APP.get().and_then(|a| a.internal_data_path()));
+        log::info!("settings folder: {dir:?}");
+        dir
+    })
+    .clone()
 }
 
 /// Run `f` with a JNI environment and the activity object.
