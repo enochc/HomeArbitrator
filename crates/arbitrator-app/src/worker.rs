@@ -227,7 +227,7 @@ fn spawn_voice(emit: impl Fn(Event) + Send + 'static) -> Sender<Command> {
                 match cmd {
                     Command::SetLogin(login) => client = Client::new(&login.url, &login.token).ok(),
                     Command::Voice { text, person } => {
-                        let cards = vec![ask(client.as_ref(), &text, &person)];
+                        let cards = vec![ask(client.as_ref(), &text, &person, &emit)];
                         let say = cards[0].reply.clone();
                         emit(Event::Voice { cards, say });
                     }
@@ -237,7 +237,7 @@ fn spawn_voice(emit: impl Fn(Event) + Send + 'static) -> Sender<Command> {
                         let cards = match refreshed {
                             Ok(r) => {
                                 emit(Event::VoiceStatus("thinking"));
-                                vec![Exchange::note(voice::refresh_summary(&r)), ask(client.as_ref(), &text, &person)]
+                                vec![Exchange::note(voice::refresh_summary(&r)), ask(client.as_ref(), &text, &person, &emit)]
                             }
                             Err(e) => vec![Exchange::error("", voice_error(&e.code), &e.code)],
                         };
@@ -252,12 +252,27 @@ fn spawn_voice(emit: impl Fn(Event) + Send + 'static) -> Sender<Command> {
     tx
 }
 
-fn ask(client: Option<&Client>, text: &str, person: &str) -> Exchange {
+fn ask(client: Option<&Client>, text: &str, person: &str, emit: &impl Fn(Event)) -> Exchange {
     let Some(c) = client else { return Exchange::error(text, voice_error("no_server"), "no_server") };
-    // Presence failing is fine: the command just goes without a room.
-    let room = if person.trim().is_empty() { None } else { c.presence().ok().and_then(|p| voice::room_for(&p, person)) };
+    // Presence failing is fine: the command just goes without a room. A
+    // fresh reading also updates the room shown in the header, for free.
+    let room = if person.trim().is_empty() {
+        None
+    } else {
+        let started = Instant::now();
+        let presence = c.presence().ok();
+        let room = presence.as_ref().and_then(|p| voice::room_for(p, person));
+        if let Some(p) = presence {
+            emit(Event::Presence { result: Ok(p), latency_ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32 });
+        }
+        room
+    };
+    log::info!("voice: {text:?} (room {room:?})");
     match c.voice(text, room.as_deref()) {
-        Ok(r) => Exchange::from_reply(text, &r, room.as_deref()),
+        Ok(r) => {
+            log::info!("voice reply: ok={} source={} say={:?}", r.ok, r.source, r.say);
+            Exchange::from_reply(text, &r, room.as_deref())
+        }
         Err(e) => {
             log::warn!("voice failed: {} ({})", e.code, e.detail);
             Exchange::error(text, voice_error(&e.code), &e.code)

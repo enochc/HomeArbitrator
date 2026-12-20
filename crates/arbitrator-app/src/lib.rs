@@ -105,6 +105,9 @@ impl Screen {
                 .map(|person| person_item(self.home.as_ref(), person, &self.telemetry)),
         ));
         ui.set_people_count(p.map(|p| p.people.len() as i32).unwrap_or(0));
+        let me = ui.get_person_name();
+        let my_room = p.and_then(|p| voice::room_for(p, &me)).unwrap_or_default();
+        ui.set_my_room(my_room.as_str().into());
         ui.set_presence_note(self.presence_note.as_str().into());
         ui.set_scanners(model(p.into_iter().flat_map(|p| &p.scanners).map(|s| {
             let delta_reports = self
@@ -705,10 +708,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
             ui.set_token(login.token.as_str().into());
             ui.set_error_code("".into());
             if !login.token.is_empty() && stored.borrow().as_ref() != Some(&login) {
-                if secrets::save(&login) {
-                    *stored.borrow_mut() = Some(login.clone());
-                } else {
+                if let Err(e) = secrets::save(&login) {
+                    ui.set_error_detail(e.into());
                     ui.set_error_code("save_failed".into());
+                } else {
+                    *stored.borrow_mut() = Some(login.clone());
                 }
             }
             worker.send(Command::SetLogin(login));
@@ -823,7 +827,8 @@ impl Talk {
         p.ble_beacon = ui.get_ble_beacon();
         p.ble_fast = ui.get_ble_fast();
         p.home_ssid = ui.get_home_ssid().trim().to_string();
-        if !p.save() {
+        if let Err(e) = p.save() {
+            ui.set_error_detail(e.into());
             ui.set_error_code("prefs_failed".into());
         }
     }

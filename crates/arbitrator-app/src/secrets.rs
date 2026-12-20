@@ -43,14 +43,8 @@ pub fn load() -> Option<Login> {
     }
 }
 
-pub fn save(login: &Login) -> bool {
-    match backend::save(&login.encode()) {
-        Ok(()) => true,
-        Err(e) => {
-            log::warn!("could not save login: {e}");
-            false
-        }
-    }
+pub fn save(login: &Login) -> Result<(), String> {
+    backend::save(&login.encode()).inspect_err(|e| log::warn!("could not save login: {e}"))
 }
 
 #[cfg(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), not(target_os = "android")))]

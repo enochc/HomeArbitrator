@@ -553,6 +553,9 @@ component Header inherits Rectangle {
     in property <bool> show-debug-button: true;
     in property <bool> voice-open;
     in property <int> people-count;
+    // The room the scanners put you in (by your name in Settings); empty
+    // when unknown. Mostly for checking room presence at a glance.
+    in property <string> my-room;
     callback house-chosen(int);
     callback voice-done();
     callback refresh();
@@ -573,14 +576,22 @@ component Header inherits Rectangle {
         padding-top: 10px;
         padding-bottom: 10px;
         spacing: 6px;
-        Text {
-            text: root.title;
-            color: Theme.text;
-            font-size: 18px;
-            font-weight: 600;
-            vertical-alignment: center;
-            overflow: elide;
+        VerticalLayout {
             horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 18px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if root.my-room != "": Text {
+                text: @tr("In {}", root.my-room);
+                color: Theme.accent;
+                font-size: 11px;
+                overflow: elide;
+            }
         }
         // Most homes have one house; the picker only shows for more.
         if house-names.length > 1: ComboBox {
@@ -831,6 +842,9 @@ export component AppWindow inherits Window {
     in property <bool> busy;
     in property <bool> loaded;
     in property <string> error-code;
+    // The reason behind prefs_failed / save_failed (an OS error), if any.
+    in property <string> error-detail;
+    in property <string> my-room;
     in-out property <string> server-url;
     in-out property <string> token;
     in-out property <bool> settings-open;
@@ -994,6 +1008,7 @@ export component AppWindow inherits Window {
             voice-open: root.voice-open;
             voice-done => { root.voice-open = false; }
             people-count: root.people-count;
+            my-room: root.my-room;
             house-chosen(i) => { root.select-house(i); }
             refresh => { root.refresh(); }
             settings => {
@@ -1013,7 +1028,9 @@ export component AppWindow inherits Window {
             banner := Text {
                 x: 16px;
                 width: parent.width - 32px;
-                text: Labels.error(root.error-code);
+                text: Labels.error(root.error-code)
+                    + ((root.error-code == "prefs_failed" || root.error-code == "save_failed") && root.error-detail != ""
+                        ? " (" + root.error-detail + ")" : "");
                 color: Theme.text;
                 wrap: word-wrap;
                 vertical-alignment: center;
