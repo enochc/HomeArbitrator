@@ -10,6 +10,8 @@ export struct ExchangeItem {
     ok: bool,
     detail: string,
     can-refresh: bool,
+    // The language model answered: tinted, with a badge, so a surprise is expected.
+    from-model: bool,
 }
 
 // Phases: "idle", "listening", "transcribing", "thinking", "refreshing".
@@ -92,11 +94,33 @@ component ExchangeCard inherits Rectangle {
     in property <bool> can-retry;
     callback retry(string);
 
-    background: Theme.surface;
+    background: item.from-model ? Theme.model.mix(Theme.surface, 0.14) : Theme.surface;
     border-radius: Theme.radius;
+    border-width: item.from-model ? 1px : 0px;
+    border-color: Theme.model.with-alpha(0.5);
+    animate background { duration: 400ms; }
     VerticalLayout {
         padding: 12px;
         spacing: 4px;
+        if item.from-model: HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                background: Theme.model.with-alpha(0.22);
+                border-radius: 8px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    Text {
+                        text: @tr("✦ Answered by the language model");
+                        color: Theme.model;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+                }
+            }
+        }
         if item.you != "": Text {
             text: @tr("You: {}", item.you);
             color: Theme.text;

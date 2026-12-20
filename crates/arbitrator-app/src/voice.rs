@@ -54,6 +54,8 @@ pub struct Exchange {
     /// Small print: where the answer came from, the room, the time taken.
     pub detail: String,
     pub can_refresh: bool,
+    /// The language model wrote it, so it may be a surprise.
+    pub from_model: bool,
 }
 
 /// The newest cards are kept; older ones fall off so memory stays bounded.
@@ -62,15 +64,22 @@ pub const MAX_EXCHANGES: usize = 30;
 impl Exchange {
     /// A card for a server reply. `asked_room` is the room the app sent.
     pub fn from_reply(you: &str, r: &VoiceReply, asked_room: Option<&str>) -> Exchange {
-        Exchange { you: you.to_string(), reply: r.say.clone(), ok: r.ok, detail: detail(r, asked_room), can_refresh: r.can_refresh }
+        Exchange {
+            you: you.to_string(),
+            reply: r.say.clone(),
+            ok: r.ok,
+            detail: detail(r, asked_room),
+            can_refresh: r.can_refresh,
+            from_model: r.source == "llm",
+        }
     }
 
     pub fn note(reply: String) -> Exchange {
-        Exchange { you: String::new(), reply, ok: true, detail: "refresh".into(), can_refresh: false }
+        Exchange { you: String::new(), reply, ok: true, detail: "refresh".into(), can_refresh: false, from_model: false }
     }
 
     pub fn error(you: &str, reply: String, code: &str) -> Exchange {
-        Exchange { you: you.to_string(), reply, ok: false, detail: code.to_string(), can_refresh: false }
+        Exchange { you: you.to_string(), reply, ok: false, detail: code.to_string(), can_refresh: false, from_model: false }
     }
 }
 

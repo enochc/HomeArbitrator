@@ -51,6 +51,9 @@ pub enum Command {
     Voice { text: String, person: String },
     /// Refresh the server's devices, then send `text` again.
     VoiceRefreshRetry { text: String, person: String },
+    /// Read the answer gate (`None`) or open/close it. Quiet like presence:
+    /// an older server without the route just hides the switch.
+    Gate(Option<bool>),
 }
 
 #[derive(Debug)]
@@ -74,6 +77,9 @@ pub enum Event {
     VoiceStatus(&'static str),
     /// A voice command finished: cards to add, newest last, and what to say.
     Voice { cards: Vec<Exchange>, say: String },
+    /// Whether the model may answer any question; None when the server
+    /// couldn't say.
+    Gate(Option<bool>),
 }
 
 pub struct Worker {
@@ -111,9 +117,20 @@ impl Worker {
                         emit(Event::Presence { result, latency_ms });
                         continue;
                     }
+                    if let Command::Gate(set) = cmd {
+                        let result = client.as_ref().ok_or_else(no_server).and_then(|c| match set {
+                            Some(open) => c.set_gate(open),
+                            None => c.gate(),
+                        });
+                        if let Err(e) = &result {
+                            log::warn!("answer gate: {} ({})", e.code, e.detail);
+                        }
+                        emit(Event::Gate(result.ok()));
+                        continue;
+                    }
                     emit(Event::Busy(true));
                     let result = match cmd {
-                        Command::Presence => unreachable!("handled above"),
+                        Command::Presence | Command::Gate(_) => unreachable!("handled above"),
                         Command::Voice { .. } | Command::VoiceRefreshRetry { .. } => unreachable!("sent to the voice thread"),
                         Command::SetLogin(login) => {
                             etag = None;
