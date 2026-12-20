@@ -94,11 +94,21 @@ component ExchangeCard inherits Rectangle {
     in property <bool> can-retry;
     callback retry(string);
 
-    background: item.from-model ? Theme.model.mix(Theme.surface, 0.14) : Theme.surface;
+    // A card the model answered arrives bright violet and fades to a light
+    // tint, so a reply that went to the model stands out as it lands.
+    property <bool> settled: false;
+    fade := Timer {
+        interval: 60ms;
+        running: item.from-model && !root.settled;
+        triggered => { root.settled = true; }
+    }
+    background: !item.from-model ? Theme.surface
+        : root.settled ? Theme.model.mix(Theme.surface, 0.14)
+        : Theme.model.mix(Theme.surface, 0.6);
     border-radius: Theme.radius;
     border-width: item.from-model ? 1px : 0px;
-    border-color: Theme.model.with-alpha(0.5);
-    animate background { duration: 400ms; }
+    border-color: Theme.model.with-alpha(root.settled ? 0.5 : 1.0);
+    animate background, border-color { duration: 1600ms; easing: ease-out; }
     VerticalLayout {
         padding: 12px;
         spacing: 4px;
