@@ -1,4 +1,4 @@
-import { Button, Slider, Switch } from "std-widgets.slint";
+import { Button, LineEdit, Slider, Switch } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export struct DeviceItem {
@@ -543,8 +543,11 @@ export component PersonCard inherits Rectangle {
     callback here(string, string);
     // Drop a phone that is no longer around, such as one from an old install.
     callback forget(string);
+    // Give the phone a name by hand; "" hands naming back to the phone.
+    callback rename(string, string);
     // Remove was pressed once; the card asks before it removes the phone.
     property <bool> confirming;
+    property <bool> renaming;
     // Unheard for 10 minutes, or never: likely an old install or a phone
     // that left. Only these offer Remove, so a live phone isn't removed by a
     // slip (it would come back at the next scanner report anyway).
@@ -572,7 +575,7 @@ export component PersonCard inherits Rectangle {
             }
         }
         // An older MeatHandler sends names and rooms only, with no beacon.
-        if person.beacon != "" && !root.confirming: HorizontalLayout {
+        if person.beacon != "" && !root.confirming && !root.renaming: HorizontalLayout {
             spacing: 8px;
             Text {
                 text: person.heard-s < 0 ? @tr("Not heard since MeatHandler started") : @tr("Last seen {}", Labels.ago(person.heard-s));
@@ -580,6 +583,26 @@ export component PersonCard inherits Rectangle {
                 font-size: 12px;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
+            }
+            Rectangle {
+                width: rename-label.preferred-width + 20px;
+                height: 24px;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: rename-touch.has-hover ? Theme.accent : Theme.border;
+                background: rename-touch.pressed ? Theme.border : transparent;
+                opacity: root.busy ? 0.5 : 1;
+                rename-label := Text {
+                    text: @tr("Rename");
+                    color: Theme.accent;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                rename-touch := TouchArea {
+                    enabled: !root.busy;
+                    clicked => { root.renaming = true; }
+                }
             }
             if root.stale: Rectangle {
                 width: remove-label.preferred-width + 20px;
@@ -600,6 +623,72 @@ export component PersonCard inherits Rectangle {
                     enabled: !root.busy;
                     clicked => { root.confirming = true; }
                 }
+            }
+        }
+        if root.renaming: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px;
+                name-edit := LineEdit {
+                    text: person.named ? person.name : "";
+                    placeholder-text: @tr("Name");
+                    horizontal-stretch: 1;
+                    accepted(text) => {
+                        root.renaming = false;
+                        root.rename(person.beacon, text);
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: save-label.preferred-width + 20px;
+                        height: 24px;
+                        border-radius: 12px;
+                        background: save-touch.pressed ? Theme.accent.darker(20%) : Theme.accent;
+                        opacity: root.busy ? 0.5 : 1;
+                        save-label := Text {
+                            text: @tr("Save");
+                            color: white;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        save-touch := TouchArea {
+                            enabled: !root.busy;
+                            clicked => {
+                                root.renaming = false;
+                                root.rename(person.beacon, name-edit.text);
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: keep-label.preferred-width + 20px;
+                        height: 24px;
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: keep-touch.has-hover ? Theme.accent : Theme.border;
+                        background: keep-touch.pressed ? Theme.border : transparent;
+                        keep-label := Text {
+                            text: @tr("Cancel");
+                            color: Theme.accent;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        keep-touch := TouchArea {
+                            clicked => { root.renaming = false; }
+                        }
+                    }
+                }
+            }
+            Text {
+                text: @tr("This name stays even when the phone sends its own. Save it empty to use the phone's name again.");
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
             }
         }
         if root.confirming: HorizontalLayout {

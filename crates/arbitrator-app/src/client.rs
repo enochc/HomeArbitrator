@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
     ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence,
-    PresenceForget, PresenceRoom, Room, RoomPatch,
+    PresenceForget, PresenceName, PresenceRoom, Room, RoomPatch,
 };
 
 /// Why a request failed. `code` values are the server's machine codes
@@ -148,6 +148,13 @@ impl Client {
     /// `POST /v1/presence/forget`: drop a stale phone from the list.
     pub fn forget_person(&self, beacon: &str) -> Result<(), ClientError> {
         self.send("POST", "/v1/presence/forget", &PresenceForget { beacon: beacon.into() })?;
+        Ok(())
+    }
+
+    /// `POST /v1/presence/name`: rename a phone by hand ("" hands naming back
+    /// to the phone).
+    pub fn rename_person(&self, beacon: &str, name: &str) -> Result<(), ClientError> {
+        self.send("POST", "/v1/presence/name", &PresenceName { beacon: beacon.into(), name: name.into() })?;
         Ok(())
     }
 

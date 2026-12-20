@@ -632,6 +632,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let worker = worker.clone();
         move |beacon| worker.send(Command::ForgetPerson { beacon: beacon.to_string() })
     });
+    ui.on_rename_person({
+        let worker = worker.clone();
+        move |beacon, name| worker.send(Command::RenamePerson { beacon: beacon.to_string(), name: name.trim().to_string() })
+    });
     ui.on_merge({
         let worker = worker.clone();
         move |into, from| worker.send(Command::Merge { into: into as i64, from: from as i64 })

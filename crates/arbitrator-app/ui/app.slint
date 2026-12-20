@@ -977,6 +977,7 @@ export component AppWindow inherits Window {
     // "This person (beacon) is in this scanner room."
     callback set-presence-room(string, string);
     callback forget-person(string);
+    callback rename-person(string, string);
     callback dismiss(int, int);
     callback live-changed();
     callback poll-presence-now();
@@ -1439,6 +1440,7 @@ export component AppWindow inherits Window {
                             busy: root.busy;
                             here(beacon, room) => { root.set-presence-room(beacon, room); }
                             forget(beacon) => { root.forget-person(beacon); }
+                            rename(beacon, name) => { root.rename-person(beacon, name); }
                         }
                         if root.presence-note == "" || root.scanners.length > 0: Text {
                             text: @tr("Scanners");
