@@ -310,7 +310,22 @@ async fn phone_motion_is_passed_on_to_meathandler() {
     assert!(request.contains(r#""climb_m":2.5"#) && request.contains(r#""moving":true"#));
 
     let res = r
+        .clone()
         .oneshot(json_req("POST", "/v1/presence/register", &token, serde_json::json!({ "beacon": "1-2", "person": " " })))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = r
+        .clone()
+        .oneshot(json_req("POST", "/v1/presence/forget", &token, serde_json::json!({ "beacon": "  " })))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let long = "x".repeat(41);
+    let res = r
+        .oneshot(json_req("POST", "/v1/presence/name", &token, serde_json::json!({ "beacon": "1-2", "name": long })))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);

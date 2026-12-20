@@ -265,6 +265,23 @@ pub struct PresenceRoom {
     pub room: String,
 }
 
+/// `POST /v1/presence/forget`: drop a phone from the People list, such as
+/// one from an old app install. A phone that is still around comes back the
+/// next time a scanner hears it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresenceForget {
+    pub beacon: String,
+}
+
+/// `POST /v1/presence/name`: rename a phone by hand. The name sticks over
+/// the one the phone registers; an empty `name` hands naming back to the
+/// phone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresenceName {
+    pub beacon: String,
+    pub name: String,
+}
+
 /// One scanner's last report.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScannerStatus {
