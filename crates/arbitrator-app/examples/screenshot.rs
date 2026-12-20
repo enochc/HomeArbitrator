@@ -154,6 +154,8 @@ fn main() {
     ui.set_has_model_download(true);
     ui.set_model_size_mb(148);
     ui.set_voice_names(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from("System default"), "Samantha (en-US)".into()])));
+    ui.set_gate_known(true);
+    ui.set_model_answers_all(true);
     shot(&window, &ui, 1000, 1100, &dir.join("settings.png"));
     ui.set_model_downloading(true);
     ui.set_model_done_mb(61);
@@ -173,6 +175,7 @@ fn main() {
             ok: true,
             detail: "matcher · turn_on light.desk_lamp · room Office · 140 ms".into(),
             can_refresh: false,
+            from_model: false,
         },
         arbitrator_app::ExchangeItem {
             you: "turn on the patio heater".into(),
@@ -180,6 +183,7 @@ fn main() {
             ok: false,
             detail: "llm · in Office, no devices there · 2310 ms".into(),
             can_refresh: true,
+            from_model: true,
         },
     ]);
     ui.set_exchanges(slint::ModelRc::new(cards));

@@ -173,6 +173,18 @@ impl Client {
         read_json(res)
     }
 
+    /// `GET /v1/voice/gate`: whether the model may answer any question.
+    pub fn gate(&self) -> Result<bool, ClientError> {
+        let v: serde_json::Value = read_json(self.request("GET", "/v1/voice/gate").call().map_err(error)?)?;
+        Ok(v["open"].as_bool().unwrap_or(false))
+    }
+
+    /// `PATCH /v1/voice/gate`: open or close it; answers the new setting.
+    pub fn set_gate(&self, open: bool) -> Result<bool, ClientError> {
+        let v: serde_json::Value = read_json(self.send("PATCH", "/v1/voice/gate", &serde_json::json!({ "open": open }))?)?;
+        Ok(v["open"].as_bool().unwrap_or(open))
+    }
+
     /// `POST /v1/refresh`: have the server re-read its sources. Needed only
     /// for new devices; state arrives by push.
     pub fn refresh_sources(&self) -> Result<(), ClientError> {

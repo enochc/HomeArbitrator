@@ -751,9 +751,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
             });
         }));
     }
+    ui.on_set_gate({
+        let worker = worker.clone();
+        move |open| worker.send(Command::Gate(Some(open)))
+    });
     ui.on_settings_shown({
         let ui_w = ui.as_weak();
+        let worker = worker.clone();
         move || {
+            worker.send(Command::Gate(None));
             #[cfg(target_os = "android")]
             if let Some(ui) = ui_w.upgrade() {
                 ui.set_phone_status(android::presence_status().into());
@@ -855,6 +861,7 @@ impl Talk {
                 ok: e.ok,
                 detail: e.detail.into(),
                 can_refresh: e.can_refresh,
+                from_model: e.from_model,
             },
         );
         while self.exchanges.row_count() > voice::MAX_EXCHANGES {
@@ -1017,6 +1024,12 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             }
         }
         Event::Unchanged => {}
+        Event::Gate(open) => {
+            ui.set_gate_known(open.is_some());
+            if let Some(open) = open {
+                ui.set_model_answers_all(open);
+            }
+        }
         Event::Presence { result, latency_ms } => {
             let now = Instant::now();
             match result {

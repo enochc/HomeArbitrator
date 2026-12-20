@@ -671,6 +671,10 @@ component Settings inherits ScrollView {
     in-out property <bool> ble-fast;
     in-out property <string> home-ssid;
     in property <string> phone-status;
+    // The server's answer gate: may the model answer any question?
+    in property <bool> gate-known;
+    in-out property <bool> model-answers-all;
+    callback set-gate(bool);
     callback prefs-changed();
     callback test-voice();
     callback download-model();
@@ -776,6 +780,16 @@ component Settings inherits ScrollView {
             Button {
                 text: @tr("Test voice and volume");
                 clicked => { root.test-voice(); }
+            }
+        }
+        if root.gate-known: SettingRow {
+            title: @tr("Let the language model answer any question");
+            note: root.model-answers-all
+                ? @tr("Questions it might get wrong are answered anyway; its replies are marked in the conversation.")
+                : @tr("It answers only math, unit conversions, house facts and small talk; anything else gets \"I don't know\".");
+            Switch {
+                checked <=> root.model-answers-all;
+                toggled => { root.set-gate(self.checked); }
             }
         }
 
@@ -970,6 +984,9 @@ export component AppWindow inherits Window {
     callback set-debug-filter(string);
     callback prefs-changed();
     callback settings-shown();
+    callback set-gate(bool);
+    in property <bool> gate-known;
+    in-out property <bool> model-answers-all;
     callback test-voice();
     callback download-model();
     callback talk();
@@ -1071,6 +1088,9 @@ export component AppWindow inherits Window {
                 ble-fast <=> root.ble-fast;
                 home-ssid <=> root.home-ssid;
                 phone-status: root.phone-status;
+                gate-known: root.gate-known;
+                model-answers-all <=> root.model-answers-all;
+                set-gate(open) => { root.set-gate(open); }
                 prefs-changed => { root.prefs-changed(); }
                 test-voice => { root.test-voice(); }
                 download-model => { root.download-model(); }

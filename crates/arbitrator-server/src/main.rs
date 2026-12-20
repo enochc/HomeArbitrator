@@ -32,6 +32,9 @@ fn main() -> anyhow::Result<()> {
         tracing::info!(path = %path.display(), "settings from .env");
     }
     let cfg = Config::from_env()?;
+    let lexicon = std::env::var("ARB_VOICE_LEXICON").ok().filter(|v| !v.trim().is_empty());
+    let lex = arbitrator_server::voice::lexicon::init(lexicon.as_deref())?;
+    tracing::info!(language = %lex.language, "voice vocabulary");
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] | ["serve"] => serve(cfg),

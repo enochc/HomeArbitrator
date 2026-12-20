@@ -7,20 +7,27 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use arbitrator_connectors::home_assistant;
 use arbitrator_core::Action;
 use serde_json::{json, Value};
 
-use super::house;
+use super::{
+    house,
+    lexicon::{lex, Lexicon},
+};
 
 /// One controllable entity as voice sees it: Arbitrator's name for it, the
-/// aliases people gave it, and its room.
+/// aliases people gave it, its room, its device's kind, and the actions its
+/// connector says it accepts. Voice never asks which source is behind it.
 #[derive(Debug, Clone, PartialEq, Hash)]
 pub struct Entity {
     pub id: String,
     pub name: String,
     pub room: Option<String>,
     pub aliases: Vec<String>,
+    /// The device's kind (`light`, `fan`, ...): a plug that runs a lamp is a
+    /// `switch` entity on a `light` device.
+    pub kind: String,
+    pub actions: Vec<String>,
 }
 
 impl Entity {
@@ -40,11 +47,21 @@ impl Entity {
     }
 }
 
-/// The Arbitrator action for an intent, if the action fits the entity and has
-/// the number it needs.
-pub fn action_for(i: &Intent) -> Option<Action> {
-    let a = Action { external_id: i.entity_id.clone(), action: i.action.clone(), value: i.value, saturation: None };
-    home_assistant::service_for(&a).map(|_| a)
+/// Actions that need a number.
+const NEEDS_VALUE: [&str; 5] = ["set_brightness", "set_temperature", "set_volume", "set_color", "set_color_temp"];
+
+/// The Arbitrator action for an intent, if the entity's connector lists the
+/// action for it and the intent has the number it needs. The connector turns
+/// it into whatever its source wants when it runs.
+pub fn action_for(i: &Intent, entities: &[Entity]) -> Option<Action> {
+    let e = entities.iter().find(|e| e.id == i.entity_id)?;
+    if !e.actions.contains(&i.action) {
+        return None;
+    }
+    if NEEDS_VALUE.contains(&i.action.as_str()) && i.value.is_none() {
+        return None;
+    }
+    Some(Action { external_id: i.entity_id.clone(), action: i.action.clone(), value: i.value, saturation: None })
 }
 
 /// What the model (or the phrase matcher) decided to do.
@@ -82,20 +99,24 @@ pub fn parse_assist(body: &str) -> Option<AssistReply> {
 /// Short spoken confirmation, built here so the slow model only has to
 /// produce the action, not a sentence.
 pub fn confirmation(i: &Intent, name: &str) -> String {
-    let v = i.value.map(|x| format!("{}", x.round() as i64)).unwrap_or_default();
-    match i.action.as_str() {
-        "turn_on" => format!("Turning on {name}."),
-        "turn_off" => format!("Turning off {name}."),
-        "toggle" => format!("Toggling {name}."),
-        "trigger" => format!("Running {name}."),
-        "set_brightness" => format!("Setting {name} to {v} percent."),
-        "set_temperature" => format!("Setting {name} to {v} degrees."),
-        "set_volume" => format!("Setting {name} volume to {v}."),
-        "open" => format!("Opening {name}."),
-        "close" => format!("Closing {name}."),
-        "lock" => format!("Locking {name}."),
-        "unlock" => format!("Unlocking {name}."),
-        _ => "Okay.".into(),
+    say_action(&i.action, i.value, name)
+}
+
+/// The reply for doing `action` (with its number) to `name`.
+pub fn say_action(action: &str, value: Option<f64>, name: &str) -> String {
+    let l = lex();
+    let v = value.map(|x| x.round() as i64).unwrap_or_default();
+    let value = v.to_string();
+    match action {
+        "set_color" => {
+            let color = l.color_name(v as f64);
+            l.say("set_color", &[("name", name), ("color", &color)])
+        }
+        "set_color_temp" if v >= 4000 => l.say("set_color_temp_cool", &[("name", name)]),
+        "set_color_temp" => l.say("set_color_temp_warm", &[("name", name)]),
+        "turn_on" | "turn_off" | "toggle" | "trigger" | "set_brightness" | "set_temperature" | "set_volume" | "open"
+        | "close" | "lock" | "unlock" => l.say(action, &[("name", name), ("value", &value)]),
+        _ => l.say("okay", &[]),
     }
 }
 
@@ -117,20 +138,21 @@ pub fn outcome(ok: bool, say: impl Into<String>, can_refresh: bool) -> Outcome {
 /// Assistant. `None` means go ahead.
 pub fn check(i: &Intent, text: &str, entities: &[Entity]) -> Option<Outcome> {
     if i.action == "answer" {
-        let say = if i.say.trim().is_empty() { "I'm not sure." } else { i.say.trim() };
+        let not_sure = lex().say("not_sure", &[]);
+        let say = if i.say.trim().is_empty() { not_sure.as_str() } else { i.say.trim() };
         // A spoken answer to something that wasn't a question usually means
         // the model couldn't find the device being asked for.
         return Some(outcome(true, say, !is_question(text)));
     }
     let Some(name) = entities.iter().find(|e| e.id == i.entity_id).map(|e| e.name.clone()) else {
-        return Some(outcome(false, "I couldn't find that device.", true));
+        return Some(outcome(false, lex().say("no_such_device", &[]), true));
     };
     if !plausible(i, text, entities) {
         tracing::warn!(text, entity = %i.entity_id, "voice: model picked a device the words don't mention, not acting");
-        return Some(outcome(false, "Sorry, I'm not sure which device you meant.", true));
+        return Some(outcome(false, lex().say("which_device", &[]), true));
     }
-    if action_for(i).is_none() {
-        return Some(outcome(false, format!("I can't do that with {name}."), false));
+    if action_for(i, entities).is_none() {
+        return Some(outcome(false, lex().say("cant_do", &[("name", &name)]), false));
     }
     None
 }
@@ -145,12 +167,7 @@ pub fn normalize_text(s: &str) -> String {
 }
 
 fn normalize(s: &str) -> String {
-    let cleaned: String = s
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == ' ' { c } else { ' ' })
-        .collect();
-    format!(" {} ", cleaned.split_whitespace().collect::<Vec<_>>().join(" "))
+    super::lexicon::normalize(s)
 }
 
 /// "turn off the kitchen lights" style commands, answered without the LLM.
@@ -158,21 +175,14 @@ fn normalize(s: &str) -> String {
 /// fuzzier is left for the model.
 pub fn match_phrase(text: &str, entities: &[Entity]) -> Option<Intent> {
     let t = normalize(text);
-    if ![" turn ", " switch ", " shut "].iter().any(|v| t.contains(v)) {
-        return None;
-    }
-    let action = match (t.contains(" on "), t.contains(" off ")) {
-        (true, false) => "turn_on",
-        (false, true) => "turn_off",
-        _ => return None,
-    };
+    let action = on_off(&t, lex())?;
     // Longest friendly name found in the sentence wins ("kitchen island
     // lights" over "kitchen"). A tie between two different devices is unclear.
     let mut best: Option<(&Entity, usize)> = None;
     let mut tie = false;
     // Automations only when the sentence says so: "turn off the arriving
     // home automation", never "turn off arriving home" by accident.
-    let automations = t.contains(" automation") || t.contains(" routine");
+    let automations = Lexicon::says(&t, &lex().automation_words);
     for e in entities
         .iter()
         .filter(|e| matches!(e.domain(), "light" | "switch" | "fan") || (automations && e.domain() == "automation"))
@@ -199,6 +209,249 @@ pub fn match_phrase(text: &str, entities: &[Entity]) -> Option<Intent> {
     Some(Intent { action: action.into(), entity_id: e.id.clone(), value: None, say: String::new() })
 }
 
+// ---------- Commands handled without the model ----------
+//
+// Plain commands are settled here, so only what this can't read goes to the
+// slow model. In English:
+//
+//   turn off the light            on/off a kind of device
+//   dim the office lamp to 40     brightness
+//   make the lights blue          color (or warm / cool white)
+//   set the thermostat to 70      temperature
+//
+// The device is the one whose name is said, else every device of that kind in
+// the room the sentence names, else in the speaker's room (from the phone).
+// "The lights" means all of them there. Every word comes from the lexicon
+// (lexicon.rs), so a language without one simply goes to the model.
+
+/// Kinds that usually serve more than their own room.
+const WHOLE_HOUSE_KINDS: [&str; 1] = ["climate"];
+
+/// What a local command came to.
+#[derive(Debug, PartialEq)]
+pub enum RoomCommand {
+    /// Not one this understands: leave it to the rest.
+    NotOne,
+    /// Do this to these entities. `room` is empty when no room was involved
+    /// (a device named outright, or the only one of its kind).
+    Act { action: String, value: Option<f64>, room: String, kind: String, ids: Vec<String> },
+    /// The room is known but has nothing of that kind.
+    NoneThere { room: String, kind: String },
+    /// No room in the sentence and none from the phone, with several to pick from.
+    NoRoom { kind: String },
+}
+
+/// A room of the home: its name and aliases.
+pub struct RoomName<'a> {
+    pub name: &'a str,
+    pub aliases: &'a [String],
+}
+
+impl RoomName<'_> {
+    fn names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.name).chain(self.aliases.iter().map(String::as_str))
+    }
+}
+
+/// Whether an entity is a device of this kind: its own kind, or a switch on a
+/// device of that kind (a plug-in lamp). Of a fan with a light, "the light"
+/// is the light entity and "the fan" the fan entity.
+fn is_kind(e: &Entity, kind: &str) -> bool {
+    e.domain() == kind || (e.domain() == "switch" && e.kind == kind)
+}
+
+/// The first whole number in the sentence.
+fn number(t: &str) -> Option<f64> {
+    t.split_whitespace().find_map(|w| w.parse::<u32>().ok()).map(f64::from)
+}
+
+/// turn_on or turn_off, when an on/off verb and exactly one of on and off are said.
+fn on_off(t: &str, l: &Lexicon) -> Option<&'static str> {
+    if !Lexicon::says(t, &l.on_off_verbs) {
+        return None;
+    }
+    match (Lexicon::says(t, &l.on), Lexicon::says(t, &l.off)) {
+        (true, false) => Some("turn_on"),
+        (false, true) => Some("turn_off"),
+        _ => None,
+    }
+}
+
+/// The action a sentence asks for, its number, and the kind of device it
+/// means when no kind word says so.
+fn parse_action(t: &str, l: &Lexicon) -> Option<(&'static str, Option<f64>, &'static str)> {
+    let n = number(t);
+    let light_said = l.kinds.get("light").is_some_and(|w| Lexicon::says(t, w));
+    if let Some(n) = n.filter(|n| (45.0..=90.0).contains(n)) {
+        if Lexicon::says(t, &l.temperature_words)
+            || (Lexicon::says(t, &l.make_it) && !light_said && !Lexicon::says(t, &l.brightness_words))
+        {
+            return Some(("set_temperature", Some(n), "climate"));
+        }
+    }
+    let setting = Lexicon::says(t, &l.set_verbs);
+    if let Some(n) = n.filter(|n| *n <= 100.0) {
+        if Lexicon::says(t, &l.brightness_words) || (setting && Lexicon::says(t, &l.to)) {
+            return Some(("set_brightness", Some(n), "light"));
+        }
+    }
+    if setting {
+        if Lexicon::says(t, &l.white) {
+            let kelvin = if Lexicon::says(t, &l.cool_white) { 5000.0 } else { 2700.0 };
+            return Some(("set_color_temp", Some(kelvin), "light"));
+        }
+        let hue = l.colors.iter().filter(|(c, _)| Lexicon::says(t, std::slice::from_ref(*c))).map(|(_, h)| *h).next();
+        if let Some(hue) = hue {
+            return Some(("set_color", Some(hue), "light"));
+        }
+    }
+    on_off(t, l).map(|a| (a, None, ""))
+}
+
+/// The device whose name or alias is said, longest name first; None when
+/// none is, or two different devices tie.
+fn named<'a>(t: &str, entities: &[&'a Entity]) -> Option<&'a Entity> {
+    let mut best: Option<(&Entity, usize)> = None;
+    let mut tie = false;
+    for e in entities {
+        let Some(n) = std::iter::once(&e.name)
+            .chain(&e.aliases)
+            .map(|x| normalize(x))
+            .filter(|n| !n.trim().is_empty() && t.contains(n.as_str()))
+            .map(|n| n.len())
+            .max()
+        else {
+            continue;
+        };
+        match best {
+            Some((_, len)) if n < len => {}
+            Some((_, len)) if n == len => tie = true,
+            _ => {
+                best = Some((e, n));
+                tie = false;
+            }
+        }
+    }
+    best.filter(|_| !tie).map(|(e, _)| e)
+}
+
+/// Settle a plain command without the model, when it can be.
+/// `speaker_room` is the room the phone says it's in.
+pub fn room_command(text: &str, speaker_room: Option<&str>, rooms: &[RoomName], entities: &[Entity]) -> RoomCommand {
+    let l = lex();
+    let t = normalize(text);
+    let Some((action, value, implied)) = parse_action(&t, l) else { return RoomCommand::NotOne };
+    let able: Vec<&Entity> = entities
+        .iter()
+        .filter(|e| e.actions.iter().any(|a| a == action))
+        .filter(|e| e.domain() != "automation") // only ever by name, through the matcher
+        .collect();
+    let said_kind = l.kind_in(&t).map(|(k, _)| k.to_string());
+    // A device said by name wins. On/off by name is the matcher's job.
+    if !action.starts_with("turn_") {
+        if let Some(e) = named(&t, &able) {
+            let kind = said_kind.unwrap_or_else(|| implied.to_string());
+            return RoomCommand::Act { action: action.into(), value, room: String::new(), kind, ids: vec![e.id.clone()] };
+        }
+    }
+    let Some(kind) = said_kind.or(Some(implied.to_string()).filter(|k| !k.is_empty())) else {
+        return RoomCommand::NotOne;
+    };
+    // The longest room name said wins ("family room" over "family").
+    let said = rooms
+        .iter()
+        .filter_map(|r| {
+            r.names()
+                .map(normalize)
+                .filter(|n| !n.trim().is_empty() && t.contains(n.as_str()))
+                .map(|n| n.len())
+                .max()
+                .map(|len| (r, len))
+        })
+        .max_by_key(|(_, len)| *len)
+        .map(|(r, _)| r);
+    if said.is_none() && Lexicon::says(&t, &l.places) {
+        // Names a place that isn't one of the home's rooms ("the garage
+        // light" with no Garage): not the speaker's room, and not ours to guess.
+        return RoomCommand::NotOne;
+    }
+    // The phone's room may be a scanner's name for it: match names and aliases.
+    let speaker = speaker_room.and_then(|s| {
+        let s = normalize(s);
+        rooms.iter().find(|r| r.names().any(|n| normalize(n) == s))
+    });
+    let of_kind: Vec<&Entity> = able.iter().copied().filter(|e| is_kind(e, &kind)).collect();
+    let only = |of_kind: &[&Entity]| match of_kind {
+        [one] => Some(RoomCommand::Act {
+            action: action.into(),
+            value,
+            room: String::new(),
+            kind: kind.clone(),
+            ids: vec![one.id.clone()],
+        }),
+        _ => None,
+    };
+    let Some(room) = said.or(speaker) else {
+        return only(&of_kind).unwrap_or(RoomCommand::NoRoom { kind });
+    };
+    let ids: Vec<String> = of_kind
+        .iter()
+        .filter(|e| e.room.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(room.name)))
+        .map(|e| e.id.clone())
+        .collect();
+    if ids.is_empty() {
+        // The only thermostat in the house is the one, whatever room you're
+        // in. A light or fan in another room is not.
+        if said.is_none() && WHOLE_HOUSE_KINDS.contains(&kind.as_str()) {
+            if let Some(c) = only(&of_kind) {
+                return c;
+            }
+        }
+        return RoomCommand::NoneThere { room: room.name.to_string(), kind };
+    }
+    RoomCommand::Act { action: action.into(), value, room: room.name.to_string(), kind, ids }
+}
+
+/// "What room am I in", "where am I": answered from the room the phone
+/// sent, never the model's guess.
+pub fn asks_own_room(text: &str) -> bool {
+    Lexicon::says(&normalize(text), &lex().own_room)
+}
+
+/// The answer to [asks_own_room], with the floor when the room has one.
+pub fn own_room_answer(speaker_room: Option<&str>, rooms: &[(String, Vec<String>, Option<String>)]) -> String {
+    let l = lex();
+    let Some(said) = speaker_room else { return l.say("own_room_unknown", &[]) };
+    let s = normalize(said);
+    let found = rooms.iter().find(|(name, aliases, _)| std::iter::once(name).chain(aliases).any(|n| normalize(n) == s));
+    match found {
+        Some((name, _, Some(floor))) => l.say("own_room_floor", &[("room", name), ("floor", floor)]),
+        Some((name, _, None)) => l.say("own_room", &[("room", name)]),
+        None => l.say("own_room_reported", &[("room", said.trim())]),
+    }
+}
+
+/// What to say after a local command. `done` are the names that worked.
+pub fn room_confirmation(action: &str, value: Option<f64>, room: &str, kind: &str, done: &[String]) -> String {
+    let what = match done {
+        [one] => one.clone(),
+        many => group(room, kind, many.len()),
+    };
+    say_action(action, value, &what)
+}
+
+/// "3 lights in the Family Room", or "3 lights" with no room.
+pub fn group(room: &str, kind: &str, count: usize) -> String {
+    let l = lex();
+    let kinds = l.kind_name(kind, true);
+    let count = count.to_string();
+    if room.is_empty() {
+        l.say("group", &[("count", &count), ("kinds", &kinds)])
+    } else {
+        l.say("group_in_room", &[("count", &count), ("kinds", &kinds), ("room", room)])
+    }
+}
+
 // ---------- Guards ----------
 //
 // A wrong guess on a light is a nuisance; on a thermostat or a lock it is a
@@ -208,16 +461,16 @@ pub fn match_phrase(text: &str, entities: &[Entity]) -> Option<Intent> {
 /// Sentences that open like a question only ever get a spoken answer.
 /// "Can you" / "could you" / "will you" open requests, not questions.
 pub fn is_question(text: &str) -> bool {
+    let l = lex();
     let t = normalize(text);
-    let mut words = t.split_whitespace();
-    let first = words.next().unwrap_or("");
-    let second = words.next().unwrap_or("");
-    const ASK: [&str; 16] = ["what", "whats", "who", "whos", "when", "where", "why", "how", "hows", "is", "are",
-        "does", "do", "did", "which", "whose"];
-    if matches!(first, "can" | "could" | "will" | "would") && second == "you" {
+    let starts = |w: &String| {
+        let w = normalize(w);
+        w.trim() != "" && t.starts_with(&w)
+    };
+    if l.request_starts.iter().any(starts) {
         return false;
     }
-    ASK.contains(&first)
+    l.question_starts.iter().any(starts)
 }
 
 /// Add the phone's room to a command that doesn't name one: "turn on the
@@ -227,14 +480,16 @@ pub fn is_question(text: &str) -> bool {
 /// than blocking every command. Returns the text to use and the room used.
 pub fn with_room(text: &str, room: Option<&str>, entities: &[Entity]) -> (String, Option<String>) {
     let Some(room) = room else { return (text.to_string(), None) };
+    let l = lex();
     let t = normalize(text);
-    if ROOMS.iter().any(|r| t.contains(&format!(" {r} ")) || t.contains(&format!(" {r}s "))) {
+    if Lexicon::says(&t, &l.places) {
         return (text.to_string(), None); // the sentence already says where
     }
     // "Living Room" -> ["living"]; "room" itself says nothing.
+    let filler: Vec<String> = l.room_words.iter().map(|w| normalize(w).trim().to_string()).collect();
     let room_words: Vec<String> = normalize(room)
         .split_whitespace()
-        .filter(|w| *w != "room" && w.len() >= 3)
+        .filter(|w| !filler.iter().any(|f| f == w) && w.chars().count() >= 3)
         .map(str::to_string)
         .collect();
     if room_words.is_empty() {
@@ -249,25 +504,17 @@ pub fn with_room(text: &str, room: Option<&str>, entities: &[Entity]) -> (String
         return (text.to_string(), None);
     }
     let trimmed = text.trim().trim_end_matches(['.', '!', '?']);
-    (format!("{trimmed} in the {}", room.trim().to_lowercase()), Some(room.trim().to_string()))
+    let with = l.say("in_room", &[("text", trimmed), ("room", &room.trim().to_lowercase())]);
+    (with, Some(room.trim().to_string()))
 }
 
 /// "How warm is the loft" is about the thermostat, not the weather. Outdoor
 /// places ("will it rain on the patio") still count as weather.
 pub fn names_indoor_room(text: &str) -> bool {
-    const OUTDOORS: [&str; 11] =
-        ["outside", "outdoor", "yard", "backyard", "frontyard", "garden", "patio", "deck", "driveway", "porch", "pool"];
+    let l = lex();
     let t = normalize(text);
-    ROOMS.iter().filter(|r| !OUTDOORS.contains(r)).any(|r| t.contains(&format!(" {r} ")) || t.contains(&format!(" {r}s ")))
+    l.places.iter().filter(|p| !l.outdoor_places.contains(p)).any(|p| Lexicon::says(&t, std::slice::from_ref(p)))
 }
-
-/// Rooms and places people name when they mean a device there.
-const ROOMS: [&str; 40] = [
-    "kitchen", "bedroom", "bathroom", "office", "garage", "porch", "patio", "deck", "yard", "backyard",
-    "frontyard", "garden", "driveway", "living", "dining", "family", "basement", "attic", "loft", "hallway",
-    "hall", "den", "study", "nursery", "guest", "master", "laundry", "pantry", "closet", "foyer",
-    "entry", "entryway", "mudroom", "theater", "media", "pool", "upstairs", "downstairs", "outdoor", "outside",
-];
 
 /// If the sentence names a room, the device has to be in it. A small model
 /// asked for a device that isn't in its list picks the nearest one instead of
@@ -280,10 +527,11 @@ pub fn room_matches(text: &str, e: &Entity) -> bool {
     let t = normalize(text);
     let device = e.words();
     let words: Vec<&str> = device.split_whitespace().collect();
-    ROOMS
+    lex()
+        .places
         .iter()
-        .filter(|r| t.contains(&format!(" {r} ")) || t.contains(&format!(" {r}s ")))
-        .all(|r| words.iter().any(|w| close_enough(r, w)))
+        .filter(|p| Lexicon::says(&t, std::slice::from_ref(*p)))
+        .all(|p| normalize(p).split_whitespace().all(|r| words.iter().any(|w| close_enough(r, w))))
 }
 
 /// Same word, allowing a typo: one edit for words of 4+ letters, two for 7+.
@@ -324,24 +572,25 @@ pub fn plausible(i: &Intent, text: &str, entities: &[Entity]) -> bool {
     if !room_matches(text, e) {
         return false;
     }
-    let hints: &[&str] = match e.domain() {
-        "climate" => &["temp", "warm", "cool", "cold", "hot", "heat", "degree", "thermostat", "air", "chilly", "freezing"],
-        "lock" => &["lock", "door", "deadbolt"],
-        "cover" => &["open", "close", "shut", "garage", "shade", "blind", "curtain", "door"],
-        // Only when asked for by that word: "I'm home" must not run "Arriving home".
-        "automation" => {
-            let t = normalize(text);
-            return t.contains(" automation") || t.contains(" routine");
-        }
-        _ => return true,
-    };
+    let l = lex();
     let t = normalize(text);
-    if hints.iter().any(|h| t.contains(h)) {
+    // Only when asked for by that word: "I'm home" must not run "Arriving home".
+    if e.domain() == "automation" {
+        return Lexicon::says(&t, &l.automation_words);
+    }
+    // Kinds with hints (thermostats, locks, covers) need one, or a word of
+    // the device's name. Hints match the start of a word ("temp").
+    let Some(hints) = l.hints.get(e.domain()) else { return true };
+    if hints.iter().any(|h| {
+        let h = normalize(h);
+        let h = h.trim_end();
+        !h.trim().is_empty() && t.contains(h)
+    }) {
         return true;
     }
     normalize(&format!("{} {}", e.name, e.aliases.join(" ")))
         .split_whitespace()
-        .filter(|w| w.len() >= 4)
+        .filter(|w| w.chars().count() >= 4)
         .any(|w| t.contains(&format!(" {w}")))
 }
 
@@ -501,7 +750,13 @@ mod tests {
     use super::*;
 
     fn ent(id: &str, name: &str) -> Entity {
-        Entity { id: id.into(), name: name.into(), room: None, aliases: vec![] }
+        let domain = id.split('.').next().unwrap();
+        let actions = arbitrator_connectors::home_assistant::actions_for(domain).iter().map(|a| a.to_string()).collect();
+        Entity { id: id.into(), name: name.into(), room: None, aliases: vec![], kind: domain.into(), actions }
+    }
+
+    fn in_room(id: &str, name: &str, room: &str) -> Entity {
+        Entity { room: Some(room.into()), ..ent(id, name) }
     }
 
     // Sorted by entity id, as the voice list is.
@@ -519,10 +774,8 @@ mod tests {
     fn aliases_and_rooms_count() {
         let mut h = house();
         h.push(Entity {
-            id: "light.philips_hue_light_os_3_3_0_hue_lamp".into(),
-            name: "hue lamp".into(),
-            room: Some("Office".into()),
             aliases: vec!["reading lamp".into()],
+            ..in_room("light.philips_hue_light_os_3_3_0_hue_lamp", "hue lamp", "Office")
         });
         let i = match_phrase("turn on the reading lamp", &h).unwrap();
         assert_eq!(i.entity_id, "light.philips_hue_light_os_3_3_0_hue_lamp");
@@ -552,13 +805,120 @@ mod tests {
     #[test]
     fn intents_become_actions() {
         let it = |a: &str, e: &str, v: Option<f64>| Intent { action: a.into(), entity_id: e.into(), value: v, say: String::new() };
-        let a = action_for(&it("set_brightness", "light.kitchen", Some(140.0))).unwrap();
+        let h = house();
+        let a = action_for(&it("set_brightness", "light.kitchen", Some(140.0)), &h).unwrap();
         assert_eq!((a.action.as_str(), a.value), ("set_brightness", Some(140.0)));
-        assert!(action_for(&it("unlock", "lock.front_door", None)).is_some());
-        assert!(action_for(&it("set_temperature", "climate.upstairs", Some(70.0))).is_some());
+        assert!(action_for(&it("unlock", "lock.front_door", None), &h).is_some());
+        assert!(action_for(&it("set_temperature", "climate.upstairs", Some(70.0)), &h).is_some());
         // Wrong pairings and missing numbers do nothing.
-        assert!(action_for(&it("set_brightness", "lock.front_door", Some(50.0))).is_none());
-        assert!(action_for(&it("set_brightness", "light.kitchen", None)).is_none());
+        assert!(action_for(&it("set_brightness", "lock.front_door", Some(50.0)), &h).is_none());
+        assert!(action_for(&it("set_brightness", "light.kitchen", None), &h).is_none());
+        // Only what the connector listed for the entity: a cover without stop.
+        let mut door = ent("cover.garage", "Garage Door");
+        door.actions = vec!["open".into(), "close".into()];
+        assert!(action_for(&it("stop", "cover.garage", None), &[door]).is_none());
+    }
+
+    fn family() -> (Vec<Entity>, Vec<(String, Vec<String>)>) {
+        let h = vec![
+            in_room("light.family_room", "Family Room Light", "Family Room"),
+            in_room("light.lamp", "Couch Lamp", "Family Room"),
+            Entity { kind: "light".into(), ..in_room("switch.plug", "Corner Plug", "Family Room") },
+            in_room("switch.speaker", "Speaker Power", "Family Room"),
+            in_room("fan.loft", "Loft Fan", "Loft"),
+            in_room("light.loft_fan", "Loft Fan Light", "Loft"),
+            in_room("light.office", "Office", "Office"),
+            in_room("climate.main", "Main Thermostat", "Family Room"),
+        ];
+        let rooms = vec![
+            ("Family Room".to_string(), vec!["Living Room".to_string()]),
+            ("Loft".to_string(), vec![]),
+            ("Office".to_string(), vec![]),
+        ];
+        (h, rooms)
+    }
+
+    fn act(c: RoomCommand) -> (String, Option<f64>, String, Vec<String>) {
+        match c {
+            RoomCommand::Act { action, value, room, ids, .. } => (action, value, room, ids),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn lights_without_a_name_follow_the_room() {
+        let (h, r) = family();
+        let rooms: Vec<RoomName> = r.iter().map(|(n, a)| RoomName { name: n, aliases: a }).collect();
+        // The speaker's room fills in: every light there, plug-in lamps too, not the speaker plug.
+        let (_, _, room, got) = act(room_command("Turn off the light", Some("Family Room"), &rooms, &h));
+        assert_eq!(room, "Family Room");
+        assert_eq!(got, ["light.family_room", "light.lamp", "switch.plug"]);
+        // A scanner's name for the room (an alias) works too.
+        assert_eq!(act(room_command("turn on the lights", Some("living room"), &rooms, &h)).2, "Family Room");
+        // The sentence's room wins over the phone's.
+        let (_, _, room, got) = act(room_command("turn on the loft light", Some("Office"), &rooms, &h));
+        assert_eq!((room.as_str(), got.as_slice()), ("Loft", &["light.loft_fan".to_string()][..]));
+        // "The fan" is the fan, not the fan's light.
+        assert_eq!(act(room_command("turn off the fan", Some("Loft"), &rooms, &h)).3, ["fan.loft"]);
+        // Nothing of that kind there.
+        assert_eq!(
+            room_command("turn on the fan", Some("Office"), &rooms, &h),
+            RoomCommand::NoneThere { room: "Office".into(), kind: "fan".into() }
+        );
+        // No room at all, several lights.
+        assert_eq!(room_command("turn off the light", None, &rooms, &h), RoomCommand::NoRoom { kind: "light".into() });
+        // A place that isn't one of the rooms is never the speaker's room.
+        assert_eq!(room_command("turn off the garage light", Some("Office"), &rooms, &h), RoomCommand::NotOne);
+        // Not something this reads.
+        assert_eq!(room_command("dim the light a bit", Some("Office"), &rooms, &h), RoomCommand::NotOne);
+        assert_eq!(room_command("turn on the tv", Some("Office"), &rooms, &h), RoomCommand::NotOne);
+        // One light in the whole house needs no room.
+        let one = vec![in_room("light.office", "Office", "Office")];
+        assert_eq!(act(room_command("turn on the light", None, &rooms, &one)).3, ["light.office"]);
+        assert_eq!(room_confirmation("turn_off", None, "Family Room", "light", &["A".into(), "B".into()]),
+                   "Turning off 2 lights in the Family Room.");
+        assert_eq!(room_confirmation("turn_on", None, "Loft", "light", &["Loft Fan Light".into()]), "Turning on Loft Fan Light.");
+    }
+
+    #[test]
+    fn brightness_color_and_temperature_without_the_model() {
+        let (h, r) = family();
+        let rooms: Vec<RoomName> = r.iter().map(|(n, a)| RoomName { name: n, aliases: a }).collect();
+        // By name.
+        let (a, v, room, ids) = act(room_command("dim the couch lamp to 40%", None, &rooms, &h));
+        assert_eq!((a.as_str(), v, room.as_str(), ids.as_slice()), ("set_brightness", Some(40.0), "", &["light.lamp".to_string()][..]));
+        // By room; the plug can't dim, so only real lights.
+        let (a, v, _, ids) = act(room_command("set the lights to 30 percent", Some("Family Room"), &rooms, &h));
+        assert_eq!((a.as_str(), v), ("set_brightness", Some(30.0)));
+        assert_eq!(ids, ["light.family_room", "light.lamp"]);
+        // Colors and whites.
+        let (a, v, _, _) = act(room_command("make the lights blue", Some("Office"), &rooms, &h));
+        assert_eq!((a.as_str(), v), ("set_color", Some(235.0)));
+        let (a, v, _, _) = act(room_command("turn the office light warm white", None, &rooms, &h));
+        assert_eq!((a.as_str(), v), ("set_color_temp", Some(2700.0)));
+        // The only thermostat, from any room.
+        let (a, v, _, ids) = act(room_command("set the thermostat to 70", Some("Loft"), &rooms, &h));
+        assert_eq!((a.as_str(), v, ids.as_slice()), ("set_temperature", Some(70.0), &["climate.main".to_string()][..]));
+        assert_eq!(act(room_command("make it 68 degrees", Some("Office"), &rooms, &h)).1, Some(68.0));
+        assert_eq!(room_confirmation("set_color", Some(235.0), "Office", "light", &["Office".into()]), "Setting Office to blue.");
+        assert_eq!(room_confirmation("set_brightness", Some(30.0), "Family Room", "light", &["A".into(), "B".into()]),
+                   "Setting 2 lights in the Family Room to 30 percent.");
+    }
+
+    #[test]
+    fn where_am_i_comes_from_the_phone() {
+        assert!(asks_own_room("What room am I in?"));
+        assert!(asks_own_room("where am I"));
+        assert!(asks_own_room("which floor am I on"));
+        assert!(!asks_own_room("where is the remote"));
+        let rooms = vec![
+            ("Family Room".to_string(), vec!["Living Room".to_string()], Some("Main Floor".to_string())),
+            ("Loft".to_string(), vec![], None),
+        ];
+        assert_eq!(own_room_answer(Some("living room"), &rooms), "You're in the Family Room, on the Main Floor.");
+        assert_eq!(own_room_answer(Some("Loft"), &rooms), "You're in the Loft.");
+        assert_eq!(own_room_answer(Some("Garage"), &rooms), "Your phone says you're in the Garage.");
+        assert!(own_room_answer(None, &rooms).starts_with("I don't know which room"));
     }
 
     #[test]
@@ -701,7 +1061,7 @@ mod tests {
         let run = Intent { action: "trigger".into(), entity_id: "automation.arriving_home".into(), value: None, say: String::new() };
         assert!(plausible(&run, "run the arriving home routine", &h));
         assert!(!plausible(&run, "I'm home", &h));
-        assert!(action_for(&run).is_some());
+        assert!(action_for(&run, &h).is_some());
         assert!(grammar(&h, false).contains("\"trigger\""));
     }
 
