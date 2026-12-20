@@ -26,6 +26,7 @@
 //! so the model has read the device list before the next real command.
 
 mod house;
+pub mod lexicon;
 mod logic;
 mod state;
 mod weather;
@@ -55,6 +56,7 @@ use tokio::runtime::Handle;
 
 use self::{
     house::{AnswerRules, MemoryCmd},
+    lexicon::lex,
     logic::{Entity, Intent, Outcome, RoomCommand, RoomName},
 };
 use crate::{error, internal, App};
@@ -125,6 +127,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/v1/voice/refresh", post(refresh))
         .route("/v1/voice/rooms", get(get_rooms))
         .route("/v1/voice/facts", get(get_facts).put(put_facts))
+        .route("/v1/voice/gate", get(get_gate).patch(patch_gate))
 }
 
 // ---------- What the pipeline reads from the database ----------
@@ -171,13 +174,7 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     let home = home::load_home(conn, false)?;
     let (entities, sources) = voice_entities(&home);
     let facts = db_house::get_facts(conn)?.join("\n");
-    let rules = match db_house::get_rule(conn, db_house::ANSWER_GATE)? {
-        Some(v) => serde_json::from_value(v).unwrap_or_else(|e| {
-            tracing::warn!("voice: the answer gate rule doesn't parse, using the default: {e}");
-            AnswerRules::default()
-        }),
-        None => AnswerRules::default(),
-    };
+    let rules = read_rules(conn)?;
     Ok(Snapshot { home, entities, sources, facts, rules })
 }
 
@@ -264,6 +261,50 @@ async fn get_rooms(State(app): State<Arc<App>>) -> Response {
             rooms.sort_by_key(|r| r.to_lowercase());
             Json(json!({ "rooms": rooms })).into_response()
         }
+        Err(e) => internal(e),
+    }
+}
+
+fn read_rules(conn: &Connection) -> rusqlite::Result<AnswerRules> {
+    Ok(match db_house::get_rule(conn, db_house::ANSWER_GATE)? {
+        Some(v) => serde_json::from_value(v).unwrap_or_else(|e| {
+            tracing::warn!("voice: the answer gate rule doesn't parse, using the default: {e}");
+            AnswerRules::default()
+        }),
+        None => AnswerRules::default(),
+    })
+}
+
+/// `GET /v1/voice/gate`: `{"open": true}` when the model may answer any
+/// question, false when only the allowed kinds (math, units, facts, small
+/// talk) get its answer.
+async fn get_gate(State(app): State<Arc<App>>) -> Response {
+    match app.db(|c| read_rules(c)).await {
+        Ok(r) => Json(json!({ "open": r.general })).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct GatePatch {
+    open: bool,
+}
+
+/// `PATCH /v1/voice/gate` with `{"open": bool}`. Keeps the rest of the rule.
+async fn patch_gate(State(app): State<Arc<App>>, body: Result<Json<GatePatch>, JsonRejection>) -> Response {
+    let Ok(Json(p)) = body else { return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST) };
+    let now = arbitrator_core::now();
+    let out = app
+        .db(move |c| {
+            let mut r = read_rules(c)?;
+            r.general = p.open;
+            let body = serde_json::to_value(&r).unwrap_or_default();
+            db_house::set_rule(c, db_house::ANSWER_GATE, "answer_gate", &body, now)?;
+            Ok::<_, rusqlite::Error>(r.general)
+        })
+        .await;
+    match out {
+        Ok(open) => Json(json!({ "ok": true, "open": open })).into_response(),
         Err(e) => internal(e),
     }
 }
@@ -397,17 +438,16 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
             snap.home.rooms.iter().map(|r| RoomName { name: &r.name, aliases: &r.aliases }).collect();
         match logic::room_command(heard, room, &rooms, entities) {
             RoomCommand::NotOne => {}
-            RoomCommand::Act { action, room, word, ids } => {
-                return room_reply(app, rt, heard, &snap, &action, &room, &word, &ids, started);
+            RoomCommand::Act { action, value, room, kind, ids } => {
+                return room_reply(app, rt, heard, &snap, &action, value, &room, &kind, &ids, started);
             }
-            RoomCommand::NoneThere { room, word } => {
-                unsettled = Some(format!("I don't see a {word} in the {room} that I can control."));
+            RoomCommand::NoneThere { room, kind } => {
+                let kind = lex().kind_name(&kind, false);
+                unsettled = Some(lex().say("none_there", &[("kind", &kind), ("room", &room)]));
             }
-            RoomCommand::NoRoom { word } => {
-                unsettled = Some(format!(
-                    "I'm not sure which {word} you mean, and I don't know which room you're in. \
-                     Try saying the room, like \"turn off the family room {word}\"."
-                ));
+            RoomCommand::NoRoom { kind } => {
+                let kind = lex().kind_name(&kind, false);
+                unsettled = Some(lex().say("no_room", &[("kind", &kind)]));
             }
         }
     }
@@ -460,7 +500,7 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
             intent.say = if logic::is_question(text) {
                 snap.rules.dont_know.clone()
             } else {
-                "Sorry, I couldn't match that to a device.".into()
+                lex().say("no_match", &[])
             };
         }
         gate = json!(why);
@@ -542,14 +582,16 @@ fn entity_name(snap: &Snapshot, id: &str) -> String {
 /// Hand one action to the connector that owns the entity. Err is what to say.
 fn execute(app: &App, rt: &Handle, i: &Intent, snap: &Snapshot) -> Result<(), String> {
     let name = entity_name(snap, &i.entity_id);
-    let Some(action) = logic::action_for(i, &snap.entities) else { return Err(format!("I can't do that with {name}.")) };
+    let Some(action) = logic::action_for(i, &snap.entities) else {
+        return Err(lex().say("cant_do", &[("name", &name)]));
+    };
     let connector = snap.sources.get(&i.entity_id).and_then(|s| app.connectors.iter().find(|c| c.id() == s));
     let Some(connector) = connector else {
-        return Err(format!("I can't reach whatever controls {name} right now."));
+        return Err(lex().say("cant_reach", &[("name", &name)]));
     };
     rt.block_on(connector.execute(&action)).map(|_| ()).map_err(|e| {
         tracing::warn!(entity = %i.entity_id, action = %i.action, source = connector.id(), "voice: action failed: {e}");
-        format!("{name} didn't respond to that ({}).", e.code().replace('_', " "))
+        lex().say("no_response", &[("name", &name), ("code", &e.code().replace('_', " "))])
     })
 }
 
@@ -561,25 +603,29 @@ fn room_reply(
     heard: &str,
     snap: &Snapshot,
     action: &str,
+    value: Option<f64>,
     room: &str,
-    word: &str,
+    kind: &str,
     ids: &[String],
     started: Instant,
 ) -> Value {
     let mut done = Vec::new();
     let mut failed = Vec::new();
     for id in ids {
-        let i = Intent { action: action.into(), entity_id: id.clone(), value: None, say: String::new() };
+        let i = Intent { action: action.into(), entity_id: id.clone(), value, say: String::new() };
         match execute(app, rt, &i, snap) {
             Ok(()) => done.push(entity_name(snap, id)),
             Err(say) => failed.push(say),
         }
     }
     let say = match (done.is_empty(), failed.as_slice()) {
-        (false, []) => logic::room_confirmation(action, room, word, &done),
+        (false, []) => logic::room_confirmation(action, value, room, kind, &done),
         (true, [one]) => one.clone(),
-        (true, _) => format!("None of the {word}s in the {room} responded. {}", failed[0]),
-        (false, _) => format!("{} {}", logic::room_confirmation(action, room, word, &done), failed.join(" ")),
+        (true, _) => {
+            let none = lex().say("none_responded", &[("kinds", &lex().kind_name(kind, true)), ("room", room)]);
+            format!("{none} {}", failed[0])
+        }
+        (false, _) => format!("{} {}", logic::room_confirmation(action, value, room, kind, &done), failed.join(" ")),
     };
     json!({
         "heard": heard,
@@ -590,7 +636,7 @@ fn room_reply(
         "source": "room",
         "action": action,
         "entity_id": ids.join(", "),
-        "value": null,
+        "value": value,
         "ms": started.elapsed().as_millis() as u64,
     })
 }
@@ -716,16 +762,8 @@ impl LlmError {
 
     fn say(&self) -> String {
         match self {
-            LlmError::NotConfigured => "I only understand simple commands right now, like \"turn off the family room \
-                                        light\", because the language model isn't set up."
-                .into(),
-            LlmError::Unreachable(_) => "I couldn't reach the language model, so I only understand simple commands \
-                                         right now, like \"turn off the family room light\"."
-                .into(),
-            LlmError::TimedOut => "The language model took too long to answer. Try again in a moment.".into(),
-            LlmError::Status(s) => format!("The language model returned an error ({s}). Try again in a moment."),
-            LlmError::Unreadable(_) => "The language model's answer didn't make sense to me. Try saying it another way."
-                .into(),
+            LlmError::Status(s) => lex().say("llm_error", &[("status", &s.to_string())]),
+            other => lex().say(other.code(), &[]),
         }
     }
 

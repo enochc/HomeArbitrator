@@ -181,6 +181,23 @@ async fn a_light_with_no_room_said_uses_the_speakers_room() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_answer_gate_switch() {
+    let (r, _, _, token) = setup().await;
+    let (_, v) = call(&r, &token, "GET", "/v1/voice/gate", None).await;
+    assert_eq!(v["open"], true);
+    let (status, v) = call(&r, &token, "PATCH", "/v1/voice/gate", Some(json!({ "open": false }))).await;
+    assert_eq!((status, v["open"].as_bool()), (StatusCode::OK, Some(false)));
+    // Closed: a question with no rule for it gets "I don't know" without the model.
+    let v = say(&r, &token, "who won the world cup").await;
+    assert_eq!(v["source"], "policy");
+    let (_, v) = call(&r, &token, "PATCH", "/v1/voice/gate", Some(json!({ "open": true }))).await;
+    assert_eq!(v["open"], true);
+    // Open: it goes to the model (none here, so it says why).
+    let v = say(&r, &token, "who won the world cup").await;
+    assert_eq!(v["error"], "llm_not_configured");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rooms_and_facts_text_routes() {
     let (r, _, _, token) = setup().await;
     let (_, v) = call(&r, &token, "GET", "/v1/voice/rooms", None).await;

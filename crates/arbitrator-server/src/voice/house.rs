@@ -300,7 +300,9 @@ impl Default for AnswerRules {
                     small_talk). allow_phrases / deny_phrases: words or phrases; deny wins. The voice log's \
                     \"gate\" field says which rule decided each reply."
                 .into(),
-            general: false,
+            // The user chose to let the model try everything (2026-12-20);
+            // the app's Settings has the switch.
+            general: true,
             allow: ["math", "units", "facts", "small_talk"].map(String::from).to_vec(),
             allow_phrases: Vec::new(),
             // Date arithmetic: it said 23 days from Dec 1 to Christmas.
@@ -409,7 +411,7 @@ mod tests {
 
     #[test]
     fn the_model_only_answers_what_it_knows() {
-        let r = AnswerRules::default();
+        let r = AnswerRules { general: false, ..Default::default() };
         let facts = "Trash day is Tuesday\nThe guest Wi-Fi password is on the fridge";
         for (q, why) in [("what's 17 times 23", "math"), ("what is 15% of 80", "math"), ("what's two plus two", "math"),
             ("how many cups in a gallon", "units"), ("convert 30 celsius to fahrenheit", "units"),
@@ -426,7 +428,7 @@ mod tests {
     #[test]
     fn answer_rules_can_be_adjusted() {
         let facts = "Trash day is Tuesday";
-        let mut r = AnswerRules { allow_phrases: vec!["capital of".into()], ..Default::default() };
+        let mut r = AnswerRules { general: false, allow_phrases: vec!["capital of".into()], ..Default::default() };
         assert_eq!(r.decide("what's the capital of France", facts), (true, "allow: capital of".to_string()));
         r.allow.retain(|c| c != "facts");
         assert!(!r.decide("when is trash day", facts).0);

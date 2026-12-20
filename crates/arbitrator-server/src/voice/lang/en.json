@@ -1,0 +1,264 @@
+{
+  "_about": "Voice vocabulary and spoken replies for one language. Words are matched whole, after lower-casing and turning punctuation into spaces; an entry can be several words. Copy this file to add a language, then point ARB_VOICE_LEXICON at it. Keys left out fall back to English.",
+  "language": "en",
+  "on_off_verbs": [
+    "turn",
+    "switch",
+    "shut"
+  ],
+  "on": [
+    "on"
+  ],
+  "off": [
+    "off"
+  ],
+  "set_verbs": [
+    "set",
+    "make",
+    "change",
+    "turn",
+    "switch",
+    "dim",
+    "brighten",
+    "put"
+  ],
+  "to": [
+    "to"
+  ],
+  "brightness_words": [
+    "dim",
+    "brighten",
+    "brightness",
+    "percent",
+    "bright"
+  ],
+  "temperature_words": [
+    "thermostat",
+    "temperature",
+    "heat",
+    "degrees",
+    "ac",
+    "air"
+  ],
+  "make_it": [
+    "make it"
+  ],
+  "white": [
+    "white"
+  ],
+  "cool_white": [
+    "cool",
+    "cold",
+    "daylight",
+    "bright"
+  ],
+  "colors": {
+    "red": 0,
+    "orange": 30,
+    "yellow": 55,
+    "green": 120,
+    "teal": 170,
+    "cyan": 185,
+    "blue": 235,
+    "purple": 275,
+    "magenta": 300,
+    "pink": 330
+  },
+  "kinds": {
+    "light": [
+      "light",
+      "lights",
+      "lamp",
+      "lamps"
+    ],
+    "fan": [
+      "fan",
+      "fans"
+    ],
+    "climate": [
+      "thermostat",
+      "heat",
+      "temperature"
+    ]
+  },
+  "kind_names": {
+    "light": [
+      "light",
+      "lights"
+    ],
+    "fan": [
+      "fan",
+      "fans"
+    ],
+    "climate": [
+      "thermostat",
+      "thermostats"
+    ]
+  },
+  "automation_words": [
+    "automation",
+    "automations",
+    "routine",
+    "routines"
+  ],
+  "places": [
+    "kitchen",
+    "bedroom",
+    "bedrooms",
+    "bathroom",
+    "office",
+    "garage",
+    "porch",
+    "patio",
+    "deck",
+    "yard",
+    "backyard",
+    "frontyard",
+    "garden",
+    "driveway",
+    "living",
+    "dining",
+    "family",
+    "basement",
+    "attic",
+    "loft",
+    "hallway",
+    "hall",
+    "den",
+    "study",
+    "nursery",
+    "guest",
+    "master",
+    "laundry",
+    "pantry",
+    "closet",
+    "foyer",
+    "entry",
+    "entryway",
+    "mudroom",
+    "theater",
+    "media",
+    "pool",
+    "upstairs",
+    "downstairs",
+    "outdoor",
+    "outside"
+  ],
+  "outdoor_places": [
+    "outside",
+    "outdoor",
+    "yard",
+    "backyard",
+    "frontyard",
+    "garden",
+    "patio",
+    "deck",
+    "driveway",
+    "porch",
+    "pool"
+  ],
+  "room_words": [
+    "room"
+  ],
+  "question_starts": [
+    "what",
+    "whats",
+    "who",
+    "whos",
+    "when",
+    "where",
+    "why",
+    "how",
+    "hows",
+    "is",
+    "are",
+    "does",
+    "do",
+    "did",
+    "which",
+    "whose"
+  ],
+  "request_starts": [
+    "can you",
+    "could you",
+    "will you",
+    "would you"
+  ],
+  "own_room": [
+    "what room am i",
+    "which room am i",
+    "where am i",
+    "what floor am i",
+    "which floor am i"
+  ],
+  "hints": {
+    "climate": [
+      "temp",
+      "warm",
+      "cool",
+      "cold",
+      "hot",
+      "heat",
+      "degree",
+      "thermostat",
+      "air",
+      "chilly",
+      "freezing"
+    ],
+    "lock": [
+      "lock",
+      "door",
+      "deadbolt"
+    ],
+    "cover": [
+      "open",
+      "close",
+      "shut",
+      "garage",
+      "shade",
+      "blind",
+      "curtain",
+      "door"
+    ]
+  },
+  "say": {
+    "turn_on": "Turning on {name}.",
+    "turn_off": "Turning off {name}.",
+    "toggle": "Toggling {name}.",
+    "trigger": "Running {name}.",
+    "set_brightness": "Setting {name} to {value} percent.",
+    "set_temperature": "Setting {name} to {value} degrees.",
+    "set_volume": "Setting {name} volume to {value}.",
+    "set_color": "Setting {name} to {color}.",
+    "set_color_temp_warm": "Setting {name} to warm white.",
+    "set_color_temp_cool": "Setting {name} to cool white.",
+    "open": "Opening {name}.",
+    "close": "Closing {name}.",
+    "lock": "Locking {name}.",
+    "unlock": "Unlocking {name}.",
+    "okay": "Okay.",
+    "that_color": "that color",
+    "group": "{count} {kinds}",
+    "group_in_room": "{count} {kinds} in the {room}",
+    "not_sure": "I'm not sure.",
+    "no_such_device": "I couldn't find that device.",
+    "which_device": "Sorry, I'm not sure which device you meant.",
+    "no_match": "Sorry, I couldn't match that to a device.",
+    "cant_do": "I can't do that with {name}.",
+    "cant_reach": "I can't reach whatever controls {name} right now.",
+    "no_response": "{name} didn't respond to that ({code}).",
+    "none_responded": "None of the {kinds} in the {room} responded.",
+    "none_there": "I don't see a {kind} in the {room} that I can control.",
+    "no_room": "I'm not sure which {kind} you mean, and I don't know which room you're in. Try saying the room, like \"turn off the family room {kind}\".",
+    "llm_not_configured": "I only understand simple commands right now, like \"turn off the family room light\", because the language model isn't set up.",
+    "llm_unreachable": "I couldn't reach the language model, so I only understand simple commands right now, like \"turn off the family room light\".",
+    "llm_timeout": "The language model took too long to answer. Try again in a moment.",
+    "llm_error": "The language model returned an error ({status}). Try again in a moment.",
+    "llm_unreadable": "The language model's answer didn't make sense to me. Try saying it another way.",
+    "own_room": "You're in the {room}.",
+    "own_room_floor": "You're in the {room}, on the {floor}.",
+    "own_room_reported": "Your phone says you're in the {room}.",
+    "own_room_unknown": "I don't know which room you're in. Your phone hasn't reported a room.",
+    "in_room": "{text} in the {room}"
+  }
+}
