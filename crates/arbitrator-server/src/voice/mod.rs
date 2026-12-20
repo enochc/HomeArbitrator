@@ -84,8 +84,9 @@ pub struct VoiceConfig {
     pub weather_entity: Option<String>,
     /// Keep the LLM warm in the background.
     pub keep_warm: bool,
-    /// MeatHandler's BLE room presence, for `GET /v1/presence`.
-    pub presence: Option<crate::presence::PresenceSource>,
+    /// The house-wide Home Assistant sensor room presence writes ("Current
+    /// Room"); each person also gets `sensor.homevoice_room_<name>`.
+    pub presence_entity: String,
     /// The Alexa skill endpoint, `POST /v1/alexa` (alexa/mod.rs).
     pub alexa: Option<crate::alexa::AlexaConfig>,
 }
@@ -192,6 +193,10 @@ struct VoiceRequest {
     /// The room the phone thinks it's in, if any.
     #[serde(default)]
     room: Option<String>,
+    /// The phone's presence beacon: without a room, the room presence puts
+    /// that phone in is used.
+    #[serde(default)]
+    beacon: Option<String>,
 }
 
 async fn handle(State(app): State<Arc<App>>, body: Result<Json<VoiceRequest>, JsonRejection>) -> Response {
@@ -200,7 +205,11 @@ async fn handle(State(app): State<Arc<App>>, body: Result<Json<VoiceRequest>, Js
     if text.is_empty() || text.len() > 500 {
         return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
     }
-    let room = req.room.map(|r| r.trim().to_string()).filter(|r| !r.is_empty() && r.len() <= 60);
+    let room = req
+        .room
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty() && r.len() <= 60)
+        .or_else(|| req.beacon.as_deref().and_then(|b| crate::presence::room_for(&app, b)));
     let rt = Handle::current();
     match tokio::task::spawn_blocking(move || run(&app, &rt, &text, room.as_deref())).await {
         Ok(body) => Json(body).into_response(),
@@ -645,7 +654,7 @@ fn room_reply(
 
 /// Any Home Assistant REST call: (status, body). An error status is returned,
 /// not an Err, so callers can explain it.
-fn ha(v: &Voice, method: &str, path: &str, body: Option<&Value>) -> anyhow::Result<(u16, String)> {
+pub(crate) fn ha(v: &Voice, method: &str, path: &str, body: Option<&Value>) -> anyhow::Result<(u16, String)> {
     let Some(h) = &v.cfg.ha else { anyhow::bail!("Home Assistant is not configured (ARB_HA_URL, ARB_HA_TOKEN)") };
     let req = ureq::request(method, &format!("{}{path}", h.url.trim_end_matches('/')))
         .timeout(Duration::from_secs(15))

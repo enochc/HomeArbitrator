@@ -54,7 +54,7 @@ export struct ScannerItem {
     fresh: bool,
 }
 
-// One scanner's last report to MeatHandler.
+// One scanner's last report.
 export struct ScannerStatusItem {
     room: string,
     ago-s: int,
@@ -162,7 +162,7 @@ export global Labels {
 
     public pure function presence-note(code: string) -> string {
         if code == "" { return ""; }
-        if code == "presence_off" { return @tr("Room presence isn't set up on the server. Add ARB_MEATHANDLER_URL and ARB_MEATHANDLER_TOKEN to Arbitrator's env, or re-run scripts/arbitrator-deploy.sh."); }
+        if code == "presence_off" { return @tr("This server still asks MeatHandler for room presence and it isn't set up. Update Arbitrator on the Pi with scripts/arbitrator-deploy.sh."); }
         if code == "server_outdated" { return @tr("The server is older than this app. Update Arbitrator on the Pi with scripts/arbitrator-deploy.sh."); }
         if code == "source_unreachable" { return @tr("Arbitrator can't reach MeatHandler, which tracks the room scanners."); }
         if code == "auth_failed" { return @tr("MeatHandler didn't accept Arbitrator's token (ARB_MEATHANDLER_TOKEN should match MH_VOICE_TOKEN)."); }
@@ -574,11 +574,11 @@ export component PersonCard inherits Rectangle {
                 font-size: 15px;
             }
         }
-        // An older MeatHandler sends names and rooms only, with no beacon.
+        // An older server may send names and rooms only, with no beacon.
         if person.beacon != "" && !root.confirming && !root.renaming: HorizontalLayout {
             spacing: 8px;
             Text {
-                text: person.heard-s < 0 ? @tr("Not heard since MeatHandler started") : @tr("Last seen {}", Labels.ago(person.heard-s));
+                text: person.heard-s < 0 ? @tr("Not heard since the server started") : @tr("Last seen {}", Labels.ago(person.heard-s));
                 color: Theme.muted;
                 font-size: 12px;
                 horizontal-stretch: 1;

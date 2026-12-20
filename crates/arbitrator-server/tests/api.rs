@@ -232,103 +232,92 @@ async fn facts_round_trip_and_have_a_limit() {
 }
 
 #[tokio::test]
-async fn presence_is_off_without_meathandler() {
-    let (app, _, _, token) = setup();
-    let r = app.oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap();
-    assert_eq!(r.status(), StatusCode::NOT_FOUND);
-    let e: arbitrator_api::ApiError = body(r).await;
-    assert_eq!(e.code, "presence_off");
-}
+async fn scanners_place_phones_and_only_names_are_saved() {
+    let (r, app, _, token) = setup();
+    let post = |path: &str, v: serde_json::Value| r.clone().oneshot(json_req("POST", path, &token, v));
 
-#[tokio::test]
-async fn presence_comes_from_meathandler() {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let served = std::thread::spawn(move || {
-        let (mut s, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 2048];
-        let n = s.read(&mut buf).unwrap();
-        let body = r#"{"people":[{"beacon":"1111-2222","person":"Enoch","room":"Office","last_heard_s":2,"scanners":[{"room":"Office","rssi":-55.0,"age_s":2,"fresh":true}]}]}"#;
-        write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-        String::from_utf8_lossy(&buf[..n]).to_string()
-    });
-    let conn = db::open_in_memory().unwrap();
-    let token = clients::add_client(&conn, "test", 0).unwrap();
-    let voice = arbitrator_server::voice::VoiceConfig {
-        presence: Some(arbitrator_server::presence::PresenceSource { url, token: "mh-secret".into() }),
-        ..Default::default()
-    };
-    let app = App::new(conn, vec![], 30, voice).unwrap();
-    let r = router(app).oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
-    let p: arbitrator_api::Presence = body(r).await;
+    let res = post("/v1/presence/register", serde_json::json!({ "beacon": "1111-2222", "person": "Enoch" })).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = post("/v1/presence/report", serde_json::json!({ "room": "Office", "beacon": "1111-2222", "rssi": -55.0 }))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let rep: serde_json::Value = body(res).await;
+    assert_eq!(rep["room"], "Office");
+    assert_eq!(rep["changed"], true);
+    assert_eq!(rep["person"], "Enoch");
+
+    let p: arbitrator_api::Presence = body(r.clone().oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap()).await;
+    assert_eq!(p.people.len(), 1);
     assert_eq!(p.people[0].name.as_deref(), Some("Enoch"));
+    assert_eq!(p.people[0].room.as_deref(), Some("Office"));
     assert_eq!(p.people[0].scanners[0].rssi, -55.0);
-    let request = served.join().unwrap();
-    assert!(request.starts_with("GET /api/voice/presence?all=1 "));
-    assert!(request.to_lowercase().contains("authorization: bearer mh-secret"));
-}
+    assert_eq!(p.scanners[0].room, "Office");
+    assert_eq!(p.changes[0].to.as_deref(), Some("Office"));
 
-#[tokio::test]
-async fn phone_motion_is_passed_on_to_meathandler() {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let served = std::thread::spawn(move || {
-        let (mut s, _) = listener.accept().unwrap();
-        let mut got = Vec::new();
-        let mut buf = [0u8; 2048];
-        // Headers and the small body may arrive in separate reads.
-        while !String::from_utf8_lossy(&got).contains("climb_m") {
-            let n = s.read(&mut buf).unwrap();
-            if n == 0 {
-                break;
-            }
-            got.extend_from_slice(&buf[..n]);
-        }
-        let body = r#"{"ok":true}"#;
-        write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-        String::from_utf8_lossy(&got).to_string()
-    });
-    let conn = db::open_in_memory().unwrap();
-    let token = clients::add_client(&conn, "test", 0).unwrap();
-    let voice = arbitrator_server::voice::VoiceConfig {
-        presence: Some(arbitrator_server::presence::PresenceSource { url, token: "mh-secret".into() }),
-        ..Default::default()
-    };
-    let r = router(App::new(conn, vec![], 30, voice).unwrap());
-    let res = r
-        .clone()
-        .oneshot(json_req("POST", "/v1/presence/motion", &token, serde_json::json!({ "beacon": "1-2", "moving": true, "climb_m": 2.5 })))
+    // The older phone app's one-phone view.
+    let one: serde_json::Value =
+        body(r.clone().oneshot(req("GET", "/v1/presence/phone?beacon=1111-2222", Some(&token))).await.unwrap()).await;
+    assert_eq!(one["room"], "Office");
+    assert_eq!(one["occupants"]["Enoch"], "Office");
+
+    // Sitting still, then "I'm here" and a hand-set name.
+    let res = post("/v1/presence/motion", serde_json::json!({ "beacon": "1111-2222", "moving": false, "climb_m": 0.5 }))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    let request = served.join().unwrap();
-    assert!(request.starts_with("POST /api/voice/presence/motion "));
-    assert!(request.to_lowercase().contains("authorization: bearer mh-secret"));
-    assert!(request.contains(r#""climb_m":2.5"#) && request.contains(r#""moving":true"#));
+    let res = post("/v1/presence/room", serde_json::json!({ "beacon": "1111-2222", "room": "Loft" })).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = post("/v1/presence/name", serde_json::json!({ "beacon": "1111-2222", "name": "Dad" })).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let p: arbitrator_api::Presence = body(r.clone().oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap()).await;
+    assert_eq!(p.people[0].name.as_deref(), Some("Dad"));
+    assert_eq!(p.people[0].room.as_deref(), Some("Loft"));
 
+    let saved = app.db(|c| arbitrator_core::phones::list(c)).await.unwrap();
+    assert_eq!(saved, vec![arbitrator_core::phones::Phone { beacon: "1111-2222".into(), name: "Dad".into(), custom: true }]);
+
+    let res = post("/v1/presence/forget", serde_json::json!({ "beacon": "1111-2222" })).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(app.db(|c| arbitrator_core::phones::list(c)).await.unwrap().is_empty());
+    let p: arbitrator_api::Presence = body(r.clone().oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap()).await;
+    assert!(p.people.is_empty());
+}
+
+#[tokio::test]
+async fn saved_names_come_back_after_a_restart() {
+    let conn = db::open_in_memory().unwrap();
+    let token = clients::add_client(&conn, "test", 0).unwrap();
+    let phone = arbitrator_core::phones::Phone { beacon: "1111-2222".into(), name: "Enoch".into(), custom: false };
+    arbitrator_core::phones::save(&conn, &phone, 0).unwrap();
+    let r = router(App::new(conn, vec![], 30, Default::default()).unwrap());
+    let p: arbitrator_api::Presence = body(r.oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap()).await;
+    assert_eq!(p.people[0].name.as_deref(), Some("Enoch"));
+    assert_eq!(p.people[0].room, None, "rooms are never saved");
+    assert_eq!(p.people[0].last_heard_s, None);
+}
+
+#[tokio::test]
+async fn presence_rejects_bad_reports() {
+    let (r, _, _, token) = setup();
+    let bad = [
+        ("/v1/presence/report", serde_json::json!({ "room": " ", "beacon": "1-2", "rssi": -50.0 })),
+        ("/v1/presence/report", serde_json::json!({ "room": "Office", "beacon": "1-2", "rssi": 1e9 })),
+        ("/v1/presence/register", serde_json::json!({ "beacon": " ", "person": "Enoch" })),
+        ("/v1/presence/forget", serde_json::json!({ "beacon": "  " })),
+        ("/v1/presence/name", serde_json::json!({ "beacon": "1-2", "name": "x".repeat(41) })),
+        ("/v1/presence/motion", serde_json::json!({ "beacon": "1-2", "moving": true, "climb_m": 500.0 })),
+        ("/v1/presence/room", serde_json::json!({ "beacon": "1-2", "room": " " })),
+    ];
+    for (path, v) in bad {
+        let res = r.clone().oneshot(json_req("POST", path, &token, v)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{path}");
+    }
     let res = r
-        .clone()
-        .oneshot(json_req("POST", "/v1/presence/register", &token, serde_json::json!({ "beacon": "1-2", "person": " " })))
+        .oneshot(json_req("POST", "/v1/presence/name", &token, serde_json::json!({ "beacon": "9-9", "name": "Nobody" })))
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-
-    let res = r
-        .clone()
-        .oneshot(json_req("POST", "/v1/presence/forget", &token, serde_json::json!({ "beacon": "  " })))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-
-    let long = "x".repeat(41);
-    let res = r
-        .oneshot(json_req("POST", "/v1/presence/name", &token, serde_json::json!({ "beacon": "1-2", "name": long })))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

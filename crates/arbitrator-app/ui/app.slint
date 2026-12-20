@@ -1450,8 +1450,8 @@ export component AppWindow inherits Window {
                         }
                         if root.presence-note == "" || root.scanners.length > 0: Text {
                             text: root.scanners.length == 0
-                                ? @tr("No scanner has reported since MeatHandler started. A scanner reports only while it hears a HomeVoice phone.")
-                                : @tr("A scanner missing here has not reached MeatHandler since it started.");
+                                ? @tr("No scanner has reported since the server started. A scanner reports only while it hears a HomeVoice phone.")
+                                : @tr("A scanner missing here has not reported since the server started.");
                             color: Theme.muted;
                             font-size: 12px;
                             wrap: word-wrap;

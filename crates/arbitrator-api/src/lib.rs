@@ -244,12 +244,13 @@ pub struct DevicePair {
 }
 
 /// `GET /v1/presence`: who is in which room, from the BLE room scanners.
-/// MeatHandler tracks presence for now; Arbitrator passes its view through.
+/// Rooms and last heard times are kept in memory only, so they start empty
+/// after the server restarts; phone names are saved.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Presence {
     pub people: Vec<PersonPresence>,
-    /// Every scanner that has reported since MeatHandler started, by room
-    /// name. A scanner that is missing here has never reached MeatHandler.
+    /// Every scanner that has reported since the server started, by room
+    /// name. A scanner that is missing here hasn't reported since then.
     #[serde(default)]
     pub scanners: Vec<ScannerStatus>,
     /// Recent room changes, newest first.
@@ -288,7 +289,7 @@ pub struct ScannerStatus {
     pub room: String,
     /// Seconds since its last report.
     pub last_report_s: u64,
-    /// Reports since MeatHandler started.
+    /// Reports since the server started.
     pub reports: u64,
     /// The phone in that last report, and its person when known.
     #[serde(default)]
@@ -365,7 +366,7 @@ pub mod codes {
     pub const UNKNOWN_ENTITY: &str = "unknown_entity";
     pub const SAME_DEVICE: &str = "same_device";
     pub const SAME_ROOM: &str = "same_room";
-    /// `GET /v1/presence` with no presence source configured.
+    /// `GET /v1/presence` on an older server with no presence source set up.
     pub const PRESENCE_OFF: &str = "presence_off";
 }
 

@@ -18,7 +18,7 @@ Arbitrator is gradually taking over from MeatHandler.
 | **MeatHandler** | MeatHandler Pi | [meatpi](https://github.com/enochc/meatpi) `meathandler-server/` | In use. TLS front, today's voice route, car data |
 | **Voice LLM** (llama-server) | NXP EVK | `homevoice/evk/`, `scripts/llm-build.sh` | In use |
 | **HomeVoice app** | Android phone | `homevoice/app/` | In use. Push-to-talk, widget, room detection |
-| **BLE room scanners** | MeatHandler Pi and Pi Zeros | `homevoice/pi-ble/` | In use. Post sightings to MeatHandler |
+| **BLE room scanners** | NanoC6 boards and Pi Zeros | `homevoice/nanoc6-ble/`, `homevoice/pi-ble/` | In use. Post sightings to MeatHandler, which passes them to Arbitrator |
 | **Arbitrator app** (Slint) | Desktop now, Android in M5 | `crates/arbitrator-app` | Desktop in M4: rooms, devices and controls |
 
 ### How they connect today
@@ -98,10 +98,11 @@ Slint app, HomeVoice --HTTPS--> MeatHandler --/v1/*--> Arbitrator (loopback)
 | `scripts/llm-build.sh` | Builds llama.cpp (llama-server, llama-bench) for the EVK or this machine and fetches the model. See [The voice LLM](#the-voice-llm). |
 | `homevoice/` | HomeVoice: the Android app, the EVK LLM app and the BLE scanners (Kotlin, Gradle, Python). See [homevoice/README.md](homevoice/README.md). |
 
-Voice runs here now. `automations.rs` and `presence.rs` (the BLE room
-scanners) still run inside MeatHandler in the
-[meatpi](https://github.com/enochc/meatpi) repo; MeatHandler looks up the
-phone's room before it forwards a voice command.
+Voice and room presence run here now. Automations still run inside
+MeatHandler in the [meatpi](https://github.com/enochc/meatpi) repo.
+MeatHandler fronts Arbitrator with TLS and passes the scanners' and the old
+phone app's `/api/voice/presence` routes on to `/v1/presence/*`, so neither
+needed changing.
 
 ## Running it
 
@@ -144,10 +145,16 @@ ever read from the environment.
 | `PATCH /v1/houses/{id}` | bearer | Rename a house |
 | `GET`, `PUT /v1/facts` | bearer | House facts as a list, `{"facts": [...]}`, 4000 characters at most in all |
 | `GET /v1/push/traffic` | bearer | What each push subscription has received since the service started, per entity, busiest first: `received`, `bytes`, `kept` (written), `dropped` (unwanted domain, or only unkept attributes changed), `last_at`. The busiest entities of each hour are also logged as `push traffic, last hour`. |
-| `GET /v1/presence` | bearer | Who is in which room, from the BLE room scanners: `people`, each with `name`, `beacon`, `room`, `last_heard_s` and `scanners` (`room`, `rssi`, `age_s`, `fresh`, strongest first). MeatHandler still tracks presence, so this asks it once per request (`ARB_MEATHANDLER_URL`, `ARB_MEATHANDLER_TOKEN`; `presence_off` when unset). An older MeatHandler gives names and rooms only. |
-| `POST /v1/presence/forget` | bearer | `{"beacon": "..."}`. Drops a phone from the presence list (name, room, recent moves), such as one left over from an old app install. A phone that is still around comes back the next time a scanner hears it. Needs a MeatHandler with `/api/voice/presence/forget`; an older one answers `source_error`. `204` |
-| `POST /v1/presence/name` | bearer | `{"beacon": "...", "name": "..."}` (name up to 40 characters). Renames a phone by hand; the name sticks over the one the phone registers. An empty name hands naming back to the phone. Phone names are the only presence data MeatHandler saves. `204` |
-| `POST /v1/voice` | bearer | `{"text": "...", "room": "..."}`. Runs the voice pipeline and answers with what MeatHandler's `/api/voice` did: `heard`, `room`, `ok`, `say`, `can_refresh`, `source`, `action`, `entity_id`, `value`, `gate`, `ms` |
+| `GET /v1/presence` | bearer | Who is in which room, from the BLE room scanners: `people`, each with `name`, `beacon`, `room`, `last_heard_s` and `scanners` (`room`, `rssi`, `age_s`, `fresh`, strongest first), plus `scanners` (each scanner's last report) and `changes` (the last 30 moves). Rooms and last heard times are memory only and start empty after a restart; phone names are saved. |
+| `POST /v1/presence/report` | bearer | A scanner heard a phone: `{"room": "Office", "beacon": "7a3f-19b2", "rssi": -60, "offset": 0}`. Answers the phone's `room` now and whether it `changed`. Room changes go to Home Assistant as `sensor.homevoice_room_<person>` and `ARB_PRESENCE_ENTITY` (default `sensor.homevoice_room`). The scanners' old MeatHandler route lands here. |
+| `POST /v1/presence/register` | bearer | `{"beacon": "...", "person": "..."}`: this phone is this person. A name set by hand stays. `204` |
+| `POST /v1/presence/motion` | bearer | `{"beacon": "...", "moving": true, "climb_m": 2.5}`: the phone is walking or still (`null`: can't tell) and how far it has climbed. A still phone keeps its room; a walk without stairs stays on its floor. `204` |
+| `POST /v1/presence/away` | bearer | `{"beacon": "..."}`: the phone left home Wi-Fi. `204` |
+| `POST /v1/presence/room` | bearer | `{"beacon": "...", "room": "..."}`: "I'm here", past what the scanners say. `204` |
+| `GET /v1/presence/phone` | bearer | `?beacon=...[&person=...]`: one phone's room and readings in MeatHandler's old shape, for the old phone app. |
+| `POST /v1/presence/forget` | bearer | `{"beacon": "..."}`. Drops a phone from the presence list (name, room, recent moves), such as one left over from an old app install. A phone that is still around comes back the next time a scanner hears it. Its saved name goes too. `204` |
+| `POST /v1/presence/name` | bearer | `{"beacon": "...", "name": "..."}` (name up to 40 characters). Renames a phone by hand; the name sticks over the one the phone registers. An empty name hands naming back to the phone. Saved in the `phones` table, the only presence data kept on disk. `404` for an unknown phone, else `204` |
+| `POST /v1/voice` | bearer | `{"text": "...", "room": "...", "beacon": "..."}` (without a room, the room presence puts `beacon` in). Runs the voice pipeline and answers with what MeatHandler's `/api/voice` did: `heard`, `room`, `ok`, `say`, `can_refresh`, `source`, `action`, `entity_id`, `value`, `gate`, `ms` |
 | `POST /v1/voice/refresh` | bearer | Refresh every source, then warm the model if the device list changed. `devices`, `added`, `removed`, `warmed` |
 | `GET /v1/voice/rooms` | bearer | Room names, `{"rooms": [...]}` |
 | `GET`, `PUT /v1/voice/facts` | bearer | The same facts as one text, a fact per line, for the phone's editor |
@@ -341,8 +348,8 @@ same screens as the desktop. Kotlin does only what needs Android:
 - Room presence: `BleBeaconService.kt` advertises this phone's beacon while
   on home Wi-Fi, `MotionWatcher.kt` and `StairTracker.kt` report walking and
   stairs. They report to Arbitrator (`POST /v1/presence/register`, `/motion`,
-  `/away`), which passes them on to MeatHandler, so the phone needs only its
-  Arbitrator token. The beacon keeps the old app's UUID, so the scanners need
+  `/away`), which tracks rooms itself, so the phone needs only its Arbitrator
+  token. The beacon keeps the old app's UUID, so the scanners need
   no change, but a new install has a new beacon id.
 - `PttWidget.kt`: the home screen push-to-talk button. It opens the app
   listening and shows the last reply.
