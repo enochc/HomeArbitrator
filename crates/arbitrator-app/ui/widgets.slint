@@ -575,7 +575,7 @@ export component PersonCard inherits Rectangle {
         if person.beacon != "" && !root.confirming: HorizontalLayout {
             spacing: 8px;
             Text {
-                text: person.heard-s < 0 ? @tr("Last seen: unknown") : @tr("Last seen {}", Labels.ago(person.heard-s));
+                text: person.heard-s < 0 ? @tr("Not heard since MeatHandler started") : @tr("Last seen {}", Labels.ago(person.heard-s));
                 color: Theme.muted;
                 font-size: 12px;
                 horizontal-stretch: 1;
