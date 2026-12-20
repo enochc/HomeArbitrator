@@ -175,6 +175,14 @@ pub fn presence() -> Presence {
                 last_heard_s: Some(9),
                 scanners: vec![sc("Office", -66.0, 9)],
             },
+            // Left over from an earlier install of the app.
+            PersonPresence {
+                beacon: "3f4a-5b6c".into(),
+                name: Some("Alex".into()),
+                room: None,
+                last_heard_s: Some(9 * 86_400),
+                scanners: vec![],
+            },
         ],
         scanners: vec![
             ScannerStatus { room: "Bedroom".into(), last_report_s: 140, reports: 3120, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), rssi: -91.0 },

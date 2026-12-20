@@ -8,7 +8,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use arbitrator_api::{codes, PersonPresence, Presence, PresenceRoom, RoomChange, ScannerReading, ScannerStatus};
+use arbitrator_api::{codes, PersonPresence, Presence, PresenceForget, PresenceRoom, RoomChange, ScannerReading, ScannerStatus};
 use axum::{
     extract::{rejection::JsonRejection, State},
     http::StatusCode,
@@ -58,6 +58,19 @@ pub async fn post_room(State(app): State<Arc<App>>, body: Result<Json<PresenceRo
         Ok(Err(code)) => error(StatusCode::BAD_GATEWAY, code),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, codes::INTERNAL),
     }
+}
+
+/// `POST /v1/presence/forget {beacon}`: drop a stale phone from the list
+/// (MeatHandler's `POST /api/voice/presence/forget`). Answers `204`.
+pub async fn post_forget(State(app): State<Arc<App>>, body: Result<Json<PresenceForget>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if req.beacon.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    forward(app, "forget", serde_json::json!({ "beacon": req.beacon.trim() })).await
 }
 
 // ---------- The phone's own reports ----------

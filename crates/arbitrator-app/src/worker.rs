@@ -45,6 +45,8 @@ pub enum Command {
     SetLevels(Vec<(i64, i64)>),
     /// Put a person in a room by hand, then refresh presence.
     SetPresenceRoom { beacon: String, room: String },
+    /// Drop a stale phone from the People list.
+    ForgetPerson { beacon: String },
     /// A push-to-talk command. Runs on its own thread, so a slow LLM answer
     /// never holds up a tap on a light. With `person` set, the scanners'
     /// room for that person goes along (one small presence request).
@@ -180,6 +182,15 @@ impl Worker {
                         },
                         Command::SetPresenceRoom { beacon, room } => match &client {
                             Some(c) => c.set_presence_room(&beacon, &room).map(|_| {
+                                let started = Instant::now();
+                                let result = c.presence().map_err(|e| (e.code, e.detail));
+                                let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                                emit(Event::Presence { result, latency_ms });
+                            }),
+                            None => Err(no_server()),
+                        },
+                        Command::ForgetPerson { beacon } => match &client {
+                            Some(c) => c.forget_person(&beacon).map(|_| {
                                 let started = Instant::now();
                                 let result = c.presence().map_err(|e| (e.code, e.detail));
                                 let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;

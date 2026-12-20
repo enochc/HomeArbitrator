@@ -156,7 +156,8 @@ export global Labels {
     public pure function ago(s: int) -> string {
         if s < 60 { return @tr("{} s ago", s); }
         if s < 3600 { return @tr("{} min ago", Math.floor(s / 60)); }
-        return @tr("{} h ago", Math.floor(s / 3600));
+        if s < 172800 { return @tr("{} h ago", Math.floor(s / 3600)); }
+        return @tr("{} days ago", Math.floor(s / 86400));
     }
 
     public pure function presence-note(code: string) -> string {
@@ -540,6 +541,14 @@ export component PersonCard inherits Rectangle {
     in property <bool> busy;
     // "This person is in this room": fixes a wrong room or floor by hand.
     callback here(string, string);
+    // Drop a phone that is no longer around, such as one from an old install.
+    callback forget(string);
+    // Remove was pressed once; the card asks before it removes the phone.
+    property <bool> confirming;
+    // Unheard for 10 minutes, or never: likely an old install or a phone
+    // that left. Only these offer Remove, so a live phone isn't removed by a
+    // slip (it would come back at the next scanner report anyway).
+    property <bool> stale: person.beacon != "" && (person.heard-s < 0 || person.heard-s >= 600);
     background: Theme.surface-alt;
     border-radius: 10px;
     height: card.preferred-height;
@@ -563,10 +572,91 @@ export component PersonCard inherits Rectangle {
             }
         }
         // An older MeatHandler sends names and rooms only, with no beacon.
-        if person.beacon != "": Text {
-            text: person.heard-s < 0 ? @tr("Not heard since MeatHandler started") : @tr("Last heard {}", Labels.ago(person.heard-s));
-            color: Theme.muted;
-            font-size: 12px;
+        if person.beacon != "" && !root.confirming: HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: person.heard-s < 0 ? @tr("Last seen: unknown") : @tr("Last seen {}", Labels.ago(person.heard-s));
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            if root.stale: Rectangle {
+                width: remove-label.preferred-width + 20px;
+                height: 24px;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: remove-touch.has-hover ? Theme.danger : Theme.border;
+                background: remove-touch.pressed ? Theme.border : transparent;
+                opacity: root.busy ? 0.5 : 1;
+                remove-label := Text {
+                    text: @tr("Remove");
+                    color: Theme.danger;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                remove-touch := TouchArea {
+                    enabled: !root.busy;
+                    clicked => { root.confirming = true; }
+                }
+            }
+        }
+        if root.confirming: HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: @tr("Remove this phone from the list? If it is still around, it comes back the next time a scanner hears it.");
+                color: Theme.text;
+                font-size: 12px;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: yes-label.preferred-width + 20px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: yes-touch.pressed ? Theme.danger.darker(20%) : Theme.danger;
+                    opacity: root.busy ? 0.5 : 1;
+                    yes-label := Text {
+                        text: @tr("Remove");
+                        color: white;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    yes-touch := TouchArea {
+                        enabled: !root.busy;
+                        clicked => {
+                            root.confirming = false;
+                            root.forget(person.beacon);
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: no-label.preferred-width + 20px;
+                    height: 24px;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: no-touch.has-hover ? Theme.accent : Theme.border;
+                    background: no-touch.pressed ? Theme.border : transparent;
+                    no-label := Text {
+                        text: @tr("Cancel");
+                        color: Theme.accent;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    no-touch := TouchArea {
+                        clicked => { root.confirming = false; }
+                    }
+                }
+            }
         }
         if person.margin-text != "": Text {
             text: person.margin-text;
