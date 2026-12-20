@@ -319,6 +319,31 @@ pub fn room_command(text: &str, speaker_room: Option<&str>, rooms: &[RoomName], 
     RoomCommand::Act { action: action.into(), room: room.name.to_string(), word, ids }
 }
 
+/// "What room am I in", "where am I", "which floor am I on": answered from
+/// the room the phone sent, never the model's guess.
+pub fn asks_own_room(text: &str) -> bool {
+    let t = normalize(text);
+    [" what room am i ", " which room am i ", " where am i ", " what floor am i ", " which floor am i "]
+        .iter()
+        .any(|p| t.contains(p))
+}
+
+/// The answer to [asks_own_room], with the floor when the room has one.
+pub fn own_room_answer(speaker_room: Option<&str>, rooms: &[(String, Vec<String>, Option<String>)]) -> String {
+    let Some(said) = speaker_room else {
+        return "I don't know which room you're in. Your phone hasn't reported a room.".into();
+    };
+    let s = normalize(said);
+    let found = rooms.iter().find(|(name, aliases, _)| {
+        std::iter::once(name).chain(aliases).any(|n| normalize(n) == s)
+    });
+    match found {
+        Some((name, _, Some(floor))) => format!("You're in the {name}, on the {floor}."),
+        Some((name, _, None)) => format!("You're in the {name}."),
+        None => format!("Your phone says you're in the {}.", said.trim()),
+    }
+}
+
 /// What to say after acting on a room. `done` are the names that worked.
 pub fn room_confirmation(action: &str, room: &str, word: &str, done: &[String]) -> String {
     let verb = if action == "turn_on" { "on" } else { "off" };
@@ -754,6 +779,22 @@ mod tests {
         assert_eq!(room_confirmation("turn_off", "Family Room", "light", &["A".into(), "B".into()]),
                    "Turning off 2 lights in the Family Room.");
         assert_eq!(room_confirmation("turn_on", "Loft", "light", &["Loft Fan Light".into()]), "Turning on Loft Fan Light.");
+    }
+
+    #[test]
+    fn where_am_i_comes_from_the_phone() {
+        assert!(asks_own_room("What room am I in?"));
+        assert!(asks_own_room("where am I"));
+        assert!(asks_own_room("which floor am I on"));
+        assert!(!asks_own_room("where is the remote"));
+        let rooms = vec![
+            ("Family Room".to_string(), vec!["Living Room".to_string()], Some("Main Floor".to_string())),
+            ("Loft".to_string(), vec![], None),
+        ];
+        assert_eq!(own_room_answer(Some("living room"), &rooms), "You're in the Family Room, on the Main Floor.");
+        assert_eq!(own_room_answer(Some("Loft"), &rooms), "You're in the Loft.");
+        assert_eq!(own_room_answer(Some("Garage"), &rooms), "Your phone says you're in the Garage.");
+        assert!(own_room_answer(None, &rooms).starts_with("I don't know which room"));
     }
 
     #[test]

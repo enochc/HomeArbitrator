@@ -6,7 +6,8 @@
 //! 1. Memory ("remember that ..."), clock, sun and weather questions are
 //!    answered directly. The sun comes from `sun.sun` in the database (pushed
 //!    by Home Assistant), the forecast from Home Assistant's REST API.
-//! 2. Questions about a device's state ("is the porch light on") are answered
+//! 2. "What room am I in" is answered from the room the phone sent.
+//!    Questions about a device's state ("is the porch light on") are answered
 //!    from the database (state.rs).
 //! 3. A phrase matcher handles plain "turn on/off <device>" commands, and
 //!    "turn on/off the lights" acts on the room said, or the speaker's room.
@@ -368,6 +369,13 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
             }
         };
         return direct_reply(heard, "weather", ok, say, started);
+    }
+    if logic::asks_own_room(heard) {
+        let rooms: Vec<(String, Vec<String>, Option<String>)> =
+            snap.home.rooms.iter().map(|r| (r.name.clone(), r.aliases.clone(), r.floor.clone())).collect();
+        let mut out = direct_reply(heard, "presence", room.is_some(), logic::own_room_answer(room, &rooms), started);
+        out["room"] = json!(room);
+        return out;
     }
     if let Some(say) = state::state_answer(heard, &snap.home) {
         return direct_reply(heard, "state", true, say, started);
