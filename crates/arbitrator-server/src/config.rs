@@ -131,11 +131,9 @@ impl Config {
             assist: var("ARB_HA_ASSIST").is_none_or(|v| v != "0"),
             weather_entity: var("ARB_WEATHER_ENTITY"),
             keep_warm: var("ARB_LLM_WARM").is_none_or(|v| v != "0"),
-            // ARB_MEATHANDLER_URL + ARB_MEATHANDLER_TOKEN (MeatHandler's
-            // MH_VOICE_TOKEN): where GET /v1/presence asks who is in which room.
-            presence: var("ARB_MEATHANDLER_URL").zip(var("ARB_MEATHANDLER_TOKEN")).map(|(url, token)| {
-                crate::presence::PresenceSource { url: url.trim_end_matches('/').to_string(), token }
-            }),
+            // ARB_PRESENCE_ENTITY, default sensor.homevoice_room: the house-wide
+            // "Current Room" sensor room presence writes to Home Assistant.
+            presence_entity: var("ARB_PRESENCE_ENTITY").unwrap_or_else(|| "sensor.homevoice_room".into()),
             // ARB_ALEXA_SKILL_ID turns on POST /v1/alexa for that skill.
             // ARB_ALEXA_ROOMS: `deviceId=Room; deviceId=Room` for the Echos.
             // ARB_ALEXA_DEADLINE_MS, default 6500: then Alexa says "Working on it".

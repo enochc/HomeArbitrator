@@ -39,6 +39,7 @@ pub struct App {
     refreshing: tokio::sync::Mutex<()>,
     event_days: i64,
     voice: voice::Voice,
+    presence: presence::PresenceState,
 }
 
 impl App {
@@ -52,12 +53,15 @@ impl App {
         for c in &connectors {
             sync::ensure_source(&conn, c.id(), c.kind())?;
         }
+        let phones = arbitrator_core::phones::list(&conn)?;
+        let presence = presence::PresenceState::new(voice.presence_entity.clone(), phones);
         Ok(Arc::new(App {
             db: Arc::new(Mutex::new(conn)),
             connectors,
             refreshing: tokio::sync::Mutex::new(()),
             event_days,
             voice: voice::Voice::new(voice),
+            presence,
         }))
     }
 
@@ -153,6 +157,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/facts", get(get_facts).put(put_facts))
         .route("/v1/push/traffic", get(push::get_traffic))
         .route("/v1/presence", get(presence::get_presence))
+        .route("/v1/presence/phone", get(presence::get_phone))
+        .route("/v1/presence/report", post(presence::post_report))
         .route("/v1/presence/room", post(presence::post_room))
         .route("/v1/presence/forget", post(presence::post_forget))
         .route("/v1/presence/name", post(presence::post_name))

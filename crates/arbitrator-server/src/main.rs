@@ -8,6 +8,7 @@
 //! arbitrator import facts <file|->       house-facts.md, replaces the facts
 //! arbitrator import rules <file|->       answer-rules.json, the answer gate
 //! arbitrator import voice-log <file|->...  voice-log.jsonl, skips what is already in
+//! arbitrator import phones <file|->      MeatHandler's presence-beacons.json, phone names
 //! ```
 //!
 //! Configuration is read from the environment; see `config.rs`.
@@ -42,7 +43,7 @@ fn main() -> anyhow::Result<()> {
         ["import", rest @ ..] => import(&cfg, rest),
         _ => {
             eprintln!(
-                "usage: arbitrator [serve | client add|list|revoke ... | import facts|rules|voice-log <file|->]"
+                "usage: arbitrator [serve | client add|list|revoke ... | import facts|rules|voice-log|phones <file|->]"
             );
             std::process::exit(2);
         }
@@ -117,9 +118,49 @@ fn import(cfg: &Config, args: &[&str]) -> anyhow::Result<()> {
                 );
             }
         }
-        _ => anyhow::bail!("usage: arbitrator import facts <file|-> | rules <file|-> | voice-log <file|->..."),
+        ["phones", path] => {
+            let list = phones_from_meathandler(&read_all(path)?)?;
+            let existing = arbitrator_core::phones::list(&conn)?;
+            let mut added = 0;
+            for p in &list {
+                // A name already here (maybe set in the app since) wins.
+                if existing.iter().any(|e| e.beacon == p.beacon) {
+                    continue;
+                }
+                arbitrator_core::phones::save(&conn, p, now)?;
+                added += 1;
+            }
+            println!("Imported {added} phone names, {} already here.", list.len() - added);
+        }
+        _ => anyhow::bail!(
+            "usage: arbitrator import facts <file|-> | rules <file|-> | voice-log <file|->... | phones <file|->"
+        ),
     }
     Ok(())
+}
+
+/// MeatHandler's beacons file: `{"names": {beacon: name}, "custom": [beacon]}`,
+/// or the oldest form, a bare `{beacon: name}` map.
+fn phones_from_meathandler(text: &str) -> anyhow::Result<Vec<arbitrator_core::phones::Phone>> {
+    use std::collections::{BTreeMap, HashSet};
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        #[serde(default)]
+        names: BTreeMap<String, String>,
+        #[serde(default)]
+        custom: HashSet<String>,
+    }
+    let saved = match serde_json::from_str::<Saved>(text) {
+        Ok(s) if !s.names.is_empty() => s,
+        _ => Saved { names: serde_json::from_str(text)?, custom: HashSet::new() },
+    };
+    Ok(saved
+        .names
+        .into_iter()
+        .map(|(b, name)| (b.trim().to_lowercase(), name.trim().chars().take(40).collect::<String>()))
+        .filter(|(b, name)| !b.is_empty() && !name.is_empty())
+        .map(|(beacon, name)| arbitrator_core::phones::Phone { custom: saved.custom.contains(&beacon), beacon, name })
+        .collect())
 }
 
 #[tokio::main]
@@ -155,6 +196,8 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
         });
     }
     arbitrator_server::push::spawn(app.clone());
+    arbitrator_server::presence::load_floors(&app).await;
+    arbitrator_server::presence::spawn_away_check(app.clone());
     arbitrator_server::voice::spawn_keep_warm(app.clone());
 
     let listener = tokio::net::TcpListener::bind(listen).await?;

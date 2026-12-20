@@ -12,6 +12,7 @@ pub mod edit;
 pub mod home;
 pub mod house;
 pub mod model;
+pub mod phones;
 pub mod sync;
 
 pub use db::open;

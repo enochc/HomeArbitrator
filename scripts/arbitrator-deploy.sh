@@ -8,6 +8,8 @@
 #     scripts/arbitrator-deploy.sh --token NAME  # make a client token on the Pi
 #     scripts/arbitrator-deploy.sh --import      # copy MeatHandler's house facts,
 #                                                # answer rules and voice log in
+#     scripts/arbitrator-deploy.sh --import-phones  # copy MeatHandler's saved
+#                                                # phone names (room presence)
 #
 # Needs Docker running (cross builds inside a container) and ssh access to the
 # Pi. sudo on the Pi asks for your password.
@@ -36,7 +38,8 @@ while [ $# -gt 0 ]; do
     --logs) mode=logs ;;
     --token) mode=token; name="${2:?--token needs a client name}"; shift ;;
     --import) mode=import ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --import-phones) mode=import-phones ;;
+    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1 (try --help)" >&2; exit 2 ;;
   esac
   shift
@@ -81,6 +84,15 @@ case "$mode" in
       for f in voice-log.jsonl.3 voice-log.jsonl.2 voice-log.jsonl.1 voice-log.jsonl; do
         if sudo test -f $D/$f; then sudo cat $D/$f | $A voice-log - | sed "s/^-/$f/"; fi
       done'
+    exit 0
+    ;;
+  import-phones)
+    step "Importing MeatHandler's phone names (sudo asks for your password)"
+    # Safe to repeat: a phone already named here keeps its name.
+    ssh -t "$HOST" 'sudo -v && F=/var/lib/meathandler/presence-beacons.json &&
+      if sudo test -f $F; then
+        sudo cat $F | sudo -u arbitrator env ARB_DB=/var/lib/arbitrator/arbitrator.db /usr/local/bin/arbitrator import phones -
+      else echo "No $F: nothing to import"; fi'
     exit 0
     ;;
   token)

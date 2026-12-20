@@ -1,0 +1,549 @@
+//! Room presence: who is in which room, from the BLE room scanners.
+//!
+//! The engine is in tracker.rs. This module is its HTTP side and its link to
+//! Home Assistant:
+//!
+//! - Scanners report what they hear with `POST /v1/presence/report`. They
+//!   reach Arbitrator through MeatHandler, which fronts it with TLS and passes
+//!   their old `/api/voice/presence` route on, so no scanner needs changing.
+//! - Phones register a name, and report motion, stairs and leaving home.
+//! - The app reads `GET /v1/presence` and corrects the room, renames or
+//!   forgets a phone.
+//! - Each room change is written to Home Assistant as
+//!   `sensor.homevoice_room_<person>` and the house-wide "Current Room"
+//!   sensor, for automations.
+//! - While someone is placed in a room but no scanner has heard their phone
+//!   for a while, Home Assistant's `person.*` states are checked every 30 s,
+//!   and anyone it says left home is cleared.
+//!
+//! Only phone names are saved (the `phones` table). Rooms and last heard
+//! times are memory only, and reset on restart.
+
+pub mod tracker;
+
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use arbitrator_api::{codes, PersonPresence, Presence, PresenceForget, PresenceName, PresenceRoom, RoomChange, ScannerReading, ScannerStatus};
+use arbitrator_core::{home, phones};
+use axum::{
+    extract::{rejection::JsonRejection, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use self::tracker::{floors_from_home, person_entity_id, PhoneWrite, Update};
+use crate::{bad_body, error, App};
+
+/// Floors are read again from the database when a phone starts walking, at
+/// most this often, so a room or floor edit counts from the next walk.
+const FLOORS_EVERY: Duration = Duration::from_secs(10);
+/// How often to check Home Assistant's `person.*` states while someone may
+/// have left without their phone saying so.
+const AWAY_CHECK_EVERY: Duration = Duration::from_secs(30);
+
+/// The engine plus what the HTTP side needs alongside it.
+pub struct PresenceState {
+    pub tracker: tracker::Presence,
+    floors_loaded: Mutex<Option<Instant>>,
+}
+
+impl PresenceState {
+    pub fn new(entity_id: String, phones: Vec<phones::Phone>) -> Self {
+        let entity_id = if entity_id.trim().is_empty() { "sensor.homevoice_room".to_string() } else { entity_id };
+        PresenceState { tracker: tracker::Presence::new(entity_id, phones), floors_loaded: Mutex::new(None) }
+    }
+
+    /// True (and marks the time) when the floors are due to be read again.
+    fn floors_due(&self, now: Instant) -> bool {
+        let mut at = self.floors_loaded.lock().unwrap_or_else(|p| p.into_inner());
+        if at.is_some_and(|t| now.saturating_duration_since(t) < FLOORS_EVERY) {
+            return false;
+        }
+        *at = Some(now);
+        true
+    }
+}
+
+/// Read every room's floor from the database into the engine.
+pub async fn load_floors(app: &Arc<App>) {
+    match app.db(|c| home::load_home(c, false)).await {
+        Ok(h) => app.presence.tracker.set_floors(floors_from_home(&h)),
+        Err(e) => tracing::warn!("presence: could not read room floors: {e:#}"),
+    }
+}
+
+/// Save the name changes the engine queued.
+async fn save_names(app: &Arc<App>) {
+    let writes = app.presence.tracker.take_writes();
+    if writes.is_empty() {
+        return;
+    }
+    let now = arbitrator_core::now();
+    let out = app
+        .db(move |c| {
+            for w in &writes {
+                match w {
+                    PhoneWrite::Save(p) => phones::save(c, p, now)?,
+                    PhoneWrite::Remove(b) => {
+                        phones::remove(c, b)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(e) = out {
+        tracing::warn!("presence: could not save phone names: {e:#}");
+    }
+}
+
+// ---------- What the app reads and corrects ----------
+
+pub async fn get_presence(State(app): State<Arc<App>>) -> Response {
+    Json(parse(&app.presence.tracker.people())).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PhoneQuery {
+    #[serde(default)]
+    beacon: Option<String>,
+    #[serde(default)]
+    person: Option<String>,
+}
+
+/// `GET /v1/presence/phone?beacon=...[&person=...]`: one phone's room, its
+/// scanner readings and who else is where, in the shape MeatHandler's
+/// `GET /api/voice/presence` had, for the older phone app. `person` also
+/// registers the name.
+pub async fn get_phone(State(app): State<Arc<App>>, Query(q): Query<PhoneQuery>) -> Response {
+    let beacon = q.beacon.as_deref().map(str::trim).filter(|b| !b.is_empty());
+    if let (Some(b), Some(p)) = (beacon, q.person.as_deref().map(str::trim).filter(|p| !p.is_empty() && p.len() <= 60)) {
+        if let Some(upd) = app.presence.tracker.register_person(b, p) {
+            save_names(&app).await;
+            if upd.room.is_some() && upd.person.is_some() {
+                push_to_ha(&app, upd);
+            }
+        }
+    }
+    Json(app.presence.tracker.snapshot(beacon)).into_response()
+}
+
+/// `POST /v1/presence/room {beacon, room}`: "I'm here". Puts the person in
+/// the room now, whatever the scanners say, and counts stairs from there.
+/// Answers `204`.
+pub async fn post_room(State(app): State<Arc<App>>, body: Result<Json<PresenceRoom>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if req.beacon.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    let Some(upd) = app.presence.tracker.set_room_at(&req.beacon, &req.room, Instant::now()) else {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    };
+    if upd.changed {
+        tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, "presence: room set by hand");
+        push_to_ha(&app, upd);
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /v1/presence/forget {beacon}`: drop a stale phone and its saved
+/// name. Answers `204`.
+pub async fn post_forget(State(app): State<Arc<App>>, body: Result<Json<PresenceForget>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if req.beacon.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    if app.presence.tracker.forget(&req.beacon) {
+        tracing::info!(beacon = %tracker::norm_beacon(&req.beacon), "presence: phone forgotten");
+        save_names(&app).await;
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /v1/presence/name {beacon, name}`: rename a phone by hand. The name
+/// sticks over the one the phone registers; an empty name hands naming back
+/// to the phone. Answers `204`, or `404` for a phone that isn't known.
+pub async fn post_name(State(app): State<Arc<App>>, body: Result<Json<PresenceName>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if req.beacon.trim().is_empty() || req.name.trim().chars().count() > 40 {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    if !app.presence.tracker.set_name(&req.beacon, &req.name) {
+        return error(StatusCode::NOT_FOUND, codes::NOT_FOUND);
+    }
+    tracing::info!(beacon = %tracker::norm_beacon(&req.beacon), name = %req.name.trim(), "presence: phone renamed by hand");
+    save_names(&app).await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
+// ---------- Scanner reports ----------
+
+#[derive(Debug, Deserialize)]
+pub struct ScannerReport {
+    room: String,
+    rssi: f64,
+    #[serde(default)]
+    beacon: String,
+    /// Added to `rssi`, to even out scanners that hear louder or quieter.
+    #[serde(default)]
+    offset: f64,
+}
+
+/// `POST /v1/presence/report {room, beacon, rssi, offset}`: a scanner in
+/// `room` heard a phone. Answers the phone's room as it stands now.
+pub async fn post_report(State(app): State<Arc<App>>, body: Result<Json<ScannerReport>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    let room = req.room.trim();
+    let sane = |x: f64| x.is_finite() && x.abs() <= 200.0;
+    if room.is_empty() || room.len() > 60 || !sane(req.rssi) || !sane(req.offset) {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    let upd = app.presence.tracker.record_at(&req.beacon, room, req.rssi, req.offset, Instant::now());
+    let resp = json!({
+        "ok": true,
+        "beacon": upd.beacon,
+        "person": upd.person,
+        "room": upd.room,
+        "changed": upd.changed,
+        "scanners": upd.scanners,
+    });
+    if upd.changed {
+        tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, "presence: room changed");
+        push_to_ha(&app, upd);
+    }
+    Json(resp).into_response()
+}
+
+// ---------- The phone's own reports ----------
+//
+// The app on the phone advertises a BLE beacon and watches its motion and
+// stairs. Each answers `204`.
+
+#[derive(Debug, Deserialize)]
+pub struct PhoneRegister {
+    beacon: String,
+    /// Empty: the phone has no name to give (a name set by hand stays).
+    #[serde(default)]
+    person: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PhoneMotion {
+    beacon: String,
+    /// `None` when the phone can't tell (no permission or no sensor).
+    #[serde(default)]
+    moving: Option<bool>,
+    /// Metres climbed (negative: down) since the phone started walking, from
+    /// the barometer.
+    #[serde(default)]
+    climb_m: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PhoneAway {
+    beacon: String,
+}
+
+/// `POST /v1/presence/register {beacon, person}`: this phone's beacon is this person.
+pub async fn post_register(State(app): State<Arc<App>>, body: Result<Json<PhoneRegister>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    let (beacon, person) = (req.beacon.trim(), req.person.trim());
+    if beacon.is_empty() || person.len() > 60 {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    if let Some(upd) = app.presence.tracker.register_person(beacon, person) {
+        save_names(&app).await;
+        if upd.room.is_some() && upd.person.is_some() {
+            push_to_ha(&app, upd);
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /v1/presence/motion {beacon, moving, climb_m}`: the phone started or
+/// stopped moving, or climbed stairs. Sent on changes, plus about once a
+/// minute while walking.
+pub async fn post_motion(State(app): State<Arc<App>>, body: Result<Json<PhoneMotion>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if req.beacon.trim().is_empty() || req.climb_m.is_some_and(|c| !c.is_finite() || c.abs() > 100.0) {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    let now = Instant::now();
+    if app.presence.tracker.set_motion_at(&req.beacon, req.moving, req.climb_m, now) {
+        tracing::debug!(beacon = %tracker::norm_beacon(&req.beacon), moving = ?req.moving, climb_m = ?req.climb_m, "presence: motion");
+    }
+    if req.moving == Some(true) && app.presence.floors_due(now) {
+        // A walk starts from the floors as they are in the database now.
+        load_floors(&app).await;
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /v1/presence/away {beacon}`: the phone left home Wi-Fi.
+pub async fn post_away(State(app): State<Arc<App>>, body: Result<Json<PhoneAway>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if req.beacon.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    let upd = app.presence.tracker.mark_away(&req.beacon);
+    if upd.changed {
+        tracing::info!(beacon = %upd.beacon, person = ?upd.person, "presence: left home Wi-Fi, away");
+        push_to_ha(&app, upd);
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+// ---------- Home Assistant ----------
+
+/// Write a room change to Home Assistant: the person's own sensor (when the
+/// phone has a name) and the house-wide "Current Room" sensor. Runs in the
+/// background; a failure is only logged.
+pub fn push_to_ha(app: &Arc<App>, upd: Update) {
+    if app.voice.config().ha.is_none() {
+        return;
+    }
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let v = &app.voice;
+        let state = upd.room.clone().unwrap_or_else(|| "away".to_string());
+        let occupied = !upd.others_in_room.is_empty();
+        if let Some(person) = &upd.person {
+            let entity = person_entity_id(person);
+            let body = json!({
+                "state": state,
+                "attributes": {
+                    "friendly_name": format!("{person} Room"),
+                    "icon": "mdi:account-location",
+                    "beacon": upd.beacon,
+                    "room_already_occupied": occupied,
+                    "others_in_room": upd.others_in_room,
+                    "scanners": upd.scanners,
+                }
+            });
+            match crate::voice::ha(v, "POST", &format!("/api/states/{entity}"), Some(&body)) {
+                Ok((s, _)) if (200..300).contains(&s) => {}
+                Ok((s, _)) => tracing::warn!(status = s, "presence: Home Assistant refused {entity}"),
+                Err(e) => tracing::warn!("presence: Home Assistant {entity}: {e:#}"),
+            }
+        }
+        let house = app.presence.tracker.entity_id().to_string();
+        let body = json!({
+            "state": state,
+            "attributes": {
+                "friendly_name": "Current Room",
+                "icon": "mdi:floor-plan",
+                "person": upd.person,
+                "beacon": upd.beacon,
+                "room_already_occupied": occupied,
+                "others_in_room": upd.others_in_room,
+                "scanners": upd.scanners,
+                "occupants": upd.occupants,
+            }
+        });
+        match crate::voice::ha(v, "POST", &format!("/api/states/{house}"), Some(&body)) {
+            Ok((s, _)) if (200..300).contains(&s) => {}
+            Ok((s, _)) => tracing::warn!(status = s, "presence: Home Assistant refused {house}"),
+            Err(e) => tracing::warn!("presence: Home Assistant {house}: {e:#}"),
+        }
+    });
+}
+
+/// Every `person.*` entity in the shape of `/api/states`, without the rest
+/// of the house's states.
+const PERSONS_TEMPLATE: &str = "[{% for s in states.person %}{\"entity_id\": {{ s.entity_id | tojson }}, \
+\"state\": {{ s.state | tojson }}, \"attributes\": {\"friendly_name\": {{ s.name | tojson }}}}\
+{% if not loop.last %},{% endif %}{% endfor %}]";
+
+/// Start the background check of Home Assistant's `person.*` states. It
+/// only asks while someone is in a room with a quiet phone.
+pub fn spawn_away_check(app: Arc<App>) {
+    if app.voice.config().ha.is_none() {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(AWAY_CHECK_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if !app.presence.tracker.needs_ha_person_check(Instant::now()) {
+                continue;
+            }
+            let a = app.clone();
+            let states = tokio::task::spawn_blocking(move || {
+                let tpl = json!({ "template": PERSONS_TEMPLATE });
+                match crate::voice::ha(&a.voice, "POST", "/api/template", Some(&tpl)) {
+                    Ok((200, body)) => serde_json::from_str::<Value>(body.trim()).ok(),
+                    Ok((status, _)) => {
+                        tracing::warn!(status, "presence: Home Assistant refused the person states");
+                        None
+                    }
+                    Err(e) => {
+                        tracing::warn!("presence: person states: {e:#}");
+                        None
+                    }
+                }
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(states) = states else { continue };
+            for upd in app.presence.tracker.apply_ha_states(&states, Instant::now()) {
+                tracing::info!(beacon = %upd.beacon, person = ?upd.person, "presence: Home Assistant says they left home, away");
+                push_to_ha(&app, upd);
+            }
+        }
+    });
+}
+
+/// The room a phone is in now, for voice commands that came without one.
+pub fn room_for(app: &App, beacon: &str) -> Option<String> {
+    let b = beacon.trim();
+    if b.is_empty() {
+        return None;
+    }
+    app.presence.tracker.room_for(Some(b))
+}
+
+/// The engine's people list, `{"people": [...]}`, as the API's [Presence].
+/// A one-phone snapshot also works: its `occupants` map (name to room) still
+/// says who is where, just without scanner readings.
+pub fn parse(v: &Value) -> Presence {
+    if let Some(list) = v.get("people").and_then(Value::as_array) {
+        let people = list
+            .iter()
+            .map(|p| PersonPresence {
+                beacon: str_of(p, "beacon").unwrap_or_default(),
+                name: str_of(p, "person"),
+                room: str_of(p, "room"),
+                last_heard_s: p.get("last_heard_s").and_then(Value::as_u64),
+                scanners: p
+                    .get("scanners")
+                    .and_then(Value::as_array)
+                    .map(|s| {
+                        s.iter()
+                            .filter_map(|r| {
+                                Some(ScannerReading {
+                                    room: str_of(r, "room")?,
+                                    rssi: r.get("rssi").and_then(Value::as_f64)?,
+                                    age_s: r.get("age_s").and_then(Value::as_u64).unwrap_or(0),
+                                    fresh: r.get("fresh").and_then(Value::as_bool).unwrap_or(false),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let list = |key: &str| v.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+        let scanners = list("scanners")
+            .iter()
+            .filter_map(|s| {
+                Some(ScannerStatus {
+                    room: str_of(s, "room")?,
+                    last_report_s: s.get("last_report_s").and_then(Value::as_u64).unwrap_or(0),
+                    reports: s.get("reports").and_then(Value::as_u64).unwrap_or(0),
+                    beacon: str_of(s, "beacon").unwrap_or_default(),
+                    name: str_of(s, "person"),
+                    rssi: s.get("rssi").and_then(Value::as_f64).unwrap_or(0.0),
+                })
+            })
+            .collect();
+        let changes = list("changes")
+            .iter()
+            .map(|c| RoomChange {
+                ago_s: c.get("ago_s").and_then(Value::as_u64).unwrap_or(0),
+                beacon: str_of(c, "beacon").unwrap_or_default(),
+                name: str_of(c, "person"),
+                from: str_of(c, "from"),
+                to: str_of(c, "to"),
+            })
+            .collect();
+        return Presence { people, scanners, changes };
+    }
+    let mut people: Vec<PersonPresence> = v
+        .get("occupants")
+        .and_then(Value::as_object)
+        .map(|o| {
+            o.iter()
+                .map(|(name, room)| PersonPresence {
+                    name: Some(name.clone()),
+                    room: room.as_str().map(str::to_string),
+                    ..Default::default()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    people.sort_by(|a, b| a.name.cmp(&b.name));
+    Presence { people, ..Default::default() }
+}
+
+fn str_of(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_every_phone_with_scanners() {
+        let v = json!({ "people": [
+            { "beacon": "1111-2222", "person": "Enoch", "room": "Office", "last_heard_s": 3,
+              "scanners": [ { "room": "Office", "rssi": -54.0, "age_s": 3, "fresh": true },
+                            { "room": "Loft", "rssi": -81.5, "age_s": 50, "fresh": false } ] },
+            { "beacon": "3333-4444", "person": null, "room": null, "last_heard_s": null, "scanners": [] }
+        ],
+          "scanners": [ { "room": "Office", "last_report_s": 3, "reports": 120, "beacon": "1111-2222", "person": "Enoch", "rssi": -54.0 } ],
+          "changes": [ { "ago_s": 60, "beacon": "1111-2222", "person": "Enoch", "from": "Family Room", "to": "Office" },
+                       { "ago_s": 900, "beacon": "1111-2222", "person": "Enoch", "from": "Office", "to": null } ]
+        });
+        let p = parse(&v);
+        assert_eq!(p.people.len(), 2);
+        assert_eq!(p.people[0].name.as_deref(), Some("Enoch"));
+        assert_eq!(p.people[0].scanners[1].room, "Loft");
+        assert!(!p.people[0].scanners[1].fresh);
+        assert_eq!(p.people[1].name, None);
+        assert_eq!(p.people[1].room, None);
+        assert_eq!(p.scanners[0].reports, 120);
+        assert_eq!(p.scanners[0].name.as_deref(), Some("Enoch"));
+        assert_eq!(p.changes[0].to.as_deref(), Some("Office"));
+        assert_eq!(p.changes[1].to, None);
+    }
+
+    #[test]
+    fn older_meathandler_still_says_who_is_where() {
+        let v = json!({ "room": "Office", "beacon": "1111-2222", "occupants": { "Sarah": "Kitchen", "Enoch": "Office" } });
+        let p = parse(&v);
+        let names: Vec<_> = p.people.iter().map(|x| (x.name.clone().unwrap(), x.room.clone().unwrap())).collect();
+        assert_eq!(names, vec![("Enoch".into(), "Office".into()), ("Sarah".into(), "Kitchen".into())]);
+        assert!(p.people[0].scanners.is_empty());
+    }
+}
