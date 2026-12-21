@@ -1180,6 +1180,7 @@ export component PersonCard inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
+                horizontal-stretch: 0;
                 SignalBar {
                     strength: sc.strength;
                     fresh: sc.fresh;
@@ -1190,7 +1191,7 @@ export component PersonCard inherits Rectangle {
                 text: sc.rssi-text != "" ? sc.rssi-text : @tr("{} dBm", sc.rssi);
                 color: sc.fresh ? Theme.text-secondary : Theme.muted;
                 font-size: 12px;
-                min-width: 64px;
+                width: 64px;
                 horizontal-stretch: 0;
                 horizontal-alignment: right;
                 vertical-alignment: center;
@@ -1204,7 +1205,7 @@ export component PersonCard inherits Rectangle {
                 vertical-alignment: center;
             }
             Text {
-                width: 62px;
+                width: 58px;
                 horizontal-stretch: 0;
                 horizontal-alignment: right;
                 text: Labels.ago(sc.age-s);
@@ -1212,10 +1213,14 @@ export component PersonCard inherits Rectangle {
                 font-size: 12px;
                 vertical-alignment: center;
             }
-            if !sc.winner && person.beacon != "": VerticalLayout {
-                alignment: center;
+            if person.beacon != "": Rectangle {
+                width: 54px;
+                height: 28px;
                 horizontal-stretch: 0;
-                ActionButton {
+                if !sc.winner: ActionButton {
+                    width: parent.width;
+                    min-width: parent.width;
+                    max-width: parent.width;
                     text: @tr("Here");
                     compact: true;
                     enabled: !root.busy;

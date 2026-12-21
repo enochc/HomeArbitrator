@@ -158,6 +158,13 @@ why. For the overall design and current state, see
   `CARGO_TERM_PROGRESS_WHEN=never`) so Android Studio's Build Output displays
   every `Compiling ...` line live instead of sitting silent.
 
+### People scanner row alignment
+
+- `crates/arbitrator-app/ui/widgets.slint` (`PersonCard`): Reserved a fixed
+  `54px` column slot for the `Here` button whenever `person.beacon` is set, and
+  fixed the `SignalBar` stretch and RSSI/age column widths, so the winning room
+  row aligns cleanly with the other scanner rows.
+
 ### Standing conventions and verification commands
 
 - Never use em dashes in code comments, docs, or UI strings.
