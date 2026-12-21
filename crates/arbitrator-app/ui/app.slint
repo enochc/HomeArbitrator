@@ -1571,6 +1571,10 @@ export component AppWindow inherits Window {
     in-out property <int> height-floor;
     // Its row in room-menu-floors (top floor first).
     in-out property <int> height-index;
+    // Floor row being dragged in the room menu (-1 none), and how far.
+    in-out property <int> drag-index: -1;
+    in-out property <length> drag-dy;
+    property <length> floor-row-h: 36px;
     in-out property <string> height-floor-label;
     in-out property <string> height-edit;
     in property <bool> can-measure-height;
@@ -1663,6 +1667,16 @@ export component AppWindow inherits Window {
     // Floor id and the height as typed (metres; empty forgets it).
     callback save-floor-height(int, string);
     callback measure-start();
+    // Put floor row `i` where it was dropped (rows are 36px plus 6px apart).
+    callback place-floor(int, int);
+    function drop-floor(i: int, keep: bool) {
+        let to = Math.max(0, Math.min(root.room-menu-floors.length - 1, i + Math.round(root.drag-dy / (root.floor-row-h + 6px))));
+        root.drag-index = -1;
+        root.drag-dy = 0;
+        if keep && to != i {
+            root.place-floor(root.room-menu-floors[i].id, to);
+        }
+    }
     // Open the height editor on row `i` of room-menu-floors.
     function open-height(i: int) {
         root.height-index = i;
@@ -2447,6 +2461,8 @@ export component AppWindow inherits Window {
             // Scrolls when the menu is taller than the screen (a phone with
             // several floors and rooms to merge into).
             room-menu-scroll := Flickable {
+            // A floor being dragged keeps the finger; the menu doesn't scroll.
+            interactive: root.drag-index < 0;
             viewport-height: room-menu-layout.preferred-height;
             viewport-width: self.width;
             room-menu-layout := VerticalLayout {
@@ -2489,61 +2505,94 @@ export component AppWindow inherits Window {
                 Rectangle { height: 1px; background: Theme.border-subtle; }
                 if root.height-floor == 0: Text {
                     text: root.room-menu-floors.length > 0
-                        ? @tr("Floor, top floor first. Keep them in order: room presence uses it to tell up the stairs from down.")
+                        ? @tr("Floors, top first. Drag a floor by its name to reorder: room presence uses the order to tell up the stairs from down.")
                         : @tr("This house has no floors yet. Add one:");
                     color: Theme.muted;
                     font-size: 12px;
                     wrap: word-wrap;
                 }
+                // One row per floor: drag it by its name to reorder (rows
+                // come top floor first), set the stairs height, move here.
                 if root.height-floor == 0: VerticalLayout {
-                spacing: 10px;
-                // Name and order on the first line; what to do with the
-                // floor on the second, so names don't get cut off on a phone.
-                for f[i] in root.room-menu-floors: VerticalLayout {
-                    spacing: 4px;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Text {
-                            text: f.current ? @tr("● {}", f.name) : f.name;
-                            color: f.current ? Theme.accent : Theme.text;
-                            font-size: 13px;
-                            font-weight: f.current ? 600 : 400;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            horizontal-stretch: 1;
+                spacing: 6px;
+                for f[i] in root.room-menu-floors: Rectangle {
+                    height: root.floor-row-h;
+                    z: i == root.drag-index ? 1 : 0;
+                    Rectangle {
+                        y: i == root.drag-index ? root.drag-dy : 0;
+                        height: parent.height;
+                        border-radius: Theme.radius-sm;
+                        background: i == root.drag-index ? Theme.surface-hover : transparent;
+                        drop-shadow-blur: i == root.drag-index ? 12px : 0;
+                        drop-shadow-color: #00000080;
+                        // The handle and name are where a drag starts; the
+                        // buttons sit on top and keep their taps.
+                        drag := TouchArea {
+                            x: 0;
+                            width: handle-name.width;
+                            enabled: !root.busy && root.room-menu-floors.length > 1;
+                            mouse-cursor: self.enabled ? grab : default;
+                            pointer-event(ev) => {
+                                if ev.kind == PointerEventKind.down {
+                                    root.drag-index = i;
+                                    root.drag-dy = 0;
+                                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                    if root.drag-index == i {
+                                        root.drop-floor(i, ev.kind == PointerEventKind.up);
+                                    }
+                                }
+                            }
+                            moved => {
+                                if root.drag-index == i {
+                                    root.drag-dy = self.mouse-y - self.pressed-y;
+                                }
+                            }
                         }
-                        IconButton {
-                            icon: Icons.chevron-up;
-                            icon-size: 16px;
-                            button-size: 28px;
-                            enabled: !root.busy && f.can-up;
-                            clicked => { root.move-floor(f.id, true); }
-                        }
-                        IconButton {
-                            icon: Icons.chevron-down;
-                            icon-size: 16px;
-                            button-size: 28px;
-                            enabled: !root.busy && f.can-down;
-                            clicked => { root.move-floor(f.id, false); }
-                        }
-                    }
-                    if f.above != "" || !f.current: HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        // The stairs up from this floor: how high, for presence.
-                        if f.above != "": ActionButton {
-                            text: f.height != "" ? @tr("Stairs up: {} m", f.height) : @tr("Stairs up: set height");
-                            // Unmeasured stairs count as 2.8 m; nudge to measure them.
-                            variant: f.height != "" ? "secondary" : "attention";
-                            compact: true;
-                            enabled: !root.busy;
-                            clicked => { root.open-height(i); }
-                        }
-                        if !f.current: ActionButton {
-                            text: @tr("Put here");
-                            compact: true;
-                            enabled: !root.busy;
-                            clicked => { root.set-room-floor(root.room-menu-room, f.id); }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            padding-left: 2px;
+                            handle-name := HorizontalLayout {
+                                spacing: 6px;
+                                horizontal-stretch: 1;
+                                VerticalLayout {
+                                    alignment: center;
+                                    VectorIcon {
+                                        commands: Icons.grip;
+                                        tint: Theme.muted;
+                                        icon-size: 16px;
+                                    }
+                                }
+                                Text {
+                                    text: f.current ? @tr("● {}", f.name) : f.name;
+                                    color: f.current ? Theme.accent : Theme.text;
+                                    font-size: 13px;
+                                    font-weight: f.current ? 600 : 400;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            // The stairs up from this floor: how high, for presence.
+                            if f.above != "": VerticalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    text: f.height != "" ? @tr("{} m", f.height) : @tr("Set floor height");
+                                    // Unmeasured stairs count as 2.8 m; nudge to measure them.
+                                    variant: f.height != "" ? "secondary" : "attention";
+                                    compact: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.open-height(i); }
+                                }
+                            }
+                            if !f.current: VerticalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    text: @tr("Move here");
+                                    compact: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.set-room-floor(root.room-menu-room, f.id); }
+                                }
+                            }
                         }
                     }
                 }

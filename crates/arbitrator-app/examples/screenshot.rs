@@ -127,6 +127,12 @@ fn main() {
     basement.render(&ui);
     basement.open_room_menu(&ui, 2);
     shot(&window, &ui, 400, 820, &dir.join("room-menu-three-phone.png"));
+    // Dragging Basement up a row.
+    ui.set_drag_index(2);
+    ui.set_drag_dy(-30.0);
+    shot(&window, &ui, 360, 780, &dir.join("room-menu-drag-phone.png"));
+    ui.set_drag_index(-1);
+    ui.set_drag_dy(0.0);
     // A short phone screen: the menu scrolls instead of spilling out.
     shot(&window, &ui, 360, 600, &dir.join("room-menu-short-phone.png"));
     // Basement's stairs saved: Next moves on to Main's.

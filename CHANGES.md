@@ -37,6 +37,11 @@ needed. Each floor can now carry its height up to the next floor.
   360 dp phone with three floors and five rooms to merge into, its footer
   buttons used to hang below the box; the merge list no longer has its own
   small scroll area.
+- Room menu floors are one row each again: a grip and the name (drag it to
+  reorder, replacing the up/down arrows), the height ("2.43 m", or an amber
+  "Set floor height"), and "Move here" (was "Put here"). The menu doesn't
+  scroll while a floor is being dragged. `view::place_floor` turns a drop
+  into level changes, same rules as the old arrows.
 
 ## 2026-12-21: Quicker Android rebuilds
 
