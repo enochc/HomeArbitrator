@@ -1,7 +1,7 @@
 //! A small made-up home for tests and the screenshot example. Not real entity
 //! IDs from any house.
 
-use arbitrator_api::{Device, Entity, Floor, Home, House, PersonPresence, Presence, Room, RoomChange, ScannerReading, ScannerStatus, State};
+use arbitrator_api::{Controls, Device, Entity, Floor, Home, House, PersonPresence, Presence, Room, RoomChange, ScannerReading, ScannerStatus, State};
 use serde_json::{json, Map, Value};
 
 fn routed(mut e: Entity, via: &[&str]) -> Entity {
@@ -19,8 +19,22 @@ fn entity(id: &str, actions: &[&str], value: &str, attrs: Value) -> Entity {
         domain,
         actions: actions.iter().map(|a| a.to_string()).collect(),
         via: vec![],
+        controls: Default::default(),
         state: Some(State { value: value.into(), attributes, changed: None }),
     }
+}
+
+/// Choices and ranges, as the server sends them in `controls`.
+fn with_controls(mut e: Entity, options: &[(&str, &[&str])], ranges: &[(&str, f64, f64, Option<f64>)]) -> Entity {
+    let mut c = Controls::default();
+    for (action, list) in options {
+        c.options.insert(action.to_string(), list.iter().map(|s| s.to_string()).collect());
+    }
+    for (action, min, max, step) in ranges {
+        c.ranges.insert(action.to_string(), arbitrator_api::ValueRange { min: *min, max: *max, step: *step });
+    }
+    e.controls = c;
+    e
 }
 
 fn device(id: i64, name: &str, room: Option<i64>, kind: &str, entities: Vec<Entity>) -> Device {
@@ -79,7 +93,16 @@ pub fn home() -> Home {
                 Some(3),
                 "fan",
                 vec![
-                    entity("fan.loft", SWITCH, "on", json!({ "percentage": 66 })),
+                    with_controls(
+                        entity(
+                            "fan.loft",
+                            &["turn_on", "turn_off", "toggle", "set_speed", "oscillate", "set_direction", "set_preset"],
+                            "on",
+                            json!({ "percentage": 66, "direction": "forward", "oscillating": false, "preset_mode": "breeze" }),
+                        ),
+                        &[("set_preset", &["breeze", "sleep", "nature"]), ("set_direction", &["forward", "reverse"])],
+                        &[("set_speed", 0.0, 100.0, Some(33.333))],
+                    ),
                     entity("light.loft_fan_light", LIGHT, "on", json!({ "brightness": 102, "supported_color_modes": ["brightness"] })),
                 ],
             ),
@@ -99,11 +122,35 @@ pub fn home() -> Home {
                 "Thermostat",
                 Some(2),
                 "climate",
-                vec![entity(
-                    "climate.main",
-                    &["set_temperature", "turn_on", "turn_off"],
-                    "heat",
-                    json!({ "temperature": 21, "current_temperature": 20.5 }),
+                vec![with_controls(
+                    entity(
+                        "climate.main",
+                        &["set_temperature", "turn_on", "turn_off", "set_mode", "set_fan_mode", "set_preset"],
+                        "heat",
+                        json!({ "temperature": 21, "current_temperature": 20.5, "fan_mode": "auto", "preset_mode": "home" }),
+                    ),
+                    &[
+                        ("set_mode", &["off", "heat", "cool", "heat_cool"]),
+                        ("set_fan_mode", &["auto", "on", "circulate"]),
+                        ("set_preset", &["home", "away", "sleep"]),
+                    ],
+                    &[("set_temperature", 7.0, 32.0, Some(0.5))],
+                )],
+            ),
+            device(
+                17,
+                "Living Room TV",
+                Some(2),
+                "media_player",
+                vec![with_controls(
+                    entity(
+                        "media_player.living_tv",
+                        &["turn_on", "turn_off", "set_volume", "mute", "play_pause", "next", "previous", "select_source"],
+                        "playing",
+                        json!({ "volume_level": 0.25, "is_volume_muted": false, "source": "Spotify", "media_title": "Song" }),
+                    ),
+                    &[("select_source", &["TV", "Spotify", "HDMI 1", "HDMI 2"])],
+                    &[],
                 )],
             ),
             device(5, "Movie Time", Some(2), "scene", vec![entity("scene.movie", &["turn_on"], "unknown", json!({}))]),
@@ -120,7 +167,12 @@ pub fn home() -> Home {
                 "Blinds",
                 Some(3),
                 "cover",
-                vec![entity("cover.blinds", &["open", "close"], "open", json!({ "current_position": 40 }))],
+                vec![entity(
+                    "cover.blinds",
+                    &["open", "close", "stop", "set_position", "set_tilt"],
+                    "open",
+                    json!({ "current_position": 40, "current_tilt_position": 70 }),
+                )],
             ),
             device(8, "Bedside Lamp", Some(3), "light", vec![entity("light.bedside", LIGHT, "off", json!({}))]),
             device(

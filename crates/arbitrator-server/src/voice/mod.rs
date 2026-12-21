@@ -897,6 +897,7 @@ mod tests {
             domain: id.split('.').next().unwrap().into(),
             actions: vec![],
             via: vec![],
+            controls: Default::default(),
             state: None,
         }
     }

@@ -127,7 +127,7 @@ async fn an_unreachable_server_is_reported_as_such() {
 #[tokio::test]
 async fn execute_sends_one_call_service() {
     let (url, mut seen) = fake_ha(true).await;
-    let action = Action { external_id: "light.one".into(), action: "set_brightness".into(), value: Some(40.0), saturation: None };
+    let action = Action { external_id: "light.one".into(), action: "set_brightness".into(), value: Some(40.0), saturation: None, option: None };
     connector(url, "good").execute(&action).await.unwrap();
     let _auth = seen.recv().await.unwrap();
     let call = seen.recv().await.unwrap();

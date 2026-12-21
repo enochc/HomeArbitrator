@@ -205,6 +205,7 @@ mod tests {
             domain: id.split('.').next().unwrap().into(),
             actions: vec![],
             via: vec![],
+            controls: Default::default(),
             state: Some(State { value: value.into(), attributes: attrs.as_object().cloned().unwrap(), changed: None }),
         }
     }
