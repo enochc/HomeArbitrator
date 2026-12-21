@@ -535,23 +535,9 @@ pub fn room_mates(home: &Home, device: i64) -> Vec<(i64, String)> {
     out
 }
 
-/// How a room name compares: case, spaces and punctuation ignored, so a
-/// scanner set to "family room" lands in "Family Room".
-fn room_key(name: &str) -> String {
-    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
-}
-
 /// The Arbitrator room a scanner's room name means, by name or alias.
 pub fn match_room(home: &Home, name: &str) -> Option<i64> {
-    let key = room_key(name);
-    if key.is_empty() {
-        return None;
-    }
-    home.rooms
-        .iter()
-        .find(|r| room_key(&r.name) == key)
-        .or_else(|| home.rooms.iter().find(|r| r.aliases.iter().any(|a| room_key(a) == key)))
-        .map(|r| r.id)
+    home.room_named(name).map(|r| r.id)
 }
 
 /// The `(house_id, room_id)` for the room `person` is currently placed in,
@@ -723,13 +709,33 @@ pub fn format_action_label(action: &AutomationAction, home: &Home) -> String {
     }
 }
 
+/// The label for something a rule names that Arbitrator no longer has.
+pub fn not_found(what: &str) -> String {
+    format!("{what} (not found)")
+}
+
+/// Where a saved value is in a picker's list. A value that isn't there is
+/// added at the end; the second result says so.
+pub fn find_or_keep<T>(list: &mut Vec<T>, same: impl Fn(&T) -> bool, keep: impl FnOnce() -> T) -> (i32, bool) {
+    if let Some(i) = list.iter().position(same) {
+        return (i as i32, false);
+    }
+    list.push(keep());
+    (list.len() as i32 - 1, true)
+}
+
+/// A rule's room by its current name, or marked when it is gone.
+fn room_label(home: &Home, room: &str) -> String {
+    home.room_named(room).map_or_else(|| not_found(room), |r| r.name.clone())
+}
+
 pub fn format_condition_label(cond: &AutomationCondition, home: &Home) -> String {
     match cond {
         AutomationCondition::AfterSunset => "After sunset".into(),
         AutomationCondition::BeforeSunset => "Before sunset".into(),
         AutomationCondition::TimeWindow { after, before } => format!("Between {after} and {before}"),
-        AutomationCondition::RoomEmpty { room } => format!("Nobody else is in {room}"),
-        AutomationCondition::RoomOccupied { room } => format!("Someone is in {room}"),
+        AutomationCondition::RoomEmpty { room } => format!("Nobody else is in {}", room_label(home, room)),
+        AutomationCondition::RoomOccupied { room } => format!("Someone is in {}", room_label(home, room)),
         AutomationCondition::DeviceIs { entity_id, state, .. } => {
             format!("{} is {state}", entity_display_name(home, entity_id))
         }
@@ -754,6 +760,7 @@ pub fn automation_when_summary(spec: &AutomationSpec, home: &Home) -> String {
             n => format!("{} min before {event}", n.abs()),
         },
         AutomationTrigger::RoomEnter { person, room, for_s } => {
+            let room = room_label(home, room);
             if *for_s > 0 {
                 format!("{person} in {room} for {}", format_duration_short(*for_s))
             } else {
@@ -761,6 +768,7 @@ pub fn automation_when_summary(spec: &AutomationSpec, home: &Home) -> String {
             }
         }
         AutomationTrigger::RoomLeave { person, room, for_s } => {
+            let room = room_label(home, room);
             if *for_s > 0 {
                 format!("{person} leaves {room} (for {})", format_duration_short(*for_s))
             } else {
@@ -1221,5 +1229,22 @@ mod tests {
 
         let off = automation_template("room_light_off", &h, &["Enoch".into()], &[], "Enoch");
         assert!(off.conditions.iter().any(|c| matches!(c, AutomationCondition::RoomEmpty { .. })));
+    }
+
+    #[test]
+    fn a_missing_choice_is_kept_and_marked_not_swapped() {
+        let mut rooms = vec!["Den".to_string(), "Kitchen".to_string()];
+        assert_eq!(find_or_keep(&mut rooms, |r| r == "Kitchen", || "Kitchen".into()), (1, false));
+        assert_eq!(find_or_keep(&mut rooms, |r| r == "Shed", || "Shed".into()), (2, true));
+        assert_eq!(rooms, ["Den", "Kitchen", "Shed"], "saving keeps the room the rule had");
+
+        let mut h = home();
+        let empty = |room: &str| AutomationCondition::RoomEmpty { room: room.into() };
+        assert_eq!(format_condition_label(&empty("Shed"), &h), "Nobody else is in Shed (not found)");
+        // Renamed: the old name finds the room and shows what it's called now.
+        let living = h.rooms.iter_mut().find(|r| r.name == "Living Room").unwrap();
+        living.name = "Lounge".into();
+        living.aliases = vec!["Living Room".into()];
+        assert_eq!(format_condition_label(&empty("living room"), &h), "Nobody else is in Lounge");
     }
 }

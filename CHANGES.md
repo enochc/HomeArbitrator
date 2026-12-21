@@ -229,6 +229,32 @@ why. For the overall design and current state, see
   `AutomationEditorModal` wizard. Added sample automations and
   `automation-editor*.png` screenshots.
 
+### Automation room fixes
+
+- `crates/arbitrator-server/src/presence/mod.rs`: A room change now writes the
+  house-wide sensor (with `occupants`) before the person's own sensor. Rules
+  trigger on the person's sensor, so "nobody else is in the room" used to read
+  the old picture. No hold time is needed any more. Writes go one at a time and
+  read who is where at that moment, so two people moving at once can't leave
+  stale data behind.
+- `crates/arbitrator-server/src/presence/tracker.rs`: Fixed lost room changes.
+  Another phone's report or the People screen could be what settled a move, and
+  that move was then never sent to Home Assistant. Each phone now remembers the
+  last room it announced.
+- `crates/arbitrator-server/src/automations.rs`: Rules match every name a room
+  goes by (its name, its aliases and the scanners' own spelling), and occupancy
+  conditions ignore case. After a room is renamed, merged or given aliases, the
+  rules that use it take its new name and are sent to Home Assistant again,
+  except rules deleted there.
+- `crates/arbitrator-core/src/edit.rs`: Renaming a room keeps its old name as an
+  alias, because the scanner still reports it.
+- `crates/arbitrator-app/src/lib.rs` and `src/view.rs`: Opening a rule whose
+  room, person or trigger device is gone keeps it, marked "(not found)", instead
+  of picking the first one in the list.
+- Added `crates/arbitrator-server/tests/automations.rs`, which checks all this
+  against a stand-in Home Assistant, and an
+  `automation-editor-missing-phone.png` screenshot.
+
 ### Tightened device combine compatibility
 
 - `crates/arbitrator-api/src/lib.rs`: Added `is_combinable_kind()`,

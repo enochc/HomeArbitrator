@@ -430,6 +430,9 @@ async fn patch_room(
     match app.db(move |c| Ok(edit::patch_room(c, id, &p))).await {
         Ok(Ok(r)) => {
             layout::room_changed(&app, id, &sent).await;
+            if sent.name.is_some() || sent.aliases.is_some() {
+                automations::room_changed(&app, id).await;
+            }
             Json(r).into_response()
         }
         Ok(Err(e)) => edit_error(e),
@@ -461,9 +464,13 @@ async fn post_room_merge(
         Ok(Ok((r, (Some(into), Some(old)), names))) => {
             tracing::info!(room = id, from, "merged rooms");
             layout::rooms_merged(&app, id, &into, &old, names).await;
+            automations::room_changed(&app, id).await;
             Json(r).into_response()
         }
-        Ok(Ok((r, ..))) => Json(r).into_response(),
+        Ok(Ok((r, ..))) => {
+            automations::room_changed(&app, id).await;
+            Json(r).into_response()
+        }
         Ok(Err(e)) => edit_error(e),
         Err(e) => internal(e),
     }

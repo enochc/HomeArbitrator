@@ -51,12 +51,15 @@ const AWAY_CHECK_EVERY: Duration = Duration::from_secs(30);
 pub struct PresenceState {
     pub tracker: tracker::Presence,
     floors_loaded: Mutex<Option<Instant>>,
+    /// Held while one change is written to Home Assistant, so two changes
+    /// can't interleave there.
+    ha_writes: Mutex<()>,
 }
 
 impl PresenceState {
     pub fn new(entity_id: String, phones: Vec<phones::Phone>) -> Self {
         let entity_id = if entity_id.trim().is_empty() { "sensor.homevoice_room".to_string() } else { entity_id };
-        PresenceState { tracker: tracker::Presence::new(entity_id, phones), floors_loaded: Mutex::new(None) }
+        PresenceState { tracker: tracker::Presence::new(entity_id, phones), floors_loaded: Mutex::new(None), ha_writes: Mutex::new(()) }
     }
 
     /// True (and marks the time) when the floors are due to be read again.
@@ -322,9 +325,13 @@ pub async fn post_away(State(app): State<Arc<App>>, body: Result<Json<PhoneAway>
 
 // ---------- Home Assistant ----------
 
-/// Write a room change to Home Assistant: the person's own sensor (when the
-/// phone has a name) and the house-wide "Current Room" sensor. Runs in the
+/// Write a room change to Home Assistant: the house-wide "Current Room"
+/// sensor, then the person's own (when the phone has a name). Runs in the
 /// background; a failure is only logged.
+///
+/// The order matters. Automations trigger on the person's sensor and their
+/// "nobody is in the room" conditions read `occupants` on the house-wide one,
+/// so `occupants` has to be current before the trigger fires.
 pub fn push_to_ha(app: &Arc<App>, upd: Update) {
     if app.voice.config().ha.is_none() {
         return;
@@ -332,8 +339,32 @@ pub fn push_to_ha(app: &Arc<App>, upd: Update) {
     let app = app.clone();
     tokio::task::spawn_blocking(move || {
         let v = &app.voice;
-        let state = upd.room.clone().unwrap_or_else(|| "away".to_string());
+        let tracker = &app.presence.tracker;
+        let _one_at_a_time = app.presence.ha_writes.lock().unwrap_or_else(|p| p.into_inner());
+        // Read under the lock, not when the change happened: whichever write
+        // comes last then leaves Home Assistant with the newest picture.
+        let state = tracker.announced_room(&upd.beacon).unwrap_or_else(|| "away".to_string());
+        let occupants = tracker.occupants_now();
         let occupied = !upd.others_in_room.is_empty();
+        let house = tracker.entity_id().to_string();
+        let body = json!({
+            "state": state,
+            "attributes": {
+                "friendly_name": "Current Room",
+                "icon": "mdi:floor-plan",
+                "person": upd.person,
+                "beacon": upd.beacon,
+                "room_already_occupied": occupied,
+                "others_in_room": upd.others_in_room,
+                "scanners": upd.scanners,
+                "occupants": occupants,
+            }
+        });
+        match crate::voice::ha(v, "POST", &format!("/api/states/{house}"), Some(&body)) {
+            Ok((s, _)) if (200..300).contains(&s) => {}
+            Ok((s, _)) => tracing::warn!(status = s, "presence: Home Assistant refused {house}"),
+            Err(e) => tracing::warn!("presence: Home Assistant {house}: {e:#}"),
+        }
         if let Some(person) = &upd.person {
             let entity = person_entity_id(person);
             let body = json!({
@@ -352,25 +383,6 @@ pub fn push_to_ha(app: &Arc<App>, upd: Update) {
                 Ok((s, _)) => tracing::warn!(status = s, "presence: Home Assistant refused {entity}"),
                 Err(e) => tracing::warn!("presence: Home Assistant {entity}: {e:#}"),
             }
-        }
-        let house = app.presence.tracker.entity_id().to_string();
-        let body = json!({
-            "state": state,
-            "attributes": {
-                "friendly_name": "Current Room",
-                "icon": "mdi:floor-plan",
-                "person": upd.person,
-                "beacon": upd.beacon,
-                "room_already_occupied": occupied,
-                "others_in_room": upd.others_in_room,
-                "scanners": upd.scanners,
-                "occupants": upd.occupants,
-            }
-        });
-        match crate::voice::ha(v, "POST", &format!("/api/states/{house}"), Some(&body)) {
-            Ok((s, _)) if (200..300).contains(&s) => {}
-            Ok((s, _)) => tracing::warn!(status = s, "presence: Home Assistant refused {house}"),
-            Err(e) => tracing::warn!("presence: Home Assistant {house}: {e:#}"),
         }
     });
 }

@@ -28,6 +28,26 @@ pub struct Home {
     pub synced_at: Option<i64>,
 }
 
+/// How a room name compares: case, spaces and punctuation ignored, so a
+/// scanner set to "family room" lands in "Family Room".
+pub fn room_key(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+impl Home {
+    /// The room a scanner's or a rule's room name means, by name, then alias.
+    pub fn room_named(&self, name: &str) -> Option<&Room> {
+        let key = room_key(name);
+        if key.is_empty() {
+            return None;
+        }
+        self.rooms
+            .iter()
+            .find(|r| room_key(&r.name) == key)
+            .or_else(|| self.rooms.iter().find(|r| r.aliases.iter().any(|a| room_key(a) == key)))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct House {
     pub id: i64,

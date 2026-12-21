@@ -143,6 +143,10 @@ struct BeaconTracker {
     climb_at_room: f64,
     /// A room far louder than the current one, and since when (see [OVERRIDE_DB]).
     overriding: Option<(String, Instant)>,
+    /// The room last handed out as a change. `current` can move ahead of it
+    /// when something only reads presence (another phone's report, the People
+    /// screen); comparing with this one keeps that move from going unannounced.
+    announced: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -236,7 +240,9 @@ impl Presence {
             Self::queue_write(st, &b);
         }
         let now = Instant::now();
-        let (room, _, scanners) = Self::resolve_beacon(st.beacons.entry(b.clone()).or_default(), &st.floors, now);
+        let t = st.beacons.entry(b.clone()).or_default();
+        let (room, _, scanners) = Self::resolve_beacon(t, &st.floors, now);
+        t.announced = room.clone();
         let person_opt = st.names.get(&b).cloned();
         let others_in_room = Self::others_in_room(st, &b, room.as_deref(), now);
         let occupants = Self::occupants(st, now);
@@ -295,7 +301,7 @@ impl Presence {
         stat.beacon = b.clone();
         stat.rssi = adjusted;
         let tracker = st.beacons.entry(b.clone()).or_default();
-        let before = tracker.current.clone();
+        let before = tracker.announced.clone();
         if adjusted >= MIN_RSSI {
             let entry = tracker.rooms.entry(room.to_string()).or_insert(RoomReading { rssi: adjusted, seen: now });
             if now.saturating_duration_since(entry.seen) > STALE_AFTER {
@@ -306,8 +312,10 @@ impl Presence {
             entry.seen = now;
             tracker.last_any = Some(now);
         }
-        let (resolved_room, changed, scanners) = Self::resolve_beacon(tracker, &st.floors, now);
-        if resolved_room != before {
+        let (resolved_room, _, scanners) = Self::resolve_beacon(tracker, &st.floors, now);
+        tracker.announced = resolved_room.clone();
+        let changed = resolved_room != before;
+        if changed {
             Self::log_change(st, now, &b, before, resolved_room.clone());
         }
         let person = st.names.get(&b).cloned();
@@ -371,7 +379,8 @@ impl Presence {
         let left = st.beacons.get_mut(&b).and_then(|t| {
             t.pending = None;
             t.rooms.clear();
-            t.current.take()
+            let current = t.current.take();
+            t.announced.take().or(current)
         });
         let changed = left.is_some();
         if changed {
@@ -770,7 +779,8 @@ impl Presence {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let st = &mut *st;
         let t = st.beacons.entry(b.clone()).or_default();
-        let before = t.current.replace(room.to_string());
+        t.current = Some(room.to_string());
+        let before = t.announced.replace(room.to_string());
         t.pending = None;
         t.overriding = None;
         t.climb_at_room = t.motion.and_then(|m| m.climb).unwrap_or(0.0);
@@ -856,6 +866,22 @@ impl Presence {
             }),
             None => PhoneWrite::Remove(beacon.to_string()),
         });
+    }
+
+    /// The room last announced for `beacon` (`None` when away).
+    pub fn announced_room(&self, beacon: &str) -> Option<String> {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.beacons.get(&norm_beacon(beacon)).and_then(|t| t.announced.clone())
+    }
+
+    /// Who is where right now: name (or beacon) to room.
+    pub fn occupants_now(&self) -> HashMap<String, String> {
+        Self::occupants(&mut self.state.lock().unwrap_or_else(|p| p.into_inner()), Instant::now())
+    }
+
+    /// Every room name the scanners have sent, spelled their way.
+    pub fn reported_rooms(&self) -> Vec<String> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).scanners.keys().cloned().collect()
     }
 
     pub fn entity_id(&self) -> &str {
@@ -956,6 +982,25 @@ mod tests {
         let u4 = p.record_at("7a3f-19b2", "Family Room", -48.0, 0.0, t0 + Duration::from_secs(5));
         assert_eq!(u4.room.as_deref(), Some("Family Room"));
         assert!(u4.changed);
+    }
+
+    /// Looking at presence (another phone's report, the People screen) can be
+    /// what notices a move. The move still has to be announced, or Home
+    /// Assistant never hears that the person left the old room.
+    #[test]
+    fn a_move_first_seen_by_a_read_is_still_announced() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        p.record_at("1111-2222", "Office", -58.0, 0.0, t0);
+        p.record_at("1111-2222", "Kitchen", -40.0, 0.0, at(1));
+        // Another phone reports after the 2 s hold: this settles the move.
+        let other = p.record_at("3333-4444", "Den", -50.0, 0.0, at(4));
+        assert_eq!(other.occupants.get("1111-2222").map(String::as_str), Some("Kitchen"));
+        let u = p.record_at("1111-2222", "Kitchen", -40.0, 0.0, at(5));
+        assert_eq!(u.room.as_deref(), Some("Kitchen"));
+        assert!(u.changed, "the move was never announced");
+        assert!(!p.record_at("1111-2222", "Kitchen", -40.0, 0.0, at(6)).changed, "announced once");
     }
 
     #[test]

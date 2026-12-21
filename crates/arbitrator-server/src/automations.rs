@@ -16,6 +16,7 @@ use std::{
 };
 
 use arbitrator_api::{
+    room_key,
     codes, AutomationAction, AutomationCondition, AutomationItem, AutomationSpec, AutomationStatePatch,
     AutomationTrigger, AutomationsResponse, HaPerson, Home,
 };
@@ -417,9 +418,150 @@ pub fn normalize_spec(spec: &AutomationSpec, home: &Home) -> Result<AutomationSp
     Ok(normalized)
 }
 
+/// Every spelling presence may use for the room a rule calls `room`. The
+/// sensors carry the name set on the scanner, and Home Assistant compares it
+/// exactly, so a rule lists the room's name, its aliases (a renamed room keeps
+/// its old name as one) and the scanners' own spellings of any of those.
+fn room_spellings(home: &Home, reported: &[String], room: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    match home.room_named(room) {
+        Some(r) => {
+            names.push(r.name.clone());
+            // An alias that is another room's name means that other room.
+            let own = |a: &&String| home.room_named(a).is_some_and(|x| x.id == r.id);
+            names.extend(r.aliases.iter().filter(own).cloned());
+        }
+        None => names.push(room.to_string()),
+    }
+    let keys: Vec<String> = names.iter().map(|n| room_key(n)).filter(|k| !k.is_empty()).collect();
+    let mut heard: Vec<&String> = reported.iter().filter(|n| keys.contains(&room_key(n))).collect();
+    heard.sort();
+    for n in heard {
+        if !names.contains(n) {
+            names.push(n.clone());
+        }
+    }
+    names
+}
+
+/// One name as a string, several as a list: Home Assistant takes both.
+fn one_or_many(mut names: Vec<String>) -> Value {
+    if names.len() == 1 {
+        json!(names.remove(0))
+    } else {
+        json!(names)
+    }
+}
+
+/// How many people `occupants` puts in a room, compared with `test`.
+fn occupied_template(presence_entity: &str, names: &[String], test: &str) -> String {
+    let mut names: Vec<String> = names.iter().map(|n| format!("'{}'", escape_jinja(&n.to_lowercase()))).collect();
+    names.dedup();
+    format!(
+        "{{{{ (state_attr('{}', 'occupants') or {{}}).values() | map('lower') | select('in', [{}]) | list | length {test} }}}}",
+        escape_jinja(presence_entity),
+        names.join(", ")
+    )
+}
+
+/// The rooms a rule names, to read or rename.
+fn rooms_mut(spec: &mut AutomationSpec) -> Vec<&mut String> {
+    let mut out = Vec::new();
+    if let AutomationTrigger::RoomEnter { room, .. } | AutomationTrigger::RoomLeave { room, .. } = &mut spec.trigger {
+        out.push(room);
+    }
+    for c in &mut spec.conditions {
+        if let AutomationCondition::RoomEmpty { room } | AutomationCondition::RoomOccupied { room } = c {
+            out.push(room);
+        }
+    }
+    out
+}
+
+/// After room `id` was renamed, got other aliases or took in another room:
+/// give the rules that use it its current name, and send them to Home
+/// Assistant again so they match everything the room is now called.
+pub async fn room_changed(app: &Arc<App>, id: i64) {
+    let now = arbitrator_core::now();
+    let work = app
+        .db(move |c| {
+            let home = home::load_home(c, false)?;
+            let Some(name) = home.rooms.iter().find(|r| r.id == id).map(|r| r.name.clone()) else {
+                return Ok((home, Vec::new()));
+            };
+            let mut rules = Vec::new();
+            for (rule, body) in house::list_rules(c, house::AUTOMATION_KIND)? {
+                let Ok(old) = serde_json::from_value::<AutomationSpec>(body) else { continue };
+                let mut spec = old.clone();
+                let mut uses = false;
+                for room in rooms_mut(&mut spec) {
+                    if home.room_named(room).is_some_and(|r| r.id == id) {
+                        room.clone_from(&name);
+                        uses = true;
+                    }
+                }
+                if !uses {
+                    continue;
+                }
+                if spec != old {
+                    // A description we wrote names the old room; write it again.
+                    if old.description == auto_description(&old, &home) {
+                        spec.description = auto_description(&spec, &home);
+                    }
+                    if let Ok(body) = serde_json::to_value(&spec) {
+                        house::set_rule(c, &rule, house::AUTOMATION_KIND, &body, now)?;
+                    }
+                }
+                rules.push((rule, spec));
+            }
+            Ok((home, rules))
+        })
+        .await;
+    let (home, rules) = match work {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::warn!(room = id, "could not update the automations for this room: {e:#}");
+            return;
+        }
+    };
+    if rules.is_empty() || app.voice.config().ha.is_none() {
+        return;
+    }
+    // Home Assistant can take a while; the rename doesn't wait for it.
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let tracker = &app.presence.tracker;
+        for (rule, spec) in rules {
+            let Ok(config) = compile_ha_config(&rule, &spec, &home, tracker.entity_id(), &tracker.reported_rooms()) else {
+                continue;
+            };
+            let path = format!("/api/config/automation/config/{rule}");
+            // Only one that is still there: a POST would bring back a rule
+            // that was deleted in Home Assistant.
+            let res = match voice::ha(&app.voice, "GET", &path, None) {
+                Ok((200, _)) => voice::ha(&app.voice, "POST", &path, Some(&config)),
+                other => other,
+            };
+            match res {
+                Ok((status, _)) if (200..300).contains(&status) => tracing::info!(id = %rule, "automation follows its room"),
+                Ok((status, _)) => tracing::warn!(id = %rule, status, "Home Assistant did not take the room change"),
+                Err(e) => tracing::warn!(id = %rule, "Home Assistant unreachable for a room change: {e:#}"),
+            }
+        }
+    });
+}
+
 /// Compile a validated [`AutomationSpec`] into a Home Assistant automation
 /// config JSON object suitable for `POST /api/config/automation/config/{id}`.
-pub fn compile_ha_config(id: &str, spec: &AutomationSpec, home: &Home, presence_entity: &str) -> Result<Value, &'static str> {
+///
+/// `reported` is how the scanners spell their rooms (see [`room_spellings`]).
+pub fn compile_ha_config(
+    id: &str,
+    spec: &AutomationSpec,
+    home: &Home,
+    presence_entity: &str,
+    reported: &[String],
+) -> Result<Value, &'static str> {
     let spec = normalize_spec(spec, home)?;
     let presence_entity = if presence_entity.trim().is_empty() { "sensor.homevoice_room" } else { presence_entity.trim() };
 
@@ -441,7 +583,7 @@ pub fn compile_ha_config(id: &str, spec: &AutomationSpec, home: &Home, presence_
             let mut obj = Map::new();
             obj.insert("trigger".into(), json!("state"));
             obj.insert("entity_id".into(), json!(presence::tracker::person_entity_id(person)));
-            obj.insert("to".into(), json!(room));
+            obj.insert("to".into(), one_or_many(room_spellings(home, reported, room)));
             if *for_s > 0 {
                 obj.insert("for".into(), json!(format_hms(*for_s)));
             }
@@ -451,7 +593,7 @@ pub fn compile_ha_config(id: &str, spec: &AutomationSpec, home: &Home, presence_
             let mut obj = Map::new();
             obj.insert("trigger".into(), json!("state"));
             obj.insert("entity_id".into(), json!(presence::tracker::person_entity_id(person)));
-            obj.insert("from".into(), json!(room));
+            obj.insert("from".into(), one_or_many(room_spellings(home, reported, room)));
             if *for_s > 0 {
                 obj.insert("for".into(), json!(format_hms(*for_s)));
             }
@@ -508,19 +650,11 @@ pub fn compile_ha_config(id: &str, spec: &AutomationSpec, home: &Home, presence_
                 json!({ "condition": "time", "after": format_hhmm00(ah, am), "before": format_hhmm00(bh, bm) })
             }
             AutomationCondition::RoomEmpty { room } => {
-                let tpl = format!(
-                    "{{{{ '{}' not in ((state_attr('{}', 'occupants') or {{}}).values() | list) }}}}",
-                    escape_jinja(room),
-                    escape_jinja(presence_entity)
-                );
+                let tpl = occupied_template(presence_entity, &room_spellings(home, reported, room), "== 0");
                 json!({ "condition": "template", "value_template": tpl })
             }
             AutomationCondition::RoomOccupied { room } => {
-                let tpl = format!(
-                    "{{{{ '{}' in ((state_attr('{}', 'occupants') or {{}}).values() | list) }}}}",
-                    escape_jinja(room),
-                    escape_jinja(presence_entity)
-                );
+                let tpl = occupied_template(presence_entity, &room_spellings(home, reported, room), "> 0");
                 json!({ "condition": "template", "value_template": tpl })
             }
             AutomationCondition::DeviceIs { entity_id, state, .. } => {
@@ -815,7 +949,7 @@ async fn save_impl(app: Arc<App>, id: Option<String>, spec: AutomationSpec) -> R
         Err(code) => return error(StatusCode::UNPROCESSABLE_ENTITY, code),
     };
     let presence_entity = app.presence.tracker.entity_id().to_string();
-    let ha_config = match compile_ha_config(&id, &normalized, &home, &presence_entity) {
+    let ha_config = match compile_ha_config(&id, &normalized, &home, &presence_entity, &app.presence.tracker.reported_rooms()) {
         Ok(v) => v,
         Err(code) => return error(StatusCode::UNPROCESSABLE_ENTITY, code),
     };
@@ -1058,7 +1192,7 @@ mod tests {
                 AutomationAction::DeviceAction { device_id: 1, entity_id: "light.porch".into(), action: "turn_off".into(), value: None },
             ],
         };
-        let v = compile_ha_config("arbitrator_arriving_home", &arrive, &h, "sensor.homevoice_room").unwrap();
+        let v = compile_ha_config("arbitrator_arriving_home", &arrive, &h, "sensor.homevoice_room", &[]).unwrap();
         assert_eq!(v["triggers"][0]["trigger"], "zone.entered");
         assert_eq!(v["triggers"][0]["target"]["entity_id"], "person.enoch");
         assert_eq!(v["conditions"][0]["state"], "below_horizon");
@@ -1079,7 +1213,7 @@ mod tests {
                 value: None,
             }],
         };
-        let v = compile_ha_config("arbitrator_leaving_home", &leave, &h, "sensor.homevoice_room").unwrap();
+        let v = compile_ha_config("arbitrator_leaving_home", &leave, &h, "sensor.homevoice_room", &[]).unwrap();
         assert_eq!(v["triggers"][0]["trigger"], "zone.left");
         assert_eq!(v["triggers"][0]["options"]["for"], "00:01:00");
         assert_eq!(v["description"], "Porch lights off when Enoch leaves.");
@@ -1099,7 +1233,7 @@ mod tests {
                 value: None,
             }],
         };
-        let v = compile_ha_config("arbitrator_loft_on", &loft_on, &h, "sensor.homevoice_room").unwrap();
+        let v = compile_ha_config("arbitrator_loft_on", &loft_on, &h, "sensor.homevoice_room", &[]).unwrap();
         assert_eq!(v["triggers"][0]["entity_id"], "sensor.homevoice_room_enoch");
         assert_eq!(v["triggers"][0]["to"], "Loft");
         assert_eq!(v["conditions"].as_array().unwrap().len(), 2);
@@ -1119,13 +1253,46 @@ mod tests {
                 value: None,
             }],
         };
-        let v = compile_ha_config("arbitrator_loft_off", &loft_off, &h, "sensor.homevoice_room").unwrap();
+        let v = compile_ha_config("arbitrator_loft_off", &loft_off, &h, "sensor.homevoice_room", &[]).unwrap();
         assert_eq!(v["triggers"][0]["from"], "Loft");
         assert_eq!(v["triggers"][0]["for"], "00:00:30");
         assert_eq!(
             v["conditions"][1]["value_template"],
-            "{{ 'Loft' not in ((state_attr('sensor.homevoice_room', 'occupants') or {}).values() | list) }}"
+            "{{ (state_attr('sensor.homevoice_room', 'occupants') or {}).values() | map('lower') | select('in', ['loft']) | list | length == 0 }}"
         );
+    }
+
+    #[test]
+    fn a_rule_lists_every_name_its_room_goes_by() {
+        let room = |id, name: &str, aliases: &[&str]| arbitrator_api::Room {
+            id,
+            name: name.into(),
+            house_id: 1,
+            floor_id: None,
+            floor: None,
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        };
+        let mut h = test_home();
+        h.rooms = vec![room(1, "Attic", &["Loft", "Den"]), room(2, "Den", &[])];
+        let reported = ["loft".to_string(), "Kitchen".into(), "den".into()];
+        // The old name, and the scanner's spelling of it, still count. "Den"
+        // is another room, so this one doesn't answer to it.
+        assert_eq!(room_spellings(&h, &reported, "Loft"), ["Attic", "Loft", "loft"]);
+        assert_eq!(room_spellings(&h, &reported, "Den"), ["Den", "den"]);
+        // A room Arbitrator doesn't know keeps the name in the rule.
+        assert_eq!(room_spellings(&h, &reported, "Shed"), ["Shed"]);
+
+        let spec = AutomationSpec {
+            name: "Off".into(),
+            description: String::new(),
+            trigger: AutomationTrigger::RoomLeave { person: "Enoch".into(), room: "Attic".into(), for_s: 0 },
+            conditions: vec![AutomationCondition::RoomEmpty { room: "Attic".into() }],
+            actions: vec![AutomationAction::Delay { seconds: 1 }],
+        };
+        let v = compile_ha_config("arbitrator_off", &spec, &h, "sensor.homevoice_room", &reported).unwrap();
+        assert_eq!(v["triggers"][0]["from"], json!(["Attic", "Loft", "loft"]));
+        assert!(v["triggers"][0].get("for").is_none(), "no hold needed");
+        assert!(v["conditions"][0]["value_template"].as_str().unwrap().contains("select('in', ['attic', 'loft'])"));
     }
 
     #[test]
@@ -1138,7 +1305,7 @@ mod tests {
             conditions: vec![],
             actions: vec![AutomationAction::Delay { seconds: 10 }],
         };
-        assert_eq!(compile_ha_config("arbitrator_bad", &bad_time, &h, "sensor.homevoice_room"), Err(codes::INVALID_REQUEST));
+        assert_eq!(compile_ha_config("arbitrator_bad", &bad_time, &h, "sensor.homevoice_room", &[]), Err(codes::INVALID_REQUEST));
 
         let bad_action = AutomationSpec {
             name: "Bad action".into(),
@@ -1153,7 +1320,7 @@ mod tests {
             }],
         };
         assert_eq!(
-            compile_ha_config("arbitrator_bad", &bad_action, &h, "sensor.homevoice_room"),
+            compile_ha_config("arbitrator_bad", &bad_action, &h, "sensor.homevoice_room", &[]),
             Err(codes::UNSUPPORTED_ACTION)
         );
     }

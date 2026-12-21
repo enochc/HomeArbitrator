@@ -121,9 +121,9 @@ pub fn load_room(conn: &Connection, id: i64) -> rusqlite::Result<Option<Room>> {
 /// Apply a patch to a room and return it as it now stands.
 pub fn patch_room(conn: &mut Connection, id: i64, p: &RoomPatch) -> Result<Room, EditError> {
     let tx = conn.transaction()?;
-    if load_room(&tx, id)?.is_none() {
+    let Some(before) = load_room(&tx, id)? else {
         return Err(EditError::NotFound);
-    }
+    };
     match &p.name {
         Some(Some(name)) => {
             tx.execute("UPDATE rooms SET name = ?2, name_set_by_user = 1 WHERE id = ?1", params![id, clean_name(name)?])?;
@@ -132,6 +132,9 @@ pub fn patch_room(conn: &mut Connection, id: i64, p: &RoomPatch) -> Result<Room,
             tx.execute("UPDATE rooms SET name = coalesce(source_name, name), name_set_by_user = 0 WHERE id = ?1", [id])?;
         }
         None => {}
+    }
+    if p.name.is_some() && p.aliases.is_none() {
+        keep_old_room_name(&tx, id, &before)?;
     }
     if let Some(aliases) = &p.aliases {
         let json = serde_json::to_string(&clean_aliases(aliases)).unwrap_or_else(|_| "[]".into());
@@ -155,6 +158,26 @@ pub fn patch_room(conn: &mut Connection, id: i64, p: &RoomPatch) -> Result<Room,
     }
     tx.commit()?;
     load_room(conn, id)?.ok_or(EditError::NotFound)
+}
+
+/// After a rename, keep the old name as an alias. The room's scanner still
+/// reports it, and automations and presence find the room by it. Skipped when
+/// another room has that name now.
+fn keep_old_room_name(tx: &Connection, id: i64, before: &Room) -> rusqlite::Result<()> {
+    let name: String = tx.query_row("SELECT name FROM rooms WHERE id = ?1", [id], |r| r.get(0))?;
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM rooms WHERE id <> ?1 AND name = ?2 COLLATE NOCASE)",
+        params![id, before.name],
+        |r| r.get(0),
+    )?;
+    if taken || name.eq_ignore_ascii_case(&before.name) {
+        return Ok(());
+    }
+    let mut aliases = before.aliases.clone();
+    aliases.push(before.name.clone());
+    let json = serde_json::to_string(&clean_aliases(&aliases)).unwrap_or_else(|_| "[]".into());
+    tx.execute("UPDATE rooms SET aliases = ?2, aliases_set_by_user = 1 WHERE id = ?1", params![id, json])?;
+    Ok(())
 }
 
 /// Where a room came from, read before a merge deletes it.

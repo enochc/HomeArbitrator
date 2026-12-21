@@ -141,9 +141,16 @@ fn main() {
         &[],
         "Alex",
     );
+    let tpl_gone = tpl.clone();
     screen.open_automation_editor(&ui, None, tpl);
     shot(&window, &ui, 1000, 780, &dir.join("automation-editor.png"));
     shot(&window, &ui, 400, 820, &dir.join("automation-editor-phone.png"));
+    // A saved rule whose room and person are gone keeps them, marked.
+    let mut gone = tpl_gone;
+    gone.trigger = arbitrator_api::AutomationTrigger::RoomLeave { person: "Robin".into(), room: "Shed".into(), for_s: 0 };
+    gone.conditions = vec![arbitrator_api::AutomationCondition::RoomEmpty { room: "Shed".into() }];
+    screen.open_automation_editor(&ui, Some("arbitrator_shed".into()), gone);
+    shot(&window, &ui, 400, 820, &dir.join("automation-editor-missing-phone.png"));
     ui.set_auto_editor_open(false);
     screen.room = Some(2);
 

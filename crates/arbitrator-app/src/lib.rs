@@ -73,6 +73,13 @@ const COND_KINDS: &[&str] = &[
     "Device is in state",
 ];
 
+/// Add one entry to a picker's list.
+fn push_label(list: &ModelRc<SharedString>, label: String) {
+    if let Some(list) = list.as_any().downcast_ref::<VecModel<SharedString>>() {
+        list.push(label.into());
+    }
+}
+
 fn action_display(action: &str) -> &'static str {
     match action {
         "turn_on" => "Turn on",
@@ -436,6 +443,51 @@ impl Screen {
         self.sync_action_choices(ui, 0);
     }
 
+    /// Where a saved rule's room is in the list. A room that is gone is added
+    /// to the list as "not found", so opening and saving a rule never swaps it
+    /// for another one. The same goes for the three below.
+    fn pick_room(&mut self, ui: &AppWindow, room: &str) -> i32 {
+        let known = self.home.as_ref().and_then(|h| h.room_named(room)).map_or(room, |r| r.name.as_str());
+        let (i, missing) = view::find_or_keep(&mut self.draft.room_names, |r| r == known, || room.to_string());
+        if missing {
+            push_label(&ui.get_auto_room_names(), view::not_found(room));
+        }
+        i
+    }
+
+    fn pick_presence_person(&mut self, ui: &AppWindow, person: &str) -> i32 {
+        let same = |p: &String| p.eq_ignore_ascii_case(person);
+        let (i, missing) = view::find_or_keep(&mut self.draft.presence_people, same, || person.to_string());
+        if missing {
+            push_label(&ui.get_auto_presence_people(), view::not_found(person));
+        }
+        i
+    }
+
+    fn pick_ha_person(&mut self, ui: &AppWindow, entity: &str) -> i32 {
+        let keep = || HaPerson { entity_id: entity.to_string(), name: entity.to_string() };
+        let (i, missing) = view::find_or_keep(&mut self.draft.ha_people, |p| p.entity_id == entity, keep);
+        if missing {
+            push_label(&ui.get_auto_ha_people(), view::not_found(entity));
+        }
+        i
+    }
+
+    fn pick_state_target(&mut self, ui: &AppWindow, device_id: i64, entity: &str) -> i32 {
+        let keep = || view::ActionTarget {
+            device_id,
+            entity_id: entity.to_string(),
+            label: view::not_found(entity),
+            domain: entity.split('.').next().unwrap_or_default().to_string(),
+            actions: Vec::new(),
+        };
+        let (i, missing) = view::find_or_keep(&mut self.draft.state_targets, |t| t.entity_id == entity, keep);
+        if missing {
+            push_label(&ui.get_auto_state_target_names(), view::not_found(entity));
+        }
+        i
+    }
+
     /// Populate and open the automation editor modal for a new or existing rule.
     pub fn open_automation_editor(&mut self, ui: &AppWindow, editing_id: Option<String>, spec: AutomationSpec) {
         self.prepare_draft_options(ui);
@@ -466,30 +518,30 @@ impl Screen {
         match &spec.trigger {
             AutomationTrigger::RoomEnter { person, room, for_s } => {
                 ui.set_auto_trigger_kind_index(0);
-                let pi = self.draft.presence_people.iter().position(|p| p.eq_ignore_ascii_case(person)).unwrap_or(0);
-                let ri = self.draft.room_names.iter().position(|r| r.eq_ignore_ascii_case(room)).unwrap_or(0);
-                ui.set_auto_trigger_person_index(pi as i32);
-                ui.set_auto_trigger_room_index(ri as i32);
+                let pi = self.pick_presence_person(ui, person);
+                let ri = self.pick_room(ui, room);
+                ui.set_auto_trigger_person_index(pi);
+                ui.set_auto_trigger_room_index(ri);
                 ui.set_auto_trigger_for_s(for_s.to_string().into());
             }
             AutomationTrigger::RoomLeave { person, room, for_s } => {
                 ui.set_auto_trigger_kind_index(1);
-                let pi = self.draft.presence_people.iter().position(|p| p.eq_ignore_ascii_case(person)).unwrap_or(0);
-                let ri = self.draft.room_names.iter().position(|r| r.eq_ignore_ascii_case(room)).unwrap_or(0);
-                ui.set_auto_trigger_person_index(pi as i32);
-                ui.set_auto_trigger_room_index(ri as i32);
+                let pi = self.pick_presence_person(ui, person);
+                let ri = self.pick_room(ui, room);
+                ui.set_auto_trigger_person_index(pi);
+                ui.set_auto_trigger_room_index(ri);
                 ui.set_auto_trigger_for_s(for_s.to_string().into());
             }
             AutomationTrigger::ZoneEnter { person_entity, for_s } => {
                 ui.set_auto_trigger_kind_index(2);
-                let pi = self.draft.ha_people.iter().position(|p| p.entity_id == *person_entity).unwrap_or(0);
-                ui.set_auto_trigger_ha_person_index(pi as i32);
+                let pi = self.pick_ha_person(ui, person_entity);
+                ui.set_auto_trigger_ha_person_index(pi);
                 ui.set_auto_trigger_for_s(for_s.to_string().into());
             }
             AutomationTrigger::ZoneLeave { person_entity, for_s } => {
                 ui.set_auto_trigger_kind_index(3);
-                let pi = self.draft.ha_people.iter().position(|p| p.entity_id == *person_entity).unwrap_or(0);
-                ui.set_auto_trigger_ha_person_index(pi as i32);
+                let pi = self.pick_ha_person(ui, person_entity);
+                ui.set_auto_trigger_ha_person_index(pi);
                 ui.set_auto_trigger_for_s(for_s.to_string().into());
             }
             AutomationTrigger::Time { at } => {
@@ -501,10 +553,10 @@ impl Screen {
                 ui.set_auto_trigger_sun_index(if event == "sunrise" { 1 } else { 0 });
                 ui.set_auto_trigger_offset_min(offset_min.to_string().into());
             }
-            AutomationTrigger::DeviceState { entity_id, to, for_s, .. } => {
+            AutomationTrigger::DeviceState { device_id, entity_id, to, for_s } => {
                 ui.set_auto_trigger_kind_index(6);
-                let ti = self.draft.state_targets.iter().position(|t| t.entity_id == *entity_id).unwrap_or(0);
-                ui.set_auto_trigger_state_target_index(ti as i32);
+                let ti = self.pick_state_target(ui, *device_id, entity_id);
+                ui.set_auto_trigger_state_target_index(ti);
                 ui.set_auto_trigger_state_to(to.as_str().into());
                 ui.set_auto_trigger_for_s(for_s.to_string().into());
             }

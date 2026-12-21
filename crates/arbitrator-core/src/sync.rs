@@ -754,6 +754,17 @@ mod edit_tests {
     }
 
     #[test]
+    fn a_renamed_room_keeps_its_old_name_as_an_alias() {
+        let (mut c, _, room) = setup();
+        let rename = |n: &str| RoomPatch { name: Some(Some(n.into())), ..Default::default() };
+        assert_eq!(patch_room(&mut c, room, &rename("Den")).unwrap().aliases, ["Office"]);
+        // A sync doesn't drop it, and renaming back leaves no alias of itself.
+        apply_discovery(&mut c, "ha_main", &discovery("Hue", &[]), 3).unwrap();
+        assert_eq!(load_home(&c, false).unwrap().rooms[0].aliases, ["Office"]);
+        assert_eq!(patch_room(&mut c, room, &rename("Office")).unwrap().aliases, ["Den"]);
+    }
+
+    #[test]
     fn floors_sync_sort_and_keep_what_people_set() {
         let (mut c, _, room) = setup();
         let home = load_home(&c, false).unwrap();
