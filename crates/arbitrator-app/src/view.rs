@@ -284,6 +284,43 @@ pub fn merge_choices(home: &Home, room: i64) -> Vec<(i64, String)> {
     out
 }
 
+/// One room a device can move to, for "Move to room" in the device menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveChoice {
+    pub id: i64,
+    pub name: String,
+    /// Its floor's name, empty when it is on none.
+    pub floor: String,
+}
+
+/// The rooms a device can move to: the other rooms of its house (or of
+/// `house` when it is in no room yet), top floor first like the room menu,
+/// then by name, rooms on no floor last.
+pub fn move_choices(home: &Home, device: i64, house: Option<i64>) -> Vec<MoveChoice> {
+    let Some(d) = home.devices.iter().find(|d| d.id == device) else { return Vec::new() };
+    let current = d.room_id.and_then(|id| home.rooms.iter().find(|r| r.id == id));
+    let Some(house) = current.map(|r| r.house_id).or(house).or_else(|| home.houses.first().map(|h| h.id)) else {
+        return Vec::new();
+    };
+    let order = floor_order(home, house);
+    // Top floor first; no floor after every floor.
+    let rank = |f: Option<i64>| match f.and_then(|f| order.iter().position(|o| o.id == f)) {
+        Some(i) => order.len() - 1 - i,
+        None => order.len(),
+    };
+    let mut rooms: Vec<&arbitrator_api::Room> =
+        home.rooms.iter().filter(|r| r.house_id == house && Some(r.id) != d.room_id).collect();
+    rooms.sort_by_cached_key(|r| (rank(r.floor_id), r.name.to_lowercase()));
+    rooms
+        .into_iter()
+        .map(|r| MoveChoice {
+            id: r.id,
+            name: r.name.clone(),
+            floor: r.floor_id.and_then(|f| order.iter().find(|o| o.id == f)).map(|f| f.name.clone()).unwrap_or_default(),
+        })
+        .collect()
+}
+
 /// One floor as the room menu lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloorChoice {
@@ -1352,6 +1389,19 @@ mod tests {
         // A scene in a room stays there.
         assert!(tiles(&h, 2).iter().any(|t| t.name == "Movie Time"));
         assert!(is_routines(AUTOMATIONS) && !is_routines(NO_ROOM));
+    }
+
+    #[test]
+    fn move_choices_skip_the_current_room_top_floor_first() {
+        let h = home();
+        // Lamp (3) is in the Living Room on Main.
+        let c = move_choices(&h, 3, None);
+        let names: Vec<(&str, &str)> = c.iter().map(|m| (m.name.as_str(), m.floor.as_str())).collect();
+        assert_eq!(names, [("Bedroom", "Upstairs"), ("Kitchen", "Main"), ("Garage", "")]);
+        // A device in no room can go to any room of the house.
+        let c = move_choices(&h, 11, Some(1));
+        assert_eq!(c.len(), 4);
+        assert!(move_choices(&h, 999, Some(1)).is_empty());
     }
 
     #[test]

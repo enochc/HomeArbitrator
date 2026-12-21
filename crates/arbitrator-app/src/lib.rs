@@ -682,12 +682,18 @@ impl Screen {
         };
         if !ui.get_menu_open() || ui.get_menu_device() != device as i32 {
             ui.set_menu_edit_name(d.name.as_str().into());
+            ui.set_menu_moving(false);
         }
         ui.set_menu_device(device as i32);
         ui.set_menu_name(d.name.as_str().into());
         let home = self.home.as_ref().expect("checked above");
         ui.set_menu_mates(model(
             view::room_mates(home, device).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
+        ));
+        ui.set_menu_move_choices(model(
+            view::move_choices(home, device, self.house)
+                .into_iter()
+                .map(|r| RoomChoiceItem { id: r.id as i32, name: r.name.into(), floor: r.floor.into() }),
         ));
         ui.set_menu_hidden(d.hidden);
         ui.set_menu_controls(model(view::controls(d).into_iter().map(control_item)));
@@ -1356,6 +1362,18 @@ pub fn run() -> Result<(), slint::PlatformError> {
             // An empty name goes back to the source's name.
             let patch = DevicePatch { name: Some((!name.is_empty()).then_some(name)), ..Default::default() };
             worker.send(Command::Patch { device: id as i64, patch });
+        }
+    });
+    ui.on_move_device({
+        let (ui, worker) = (ui.as_weak(), worker.clone());
+        move |device, room| {
+            if let Some(ui) = ui.upgrade() {
+                ui.set_menu_moving(false);
+                ui.set_menu_open(false);
+            }
+            // The server writes the move back to the device's sources.
+            let patch = DevicePatch { room_id: Some(Some(room as i64)), ..Default::default() };
+            worker.send(Command::Patch { device: device as i64, patch });
         }
     });
     ui.on_open_room_menu({

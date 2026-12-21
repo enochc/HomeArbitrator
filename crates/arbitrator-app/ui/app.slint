@@ -3,9 +3,9 @@ import { AutomationCardItem, AutomationEditorModal, AutomationsView, DraftListIt
 import { ExchangeItem, MicButton, VoicePanel } from "voice.slint";
 import { Icons, VectorIcon } from "icons.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
+import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomChoiceItem, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
+export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomChoiceItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
 
 // "These two look like one device", with the answer buttons.
 // First "is it one thing?", then which name to keep.
@@ -1555,6 +1555,10 @@ export component AppWindow inherits Window {
     // Every control the device offers (fan presets, thermostat modes, ...).
     in property <[ControlItem]> menu-controls;
     in-out property <string> menu-edit-name;
+    // Rooms the device can move to, and whether that list is showing
+    // (behind "Move to room").
+    in property <[RoomChoiceItem]> menu-move-choices;
+    in-out property <bool> menu-moving;
 
     // Room menu: its name and which floor it is on.
     in-out property <bool> room-menu-open;
@@ -1667,6 +1671,8 @@ export component AppWindow inherits Window {
     callback set-hidden(int, bool);
     callback merge(int, int);
     callback rename(int, string);
+    // Put device (first) in room (second).
+    callback move-device(int, int);
     callback open-room-menu(int);
     callback rename-room(int, string);
     // Floor id 0 takes the room off any floor.
@@ -2415,6 +2421,65 @@ export component AppWindow inherits Window {
                         compact: true;
                         enabled: !root.busy;
                         clicked => { root.use-route(root.menu-device, r.entity); }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.border-subtle; }
+                if root.menu-move-choices.length > 0 && !root.menu-moving: HorizontalLayout {
+                    alignment: start;
+                    ActionButton {
+                        text: @tr("Move to room");
+                        compact: true;
+                        enabled: !root.busy;
+                        clicked => { root.menu-moving = true; }
+                    }
+                }
+                if root.menu-moving: VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: @tr("Move this device to:");
+                        color: Theme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    Flickable {
+                        height: Math.min(move-list.preferred-height, 220px);
+                        content-height: move-list.preferred-height;
+                        move-list := VerticalLayout {
+                            spacing: 6px;
+                            for r in root.menu-move-choices: HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: r.name;
+                                    color: Theme.text;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                if r.floor != "": Text {
+                                    text: r.floor;
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 0;
+                                }
+                                ActionButton {
+                                    text: @tr("Move here");
+                                    compact: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.move-device(root.menu-device, r.id); }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            text: @tr("Cancel");
+                            variant: "ghost";
+                            compact: true;
+                            clicked => { root.menu-moving = false; }
+                        }
                     }
                 }
                 if root.menu-mates.length > 0: VerticalLayout {
