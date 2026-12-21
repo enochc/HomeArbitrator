@@ -2491,44 +2491,52 @@ export component AppWindow inherits Window {
                 }
                 if root.height-floor == 0: VerticalLayout {
                 spacing: 10px;
-                for f[i] in root.room-menu-floors: HorizontalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: f.current ? @tr("● {}", f.name) : f.name;
-                        color: f.current ? Theme.accent : Theme.text;
-                        font-size: 13px;
-                        font-weight: f.current ? 600 : 400;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        horizontal-stretch: 1;
+                // Name and order on the first line; what to do with the
+                // floor on the second, so names don't get cut off on a phone.
+                for f[i] in root.room-menu-floors: VerticalLayout {
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: f.current ? @tr("● {}", f.name) : f.name;
+                            color: f.current ? Theme.accent : Theme.text;
+                            font-size: 13px;
+                            font-weight: f.current ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        IconButton {
+                            icon: Icons.chevron-up;
+                            icon-size: 16px;
+                            button-size: 28px;
+                            enabled: !root.busy && f.can-up;
+                            clicked => { root.move-floor(f.id, true); }
+                        }
+                        IconButton {
+                            icon: Icons.chevron-down;
+                            icon-size: 16px;
+                            button-size: 28px;
+                            enabled: !root.busy && f.can-down;
+                            clicked => { root.move-floor(f.id, false); }
+                        }
                     }
-                    // The stairs up from this floor: how high, for presence.
-                    if f.above != "": ActionButton {
-                        text: f.height != "" ? @tr("↑ {} m", f.height) : @tr("↑ Height");
-                        variant: "ghost";
-                        compact: true;
-                        enabled: !root.busy;
-                        clicked => { root.open-height(i); }
-                    }
-                    if !f.current: ActionButton {
-                        text: @tr("Put here");
-                        compact: true;
-                        enabled: !root.busy;
-                        clicked => { root.set-room-floor(root.room-menu-room, f.id); }
-                    }
-                    IconButton {
-                        icon: Icons.chevron-up;
-                        icon-size: 16px;
-                        button-size: 28px;
-                        enabled: !root.busy && f.can-up;
-                        clicked => { root.move-floor(f.id, true); }
-                    }
-                    IconButton {
-                        icon: Icons.chevron-down;
-                        icon-size: 16px;
-                        button-size: 28px;
-                        enabled: !root.busy && f.can-down;
-                        clicked => { root.move-floor(f.id, false); }
+                    if f.above != "" || !f.current: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        // The stairs up from this floor: how high, for presence.
+                        if f.above != "": ActionButton {
+                            text: f.height != "" ? @tr("Stairs up: {} m", f.height) : @tr("Stairs up: set height");
+                            compact: true;
+                            enabled: !root.busy;
+                            clicked => { root.open-height(i); }
+                        }
+                        if !f.current: ActionButton {
+                            text: @tr("Put here");
+                            compact: true;
+                            enabled: !root.busy;
+                            clicked => { root.set-room-floor(root.room-menu-room, f.id); }
+                        }
                     }
                 }
                 }
@@ -2536,12 +2544,12 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     LineEdit {
                         text <=> root.room-menu-new-floor;
-                        placeholder-text: @tr("New floor, e.g. Basement");
+                        placeholder-text: @tr("New floor for this room");
                         horizontal-stretch: 1;
                         accepted => { root.add-floor(root.room-menu-room, self.text); }
                     }
                     ActionButton {
-                        text: @tr("Add and put here");
+                        text: @tr("Add here");
                         compact: true;
                         enabled: !root.busy && root.room-menu-new-floor != "";
                         clicked => { root.add-floor(root.room-menu-room, root.room-menu-new-floor); }
