@@ -133,10 +133,6 @@ pub struct Screen {
     pub automations_note: String,
     /// Editor wizard backing state.
     pub draft: AutomationDraft,
-    /// Where hold-to-dim left each light that can't report its brightness
-    /// (a Bond fan light), by light entity: the app's guess from how long
-    /// the button was held. In memory only.
-    pub dim_guess: std::collections::HashMap<String, i32>,
 }
 
 impl Default for Screen {
@@ -157,7 +153,6 @@ impl Default for Screen {
             automations: None,
             automations_note: String::new(),
             draft: AutomationDraft::default(),
-            dim_guess: Default::default(),
         }
     }
 }
@@ -289,17 +284,7 @@ impl Screen {
         ui.set_room_id(room as i32);
         let title = floors.iter().flat_map(|f| &f.rooms).find(|r| r.id == room).map(|r| r.name.clone()).unwrap_or_default();
         ui.set_room_title(title.into());
-        let items: Vec<DeviceItem> = view::tiles(home, room)
-            .iter()
-            .map(|t| {
-                let mut item = device_item(t);
-                if item.has_light && item.light_can_hold && item.light_on {
-                    item.light_guess = self.dim_guess.get(item.light_entity.as_str()).copied().unwrap_or(-1);
-                }
-                item
-            })
-            .collect();
-        set_devices(ui, items);
+        set_devices(ui, view::tiles(home, room).iter().map(device_item).collect());
         match view::duplicate_in(home, &self.duplicates, room) {
             Some(d) => {
                 if !ui.get_dup_shown() || ui.get_dup_keep() != d.keep as i32 || ui.get_dup_from() != d.from as i32 {
@@ -805,7 +790,6 @@ fn device_item(t: &view::Tile) -> DeviceItem {
         light_hold_start: t.light.as_ref().and_then(|l| l.hold.as_ref()).map(|h| h.0.as_str()).unwrap_or("").into(),
         light_hold_stop: t.light.as_ref().and_then(|l| l.hold.as_ref()).map(|h| h.1.as_str()).unwrap_or("").into(),
         light_white: t.light.as_ref().and_then(|l| l.white.as_deref()).unwrap_or("").into(),
-        light_guess: -1,
         slider: t.slider.as_str().into(),
         speeds: t.speeds,
         speed: t.speed,
@@ -1311,24 +1295,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     ui.on_device_action({
         let worker = worker.clone();
-        let (weak, screen) = (ui.as_weak(), screen.clone());
         move |device, entity, action, value| {
-            // A hold-to-dim stop carries where the app guesses the light
-            // ended up, for its bulb to show. The server gets no value.
-            if action == "stop_dimming" {
-                if let (Some(ui), Ok(mut s)) = (weak.upgrade(), screen.try_borrow_mut()) {
-                    let light = ui
-                        .get_devices()
-                        .iter()
-                        .find(|d| d.id == device)
-                        .map(|d| d.light_entity.to_string())
-                        .unwrap_or_default();
-                    if !light.is_empty() {
-                        s.dim_guess.insert(light, (value.round() as i32).clamp(0, 100));
-                        s.render(&ui);
-                    }
-                }
-            }
             let value = action_takes_value(&action).then_some(value as f64);
             let entity_id = (!entity.is_empty()).then(|| entity.to_string());
             worker.send(Command::Action {
