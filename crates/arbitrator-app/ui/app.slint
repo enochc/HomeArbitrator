@@ -3,9 +3,9 @@ import { AutomationCardItem, AutomationEditorModal, AutomationsView, DraftListIt
 import { ExchangeItem, MicButton, VoicePanel } from "voice.slint";
 import { Icons, VectorIcon } from "icons.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, ChangeItem, DebugEventItem, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
+import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
+export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
 
 // "These two look like one device", with the answer buttons.
 // First "is it one thing?", then which name to keep.
@@ -1552,6 +1552,8 @@ export component AppWindow inherits Window {
     in property <bool> menu-hidden;
     in property <[RouteItem]> menu-routes;
     in property <[HiddenItem]> menu-mates;
+    // Every control the device offers (fan presets, thermostat modes, ...).
+    in property <[ControlItem]> menu-controls;
     in-out property <string> menu-edit-name;
 
     // Room menu: its name and which floor it is on.
@@ -1657,6 +1659,8 @@ export component AppWindow inherits Window {
     callback select-room(int);
     callback go-home();
     callback device-action(int, string, string, float);
+    // (device, entity, action, value, option): a device menu control.
+    callback device-control(int, string, string, float, string);
     callback save-settings(string, string);
     callback open-menu(int);
     callback use-route(int, string);
@@ -2327,7 +2331,12 @@ export component AppWindow inherits Window {
             drop-shadow-blur: 28px;
             drop-shadow-color: #00000090;
             TouchArea { }
+            // Scrolls when the controls make the menu taller than the screen.
+            menu-scroll := Flickable {
+            content-height: menu-layout.preferred-height;
+            content-width: self.width;
             menu-layout := VerticalLayout {
+                width: menu-scroll.width;
                 padding: 18px;
                 spacing: 10px;
                 HorizontalLayout {
@@ -2348,6 +2357,12 @@ export component AppWindow inherits Window {
                         clicked => { root.menu-open = false; }
                     }
                 }
+                if root.menu-controls.length > 0: DeviceControls {
+                    controls: root.menu-controls;
+                    busy: root.busy;
+                    control(entity, action, value, option) => { root.device-control(root.menu-device, entity, action, value, option); }
+                }
+                if root.menu-controls.length > 0: Rectangle { height: 1px; background: Theme.border-subtle; }
                 HorizontalLayout {
                     spacing: 8px;
                     LineEdit {
@@ -2443,6 +2458,7 @@ export component AppWindow inherits Window {
                         clicked => { root.menu-open = false; }
                     }
                 }
+            }
             }
         }
     }

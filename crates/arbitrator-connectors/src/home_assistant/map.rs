@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use arbitrator_core::{
-    Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, DiscoveredFloor, Discovery, EntityState,
+    Action, Controls, ValueRange, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, DiscoveredFloor, Discovery, EntityState,
 };
 use serde_json::{json, Map, Value};
 
@@ -45,15 +45,22 @@ pub fn ignored_entities(entities: &Value, platforms: &[String]) -> std::collecti
 
 /// Attributes worth keeping. Home Assistant's full attribute dump is large and
 /// changes constantly (media positions, pictures); this is what a control or a
-/// state question needs.
-const KEEP_ATTRIBUTES: [&str; 27] = [
+/// state question needs. The lists behind a control (preset names, modes,
+/// sources) are not kept here: they go into the entity's controls at
+/// discovery, so a pushed state change never carries them.
+const KEEP_ATTRIBUTES: [&str; 38] = [
     "brightness",
     "color_mode",
     "color_temp_kelvin",
+    "current_humidity",
     "current_position",
     "current_temperature",
+    "current_tilt_position",
     "device_class",
+    "direction",
+    "effect",
     "elevation",
+    "fan_mode",
     "hs_color",
     "humidity",
     "hvac_action",
@@ -61,13 +68,19 @@ const KEEP_ATTRIBUTES: [&str; 27] = [
     "is_volume_muted",
     "last_triggered",
     "max_color_temp_kelvin",
+    "media_artist",
     "media_title",
     "min_color_temp_kelvin",
     "next_rising",
     "next_setting",
+    "oscillating",
     "percentage",
+    "preset_mode",
+    "sound_mode",
+    "source",
     "state_class",
     "supported_color_modes",
+    "swing_mode",
     "target_temp_high",
     "target_temp_low",
     "temperature",
@@ -76,38 +89,229 @@ const KEEP_ATTRIBUTES: [&str; 27] = [
     "volume_level",
 ];
 
-/// Arbitrator actions each domain accepts.
+/// Arbitrator actions each domain accepts, before the entity's own
+/// `supported_features` narrow them down.
 pub fn actions_for(domain: &str) -> &'static [&'static str] {
     match domain {
-        "light" => &["turn_on", "turn_off", "toggle", "set_brightness", "set_color", "set_color_temp"],
-        "switch" | "fan" => &["turn_on", "turn_off", "toggle"],
-        "cover" => &["open", "close", "stop"],
+        "light" => &["turn_on", "turn_off", "toggle", "set_brightness", "set_color", "set_color_temp", "set_effect"],
+        "switch" => &["turn_on", "turn_off", "toggle"],
+        "fan" => &["turn_on", "turn_off", "toggle", "set_speed", "oscillate", "set_direction", "set_preset"],
+        "cover" => &["open", "close", "stop", "set_position", "set_tilt"],
         "lock" => &["lock", "unlock"],
-        "climate" => &["set_temperature", "turn_on", "turn_off"],
-        "media_player" => &["turn_on", "turn_off", "set_volume"],
+        "climate" => &[
+            "set_temperature",
+            "turn_on",
+            "turn_off",
+            "set_mode",
+            "set_fan_mode",
+            "set_swing_mode",
+            "set_preset",
+            "set_humidity",
+        ],
+        "media_player" => &[
+            "turn_on",
+            "turn_off",
+            "set_volume",
+            "mute",
+            "play_pause",
+            "next",
+            "previous",
+            "select_source",
+            "set_sound_mode",
+        ],
         "scene" | "script" => &["turn_on"],
         "automation" => &["turn_on", "turn_off", "trigger"],
         _ => &[],
     }
 }
 
+/// Home Assistant's `supported_features` bits, per domain. From its
+/// `FanEntityFeature`, `CoverEntityFeature`, `ClimateEntityFeature`,
+/// `LightEntityFeature` and `MediaPlayerEntityFeature`.
+mod bits {
+    pub const FAN_SET_SPEED: u64 = 1;
+    pub const FAN_OSCILLATE: u64 = 2;
+    pub const FAN_DIRECTION: u64 = 4;
+    pub const FAN_PRESET_MODE: u64 = 8;
+
+    pub const COVER_OPEN: u64 = 1;
+    pub const COVER_CLOSE: u64 = 2;
+    pub const COVER_SET_POSITION: u64 = 4;
+    pub const COVER_STOP: u64 = 8;
+    pub const COVER_SET_TILT_POSITION: u64 = 128;
+
+    pub const CLIMATE_TARGET_TEMPERATURE: u64 = 1;
+    pub const CLIMATE_TARGET_HUMIDITY: u64 = 4;
+    pub const CLIMATE_FAN_MODE: u64 = 8;
+    pub const CLIMATE_PRESET_MODE: u64 = 16;
+    pub const CLIMATE_SWING_MODE: u64 = 32;
+    pub const CLIMATE_TURN_OFF: u64 = 128;
+    pub const CLIMATE_TURN_ON: u64 = 256;
+
+    pub const LIGHT_EFFECT: u64 = 4;
+
+    pub const MEDIA_PAUSE: u64 = 1;
+    pub const MEDIA_VOLUME_SET: u64 = 4;
+    pub const MEDIA_VOLUME_MUTE: u64 = 8;
+    pub const MEDIA_PREVIOUS_TRACK: u64 = 16;
+    pub const MEDIA_NEXT_TRACK: u64 = 32;
+    pub const MEDIA_TURN_ON: u64 = 128;
+    pub const MEDIA_TURN_OFF: u64 = 256;
+    pub const MEDIA_SELECT_SOURCE: u64 = 2048;
+    pub const MEDIA_PLAY: u64 = 16384;
+    pub const MEDIA_SELECT_SOUND_MODE: u64 = 65536;
+}
+
+/// Longest choice list kept for one action, and longest choice. A light
+/// running WLED lists a couple of hundred effects; nobody scrolls that far on
+/// a tile, and the Pi keeps every list in memory with the home.
+const MAX_OPTIONS: usize = 64;
+const MAX_OPTION_LEN: usize = 64;
+
+fn strings(v: &Value) -> Vec<String> {
+    list(v)
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_OPTION_LEN)
+        .take(MAX_OPTIONS)
+        .map(str::to_string)
+        .collect()
+}
+
+fn color_modes(state: &Value) -> Option<Vec<&str>> {
+    state["attributes"]["supported_color_modes"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect())
+}
+
 /// The actions one entity offers: its domain's, less what the entity says it
-/// can't do. Covers report a `supported_features` bit mask (open 1, close 2,
-/// stop 8): a garage door opener usually stops, a simple relay often doesn't.
-/// A cover that reports no mask gets open and close only.
+/// can't do. Most domains report a `supported_features` bit mask (see
+/// [`bits`]); lights say what they take in `supported_color_modes`. Where
+/// the entity reports nothing (often while unavailable), the long-standing
+/// basics stay and the extras go: open and close for covers, on, off and
+/// volume for media players, and so on.
 pub fn entity_actions(domain: &str, state: &Value) -> Vec<String> {
+    use bits::*;
     let all = actions_for(domain);
-    let features = state["attributes"]["supported_features"].as_u64();
+    let attrs = &state["attributes"];
+    let features = attrs["supported_features"].as_u64();
+    let has = |bit: u64| features.is_some_and(|f| f & bit != 0);
+    let modes = color_modes(state);
+    let mode = |want: &[&str]| modes.as_ref().is_none_or(|m| m.iter().any(|x| want.contains(x)));
+    let listed = |key: &str| !strings(&attrs[key]).is_empty();
     all.iter()
-        .filter(|a| match (domain, **a, features) {
-            ("cover", "open", Some(f)) => f & 1 != 0,
-            ("cover", "close", Some(f)) => f & 2 != 0,
-            ("cover", "stop", Some(f)) => f & 8 != 0,
-            ("cover", "stop", None) => false,
+        .filter(|a| match (domain, **a) {
+            ("cover", "open") => features.is_none() || has(COVER_OPEN),
+            ("cover", "close") => features.is_none() || has(COVER_CLOSE),
+            ("cover", "stop") => has(COVER_STOP),
+            ("cover", "set_position") => has(COVER_SET_POSITION),
+            ("cover", "set_tilt") => has(COVER_SET_TILT_POSITION),
+
+            ("fan", "set_speed") => has(FAN_SET_SPEED),
+            ("fan", "oscillate") => has(FAN_OSCILLATE),
+            ("fan", "set_direction") => has(FAN_DIRECTION),
+            ("fan", "set_preset") => has(FAN_PRESET_MODE) && listed("preset_modes"),
+
+            // Lights that list their color modes get only what those allow;
+            // a plain on/off relay reports `onoff` and gets no slider.
+            ("light", "set_brightness") => modes.as_ref().is_none_or(|m| m.iter().any(|x| *x != "onoff")),
+            ("light", "set_color") => mode(&["hs", "xy", "rgb", "rgbw", "rgbww"]),
+            ("light", "set_color_temp") => mode(&["color_temp", "rgbww"]),
+            ("light", "set_effect") => has(LIGHT_EFFECT) && listed("effect_list"),
+
+            ("climate", "set_temperature") => features.is_none() || has(CLIMATE_TARGET_TEMPERATURE),
+            // Before Home Assistant 2024.2 no climate entity set these bits,
+            // yet every one still took turn_on and turn_off.
+            ("climate", "turn_on") => features.is_none_or(|f| f & (CLIMATE_TURN_ON | CLIMATE_TURN_OFF) == 0) || has(CLIMATE_TURN_ON),
+            ("climate", "turn_off") => features.is_none_or(|f| f & (CLIMATE_TURN_ON | CLIMATE_TURN_OFF) == 0) || has(CLIMATE_TURN_OFF),
+            ("climate", "set_mode") => listed("hvac_modes"),
+            ("climate", "set_fan_mode") => has(CLIMATE_FAN_MODE) && listed("fan_modes"),
+            ("climate", "set_swing_mode") => has(CLIMATE_SWING_MODE) && listed("swing_modes"),
+            ("climate", "set_preset") => has(CLIMATE_PRESET_MODE) && listed("preset_modes"),
+            ("climate", "set_humidity") => has(CLIMATE_TARGET_HUMIDITY),
+
+            ("media_player", "turn_on") => features.is_none() || has(MEDIA_TURN_ON),
+            ("media_player", "turn_off") => features.is_none() || has(MEDIA_TURN_OFF),
+            ("media_player", "set_volume") => features.is_none() || has(MEDIA_VOLUME_SET),
+            ("media_player", "mute") => has(MEDIA_VOLUME_MUTE),
+            ("media_player", "play_pause") => has(MEDIA_PLAY) || has(MEDIA_PAUSE),
+            ("media_player", "next") => has(MEDIA_NEXT_TRACK),
+            ("media_player", "previous") => has(MEDIA_PREVIOUS_TRACK),
+            ("media_player", "select_source") => has(MEDIA_SELECT_SOURCE) && listed("source_list"),
+            ("media_player", "set_sound_mode") => has(MEDIA_SELECT_SOUND_MODE) && listed("sound_mode_list"),
             _ => true,
         })
         .map(|a| a.to_string())
         .collect()
+}
+
+fn range(attrs: &Value, min: &str, max: &str, step: Option<f64>) -> Option<ValueRange> {
+    let (min, max) = (attrs[min].as_f64()?, attrs[max].as_f64()?);
+    (min.is_finite() && max.is_finite() && min < max).then_some(ValueRange { min, max, step })
+}
+
+/// The choices and ranges behind an entity's `actions` (from
+/// [`entity_actions`]), in Arbitrator's action words. `None` when the entity
+/// is unavailable and reports nothing, so what was stored before stays.
+pub fn entity_controls(domain: &str, state: &Value, actions: &[String]) -> Option<Controls> {
+    let attrs = &state["attributes"];
+    if state["state"].as_str() == Some("unavailable") && attrs["supported_features"].is_null() && color_modes(state).is_none() {
+        return None;
+    }
+    let can = |a: &str| actions.iter().any(|x| x == a);
+    let mut c = Controls::default();
+    let mut option = |action: &str, key: &str| {
+        if can(action) {
+            let v = strings(&attrs[key]);
+            if !v.is_empty() {
+                c.options.insert(action.to_string(), v);
+            }
+        }
+    };
+    match domain {
+        "fan" => option("set_preset", "preset_modes"),
+        "light" => option("set_effect", "effect_list"),
+        "climate" => {
+            option("set_mode", "hvac_modes");
+            option("set_fan_mode", "fan_modes");
+            option("set_swing_mode", "swing_modes");
+            option("set_preset", "preset_modes");
+        }
+        "media_player" => {
+            option("select_source", "source_list");
+            option("set_sound_mode", "sound_mode_list");
+        }
+        _ => {}
+    }
+    if can("set_direction") {
+        c.options.insert("set_direction".into(), vec!["forward".into(), "reverse".into()]);
+    }
+    match domain {
+        "fan" if can("set_speed") => {
+            // Home Assistant gives `percentage_step` (100 / speeds). A fan
+            // with three speeds steps by 33.33.
+            let step = attrs["percentage_step"].as_f64().filter(|s| *s > 0.0 && *s < 100.0);
+            c.ranges.insert("set_speed".into(), ValueRange { min: 0.0, max: 100.0, step });
+        }
+        "light" if can("set_color_temp") => {
+            if let Some(r) = range(attrs, "min_color_temp_kelvin", "max_color_temp_kelvin", None) {
+                c.ranges.insert("set_color_temp".into(), r);
+            }
+        }
+        "climate" => {
+            if can("set_temperature") {
+                let step = attrs["target_temp_step"].as_f64().filter(|s| *s > 0.0);
+                if let Some(r) = range(attrs, "min_temp", "max_temp", step) {
+                    c.ranges.insert("set_temperature".into(), r);
+                }
+            }
+            if can("set_humidity") {
+                if let Some(r) = range(attrs, "min_humidity", "max_humidity", Some(1.0)) {
+                    c.ranges.insert("set_humidity".into(), r);
+                }
+            }
+        }
+        _ => {}
+    }
+    Some(c)
 }
 
 /// The Home Assistant service for an action: (domain, service, service_data).
@@ -137,6 +341,30 @@ pub fn service_for(a: &Action) -> Option<(String, &'static str, Value)> {
         ("set_volume", "media_player") => {
             ("media_player", "volume_set", json!({ "volume_level": (a.value? / 100.0).clamp(0.0, 1.0) }))
         }
+        ("set_position", "cover") => {
+            ("cover", "set_cover_position", json!({ "position": a.value?.clamp(0.0, 100.0).round() }))
+        }
+        ("set_tilt", "cover") => {
+            ("cover", "set_cover_tilt_position", json!({ "tilt_position": a.value?.clamp(0.0, 100.0).round() }))
+        }
+        ("set_speed", "fan") => ("fan", "set_percentage", json!({ "percentage": a.value?.clamp(0.0, 100.0).round() })),
+        ("oscillate", "fan") => ("fan", "oscillate", json!({ "oscillating": a.value? != 0.0 })),
+        ("set_direction", "fan") => ("fan", "set_direction", json!({ "direction": option(a)? })),
+        ("set_preset", "fan") => ("fan", "set_preset_mode", json!({ "preset_mode": option(a)? })),
+        ("set_preset", "climate") => ("climate", "set_preset_mode", json!({ "preset_mode": option(a)? })),
+        ("set_mode", "climate") => ("climate", "set_hvac_mode", json!({ "hvac_mode": option(a)? })),
+        ("set_fan_mode", "climate") => ("climate", "set_fan_mode", json!({ "fan_mode": option(a)? })),
+        ("set_swing_mode", "climate") => ("climate", "set_swing_mode", json!({ "swing_mode": option(a)? })),
+        ("set_humidity", "climate") => ("climate", "set_humidity", json!({ "humidity": a.value?.clamp(0.0, 100.0).round() })),
+        ("set_effect", "light") => ("light", "turn_on", json!({ "effect": option(a)? })),
+        ("mute", "media_player") => ("media_player", "volume_mute", json!({ "is_volume_muted": a.value? != 0.0 })),
+        ("play_pause", "media_player") => ("media_player", "media_play_pause", json!({})),
+        ("next", "media_player") => ("media_player", "media_next_track", json!({})),
+        ("previous", "media_player") => ("media_player", "media_previous_track", json!({})),
+        ("select_source", "media_player") => ("media_player", "select_source", json!({ "source": option(a)? })),
+        ("set_sound_mode", "media_player") => {
+            ("media_player", "select_sound_mode", json!({ "sound_mode": option(a)? }))
+        }
         ("trigger", "automation") => ("automation", "trigger", json!({})),
         ("turn_on", _) => (d, "turn_on", json!({})),
         ("turn_off", _) => (d, "turn_off", json!({})),
@@ -144,6 +372,11 @@ pub fn service_for(a: &Action) -> Option<(String, &'static str, Value)> {
         _ => return None,
     };
     Some((domain.to_string(), service, data))
+}
+
+/// The action's choice, when it has a sensible one.
+fn option(a: &Action) -> Option<&str> {
+    a.option.as_deref().map(str::trim).filter(|o| !o.is_empty() && o.len() <= MAX_OPTION_LEN)
 }
 
 /// Clean up a name built by joining a device name and an entity name that
@@ -326,12 +559,15 @@ pub fn build_discovery(
             .map(str::to_string);
 
         let state = entity_state(s);
+        let actions = entity_actions(&domain, s);
+        let controls = entity_controls(&domain, s, &actions);
         let via = route(k.reg.and_then(|r| r.platform), device_id.and_then(|d| maker.get(d).copied()));
 
         out.entities.push(DiscoveredEntity {
             external_id: k.id.to_string(),
             name,
-            actions: entity_actions(&domain, s),
+            actions,
+            controls,
             domain,
             device,
             area,
@@ -482,7 +718,7 @@ mod tests {
     }
 
     fn act(id: &str, action: &str, value: Option<f64>) -> Action {
-        Action { external_id: id.into(), action: action.into(), value, saturation: None }
+        Action { external_id: id.into(), action: action.into(), value, saturation: None, option: None }
     }
 
     #[test]
@@ -523,6 +759,176 @@ mod tests {
         assert_eq!(entity_actions("cover", &st(json!(3))), ["open", "close"]);
         // No mask reported: open and close, never a stop it may not have.
         assert_eq!(entity_actions("cover", &json!({ "state": "open", "attributes": {} })), ["open", "close"]);
-        assert_eq!(entity_actions("light", &json!({})), actions_for("light"));
+        // A light that says nothing keeps everything but effects, which
+        // need a list to choose from.
+        assert_eq!(
+            entity_actions("light", &json!({})),
+            ["turn_on", "turn_off", "toggle", "set_brightness", "set_color", "set_color_temp"]
+        );
+    }
+
+    #[test]
+    fn blinds_with_position_and_tilt_get_sliders() {
+        // open + close + set_position + stop + set_tilt_position.
+        let st = json!({ "state": "open", "attributes": { "supported_features": 1 + 2 + 4 + 8 + 128, "current_position": 40 } });
+        assert_eq!(entity_actions("cover", &st), ["open", "close", "stop", "set_position", "set_tilt"]);
+        assert_eq!(
+            service_for(&act("cover.blind", "set_position", Some(42.4))),
+            Some(("cover".into(), "set_cover_position", json!({ "position": 42.0 })))
+        );
+        assert_eq!(
+            service_for(&act("cover.blind", "set_tilt", Some(101.0))),
+            Some(("cover".into(), "set_cover_tilt_position", json!({ "tilt_position": 100.0 })))
+        );
+    }
+
+    fn opt(id: &str, action: &str, option: &str) -> Action {
+        Action { external_id: id.into(), action: action.into(), option: Some(option.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn fans_report_speeds_presets_oscillation_and_direction() {
+        let st = json!({ "state": "on", "attributes": {
+            "supported_features": 1 + 2 + 4 + 8 + 16 + 32,
+            "percentage": 66, "percentage_step": 33.333333, "oscillating": false, "direction": "forward",
+            "preset_modes": ["breeze", "sleep"], "preset_mode": null
+        } });
+        let actions = entity_actions("fan", &st);
+        assert_eq!(actions, ["turn_on", "turn_off", "toggle", "set_speed", "oscillate", "set_direction", "set_preset"]);
+        let c = entity_controls("fan", &st, &actions).unwrap();
+        assert_eq!(c.options_for("set_preset"), ["breeze", "sleep"]);
+        assert_eq!(c.options_for("set_direction"), ["forward", "reverse"]);
+        let speed = c.ranges["set_speed"];
+        assert_eq!((speed.min, speed.max), (0.0, 100.0));
+        assert!((speed.step.unwrap() - 33.33).abs() < 0.01);
+
+        // An on/off fan with no mask offers on and off only.
+        let plain = json!({ "state": "off", "attributes": {} });
+        assert_eq!(entity_actions("fan", &plain), ["turn_on", "turn_off", "toggle"]);
+        assert_eq!(entity_controls("fan", &plain, &entity_actions("fan", &plain)), Some(Controls::default()));
+
+        assert_eq!(
+            service_for(&act("fan.f", "set_speed", Some(33.4))),
+            Some(("fan".into(), "set_percentage", json!({ "percentage": 33.0 })))
+        );
+        assert_eq!(
+            service_for(&act("fan.f", "oscillate", Some(1.0))),
+            Some(("fan".into(), "oscillate", json!({ "oscillating": true })))
+        );
+        assert_eq!(
+            service_for(&opt("fan.f", "set_direction", "reverse")),
+            Some(("fan".into(), "set_direction", json!({ "direction": "reverse" })))
+        );
+        assert_eq!(
+            service_for(&opt("fan.f", "set_preset", "sleep")),
+            Some(("fan".into(), "set_preset_mode", json!({ "preset_mode": "sleep" })))
+        );
+        // Option actions without an option are refused.
+        assert_eq!(service_for(&act("fan.f", "set_preset", None)), None);
+        assert_eq!(service_for(&opt("fan.f", "set_preset", "  ")), None);
+    }
+
+    #[test]
+    fn thermostats_report_modes_and_limits() {
+        let st = json!({ "state": "heat", "attributes": {
+            // target temperature, fan mode, preset, turn off, turn on.
+            "supported_features": 1 + 8 + 16 + 128 + 256,
+            "hvac_modes": ["off", "heat", "cool", "heat_cool"], "fan_modes": ["auto", "on"],
+            "preset_modes": ["home", "away"], "swing_modes": ["on", "off"],
+            "min_temp": 7, "max_temp": 35, "target_temp_step": 0.5, "temperature": 21
+        } });
+        let actions = entity_actions("climate", &st);
+        assert_eq!(actions, ["set_temperature", "turn_on", "turn_off", "set_mode", "set_fan_mode", "set_preset"]);
+        let c = entity_controls("climate", &st, &actions).unwrap();
+        assert_eq!(c.options_for("set_mode"), ["off", "heat", "cool", "heat_cool"]);
+        assert_eq!(c.options_for("set_fan_mode"), ["auto", "on"]);
+        // Swing modes listed, but the mask says no: left out.
+        assert!(c.options_for("set_swing_mode").is_empty());
+        assert_eq!(c.ranges["set_temperature"], ValueRange { min: 7.0, max: 35.0, step: Some(0.5) });
+        assert_eq!(
+            service_for(&opt("climate.c", "set_mode", "cool")),
+            Some(("climate".into(), "set_hvac_mode", json!({ "hvac_mode": "cool" })))
+        );
+        assert_eq!(service_for(&opt("climate.c", "set_fan_mode", "on")).unwrap().1, "set_fan_mode");
+        assert_eq!(service_for(&opt("climate.c", "set_preset", "away")).unwrap().1, "set_preset_mode");
+
+        // Older climate entities set neither turn bit yet take both.
+        let old = json!({ "state": "heat", "attributes": { "supported_features": 1, "hvac_modes": ["off", "heat"] } });
+        assert_eq!(entity_actions("climate", &old), ["set_temperature", "turn_on", "turn_off", "set_mode"]);
+    }
+
+    #[test]
+    fn media_players_report_transport_and_sources() {
+        // pause, volume set, mute, previous, next, on, off, select source, play.
+        let st = json!({ "state": "playing", "attributes": {
+            "supported_features": 1 + 4 + 8 + 16 + 32 + 128 + 256 + 2048 + 16384,
+            "source_list": ["TV", "Spotify"], "source": "TV", "sound_mode_list": ["movie"]
+        } });
+        let actions = entity_actions("media_player", &st);
+        assert_eq!(
+            actions,
+            ["turn_on", "turn_off", "set_volume", "mute", "play_pause", "next", "previous", "select_source"]
+        );
+        let c = entity_controls("media_player", &st, &actions).unwrap();
+        assert_eq!(c.options_for("select_source"), ["TV", "Spotify"]);
+        assert!(c.options_for("set_sound_mode").is_empty());
+        assert_eq!(
+            service_for(&act("media_player.tv", "mute", Some(0.0))),
+            Some(("media_player".into(), "volume_mute", json!({ "is_volume_muted": false })))
+        );
+        assert_eq!(service_for(&act("media_player.tv", "next", None)).unwrap().1, "media_next_track");
+        assert_eq!(service_for(&opt("media_player.tv", "select_source", "Spotify")).unwrap().1, "select_source");
+    }
+
+    #[test]
+    fn lights_follow_their_color_modes_and_list_effects() {
+        let relay = json!({ "state": "on", "attributes": { "supported_color_modes": ["onoff"] } });
+        assert_eq!(entity_actions("light", &relay), ["turn_on", "turn_off", "toggle"]);
+        let white = json!({ "state": "on", "attributes": {
+            "supported_color_modes": ["color_temp"], "min_color_temp_kelvin": 2200, "max_color_temp_kelvin": 6500,
+            "supported_features": 4, "effect_list": ["candle", "fireplace"]
+        } });
+        let actions = entity_actions("light", &white);
+        assert_eq!(actions, ["turn_on", "turn_off", "toggle", "set_brightness", "set_color_temp", "set_effect"]);
+        let c = entity_controls("light", &white, &actions).unwrap();
+        assert_eq!(c.ranges["set_color_temp"], ValueRange { min: 2200.0, max: 6500.0, step: None });
+        assert_eq!(c.options_for("set_effect"), ["candle", "fireplace"]);
+        assert_eq!(
+            service_for(&opt("light.l", "set_effect", "candle")),
+            Some(("light".into(), "turn_on", json!({ "effect": "candle" })))
+        );
+    }
+
+    #[test]
+    fn choice_lists_are_bounded() {
+        let many: Vec<String> = (0..300).map(|i| format!("effect {i}")).collect();
+        let st = json!({ "state": "on", "attributes": {
+            "supported_color_modes": ["hs"], "supported_features": 4,
+            "effect_list": many, "effect": "effect 1"
+        } });
+        let actions = entity_actions("light", &st);
+        let c = entity_controls("light", &st, &actions).unwrap();
+        assert_eq!(c.options_for("set_effect").len(), MAX_OPTIONS);
+    }
+
+    #[test]
+    fn an_unavailable_entity_keeps_its_stored_controls() {
+        let st = json!({ "state": "unavailable", "attributes": { "friendly_name": "Fan" } });
+        assert_eq!(entity_controls("fan", &st, &entity_actions("fan", &st)), None);
+        // Home Assistant keeps capability attributes on an unavailable entity
+        // when it can; then they still count.
+        let st = json!({ "state": "unavailable", "attributes": { "supported_features": 8, "preset_modes": ["eco"] } });
+        assert!(entity_controls("fan", &st, &entity_actions("fan", &st)).is_some());
+    }
+
+    #[test]
+    fn pushed_states_keep_current_values_but_not_choice_lists() {
+        let s = entity_state(&json!({ "state": "on", "attributes": {
+            "preset_mode": "sleep", "preset_modes": ["sleep", "breeze"], "oscillating": true, "percentage": 50
+        } }))
+        .unwrap();
+        assert_eq!(s.attributes.get("preset_mode"), Some(&json!("sleep")));
+        assert_eq!(s.attributes.get("oscillating"), Some(&json!(true)));
+        assert!(!s.attributes.contains_key("preset_modes"));
     }
 }

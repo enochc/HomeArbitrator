@@ -680,6 +680,7 @@ impl Screen {
             view::room_mates(home, device).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
         ));
         ui.set_menu_hidden(d.hidden);
+        ui.set_menu_controls(model(view::controls(d).into_iter().map(control_item)));
         ui.set_menu_routes(model(view::routes(d).into_iter().map(|r| RouteItem {
             entity: r.entity_id.into(),
             label: r.label.into(),
@@ -766,7 +767,66 @@ fn device_item(t: &view::Tile) -> DeviceItem {
         light_on: t.light.as_ref().is_some_and(|l| l.on),
         light_level: t.light.as_ref().and_then(|l| l.level).unwrap_or(0),
         light_can_dim: t.light.as_ref().is_some_and(|l| l.can_dim),
+        slider: t.slider.as_str().into(),
+        temp_min: t.temp_min,
+        temp_max: t.temp_max,
+        temp_step: t.temp_step,
+        more: t.more as i32,
     }
+}
+
+fn control_item(r: view::ControlRow) -> ControlItem {
+    use view::ControlKind;
+    let mut item = ControlItem { entity: r.entity_id.into(), action: r.action.into(), ..Default::default() };
+    match r.kind {
+        ControlKind::Choice { options, current } => {
+            item.kind = "choice".into();
+            item.current = current.unwrap_or_default().into();
+            item.options = model(options.iter().map(|o| ControlOption {
+                value: o.as_str().into(),
+                pretty: view::pretty_option(o).into(),
+            }));
+        }
+        ControlKind::Slider { value, min, max, step, unit } => {
+            item.kind = "slider".into();
+            item.value = value.unwrap_or(min) as f32;
+            item.has_value = value.is_some();
+            item.minimum = min as f32;
+            item.maximum = max as f32;
+            item.step = step as f32;
+            item.unit = unit.into();
+        }
+        ControlKind::Toggle { on } => {
+            item.kind = "toggle".into();
+            item.on = on;
+        }
+        ControlKind::Transport { previous, play_pause, next, playing } => {
+            item.kind = "transport".into();
+            item.can_previous = previous;
+            item.can_play_pause = play_pause;
+            item.can_next = next;
+            item.on = playing;
+        }
+    }
+    item
+}
+
+/// Actions whose `value` means something; the rest send none.
+fn action_takes_value(action: &str) -> bool {
+    matches!(
+        action,
+        "set_brightness"
+            | "set_temperature"
+            | "set_volume"
+            | "set_color"
+            | "set_color_temp"
+            | "set_speed"
+            | "set_position"
+            | "set_tilt"
+            | "set_humidity"
+            | "oscillate"
+            | "mute"
+    )
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
@@ -1190,12 +1250,23 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.on_device_action({
         let worker = worker.clone();
         move |device, entity, action, value| {
-            let value = matches!(action.as_str(), "set_brightness" | "set_temperature" | "set_volume" | "set_color" | "set_color_temp")
-                .then_some(value as f64);
+            let value = action_takes_value(&action).then_some(value as f64);
             let entity_id = (!entity.is_empty()).then(|| entity.to_string());
             worker.send(Command::Action {
                 device: device as i64,
                 req: ActionRequest { action: action.to_string(), value, entity_id, ..Default::default() },
+            });
+        }
+    });
+    ui.on_device_control({
+        let worker = worker.clone();
+        move |device, entity, action, value, option| {
+            let value = action_takes_value(&action).then_some(value as f64);
+            let entity_id = (!entity.is_empty()).then(|| entity.to_string());
+            let option = (!option.is_empty()).then(|| option.to_string());
+            worker.send(Command::Action {
+                device: device as i64,
+                req: ActionRequest { action: action.to_string(), value, entity_id, option, ..Default::default() },
             });
         }
     });

@@ -248,10 +248,13 @@ fn upsert_entity(
         )
         .optional()?;
 
+    let controls = e.controls.as_ref().map(|c| serde_json::to_string(c).unwrap_or_else(|_| "{}".into()));
     if let Some((id, device_id)) = existing {
         tx.execute(
-            "UPDATE entities SET name = ?2, domain = ?3, actions = ?4, external_device = ?5, via = ?6, present = 1 WHERE id = ?1",
-            params![id, e.name, e.domain, actions, ext_device, via],
+            "UPDATE entities SET name = ?2, domain = ?3, actions = ?4, external_device = ?5, via = ?6, present = 1,
+                    controls = coalesce(?7, controls)
+             WHERE id = ?1",
+            params![id, e.name, e.domain, actions, ext_device, via, controls],
         )?;
         // A merged device holds entities from more than one route. Only the
         // route it started from (its oldest entity's grouping) names and
@@ -296,9 +299,9 @@ fn upsert_entity(
         }
     };
     tx.execute(
-        "INSERT INTO entities (device_id, source_id, external_id, external_device, name, domain, actions, via)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![device_id, source, e.external_id, ext_device, e.name, e.domain, actions, via],
+        "INSERT INTO entities (device_id, source_id, external_id, external_device, name, domain, actions, via, controls)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, coalesce(?9, '{}'))",
+        params![device_id, source, e.external_id, ext_device, e.name, e.domain, actions, via, controls],
     )?;
     report.entities_added += 1;
     Ok((tx.last_insert_rowid(), device_id, false))
@@ -366,6 +369,7 @@ mod tests {
             actions: vec!["turn_on".into()],
             via: vec![],
             hidden: false,
+            controls: None,
             state: Some(EntityState { value: value.into(), attributes: Default::default(), changed: None }),
         }
     }
@@ -407,6 +411,32 @@ mod tests {
         assert_eq!(desk.entities.len(), 2);
         assert_eq!(home.devices[1].kind, "climate");
         assert_eq!(home.devices[1].room_id, None);
+    }
+
+    #[test]
+    fn controls_are_stored_and_kept_when_the_source_cannot_say() {
+        let mut c = setup();
+        let mut d = discovery("on");
+        let mut controls = crate::Controls::default();
+        controls.options.insert("set_mode".into(), vec!["heat".into(), "off".into()]);
+        controls.ranges.insert("set_temperature".into(), crate::ValueRange { min: 7.0, max: 35.0, step: Some(0.5) });
+        d.entities[2].controls = Some(controls.clone());
+        apply_discovery(&mut c, "ha_main", &d, 100).unwrap();
+        let stat = |c: &Connection| {
+            let home = load_home(c, false).unwrap();
+            home.devices.iter().find(|d| d.kind == "climate").unwrap().entities[0].controls.clone()
+        };
+        assert_eq!(stat(&c), controls);
+
+        // Unavailable at the next refresh: the source says nothing, keep them.
+        d.entities[2].controls = None;
+        apply_discovery(&mut c, "ha_main", &d, 200).unwrap();
+        assert_eq!(stat(&c), controls);
+
+        // The source now reports none: cleared.
+        d.entities[2].controls = Some(Default::default());
+        apply_discovery(&mut c, "ha_main", &d, 300).unwrap();
+        assert!(stat(&c).is_empty());
     }
 
     #[test]
@@ -519,6 +549,7 @@ mod edit_tests {
                 actions: vec![],
                 via: vec![],
                 hidden: false,
+                controls: None,
                 state: None,
             }],
         }
@@ -544,6 +575,7 @@ mod edit_tests {
             actions: vec!["turn_on".into()],
             via: via.iter().map(|s| s.to_string()).collect(),
             hidden: false,
+            controls: None,
             state: Some(EntityState {
                 value: "on".into(),
                 attributes: serde_json::json!({ "brightness": brightness, "color_temp_kelvin": 3205 })
@@ -825,6 +857,7 @@ mod edit_tests {
             actions: vec![],
             via: vec![],
             hidden: false,
+            controls: None,
             state: None,
         };
         Discovery {

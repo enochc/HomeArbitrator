@@ -89,6 +89,24 @@ fn main() {
     screen.room = Some(3);
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("fan.png"));
+    // Every control a device offers, in its menu.
+    screen.open_menu(&ui, 13);
+    shot(&window, &ui, 1000, 640, &dir.join("controls-fan.png"));
+    shot(&window, &ui, 400, 820, &dir.join("controls-fan-phone.png"));
+    screen.open_menu(&ui, 7);
+    shot(&window, &ui, 1000, 640, &dir.join("controls-blinds.png"));
+    ui.set_menu_open(false);
+    screen.room = Some(2);
+    screen.render(&ui);
+    shot(&window, &ui, 1000, 760, &dir.join("living.png"));
+    screen.open_menu(&ui, 4);
+    shot(&window, &ui, 1000, 760, &dir.join("controls-thermostat.png"));
+    screen.open_menu(&ui, 17);
+    shot(&window, &ui, 1000, 760, &dir.join("controls-tv.png"));
+    shot(&window, &ui, 360, 600, &dir.join("controls-tv-short-phone.png"));
+    ui.set_menu_open(false);
+    screen.room = Some(3);
+    screen.render(&ui);
 
     // The garage: the door offers Open when closed, Close and Stop while opening.
     screen.room = Some(4);

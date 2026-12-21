@@ -314,10 +314,15 @@ async fn post_action(
     let Some(entity) = entity_for(&device, &req) else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, codes::UNSUPPORTED_ACTION);
     };
+    // A choice must be one the entity listed, when it listed any.
+    let choices = entity.controls.options_for(&req.action);
+    if !choices.is_empty() && !req.option.as_ref().is_some_and(|o| choices.contains(o)) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, codes::INVALID_REQUEST);
+    }
     let Some(connector) = app.connectors.iter().find(|c| c.id() == entity.source) else {
         return error(StatusCode::BAD_GATEWAY, codes::SOURCE_UNREACHABLE);
     };
-    let action = arbitrator_core::Action { external_id: entity.id.clone(), action: req.action.clone(), value: req.value, saturation: req.saturation };
+    let action = arbitrator_core::Action { external_id: entity.id.clone(), action: req.action.clone(), value: req.value, saturation: req.saturation, option: req.option.clone() };
     if let Err(e) = connector.execute(&action).await {
         tracing::warn!(device = id, entity = %entity.id, action = %req.action, "action failed: {e}");
         let status = match e {

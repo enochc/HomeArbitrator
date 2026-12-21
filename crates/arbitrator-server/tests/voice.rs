@@ -33,6 +33,7 @@ fn entity(id: &str, name: &str, domain: &str, value: &str) -> DiscoveredEntity {
         actions: if domain == "light" { vec!["turn_on".into(), "turn_off".into()] } else { vec![] },
         via: vec![],
         hidden: false,
+        controls: None,
         state: Some(EntityState { value: value.into(), attributes: Default::default(), changed: None }),
     }
 }

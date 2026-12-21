@@ -32,6 +32,38 @@ export struct DeviceItem {
     light-on: bool,
     light-level: int,
     light-can-dim: bool,
+    // set_speed, set_position or set_volume: the tile's percent slider.
+    slider: string,
+    temp-min: float,
+    temp-max: float,
+    temp-step: float,
+    more: int,
+}
+
+// One choice of a menu control: the source's word and a readable fallback.
+export struct ControlOption {
+    value: string,
+    pretty: string,
+}
+
+// One row of the device menu's controls (view.rs ControlRow). `kind` is
+// choice, slider, toggle or transport.
+export struct ControlItem {
+    entity: string,
+    action: string,
+    kind: string,
+    options: [ControlOption],
+    current: string,
+    value: float,
+    has-value: bool,
+    minimum: float,
+    maximum: float,
+    step: float,
+    unit: string,
+    on: bool,
+    can-previous: bool,
+    can-play-pause: bool,
+    can-next: bool,
 }
 
 export struct RoomItem {
@@ -176,6 +208,61 @@ export global Labels {
         return @tr("Couldn't get room presence ({}).", code);
     }
 
+    // A device menu control's name.
+    public pure function control(action: string) -> string {
+        if action == "set_speed" { return @tr("Speed"); }
+        if action == "set_position" { return @tr("Position"); }
+        if action == "set_tilt" { return @tr("Tilt"); }
+        if action == "set_temperature" { return @tr("Target"); }
+        if action == "set_humidity" { return @tr("Humidity"); }
+        if action == "set_volume" { return @tr("Volume"); }
+        if action == "play_pause" { return @tr("Playback"); }
+        if action == "set_mode" { return @tr("Mode"); }
+        if action == "set_preset" { return @tr("Preset"); }
+        if action == "set_fan_mode" { return @tr("Fan"); }
+        if action == "set_swing_mode" { return @tr("Swing"); }
+        if action == "set_direction" { return @tr("Direction"); }
+        if action == "set_effect" { return @tr("Effect"); }
+        if action == "select_source" { return @tr("Source"); }
+        if action == "set_sound_mode" { return @tr("Sound"); }
+        if action == "oscillate" { return @tr("Oscillate"); }
+        if action == "mute" { return @tr("Mute"); }
+        return action;
+    }
+
+    // The words sources commonly use for modes and presets, translated.
+    // Anything else shows as the source wrote it (tidied by the app).
+    public pure function option(o: ControlOption) -> string {
+        if o.value == "off" { return @tr("Off"); }
+        if o.value == "on" { return @tr("On"); }
+        if o.value == "auto" { return @tr("Auto"); }
+        if o.value == "heat" { return @tr("Heat"); }
+        if o.value == "cool" { return @tr("Cool"); }
+        if o.value == "heat_cool" { return @tr("Heat and cool"); }
+        if o.value == "dry" { return @tr("Dry"); }
+        if o.value == "fan_only" { return @tr("Fan only"); }
+        if o.value == "low" { return @tr("Low"); }
+        if o.value == "medium" { return @tr("Medium"); }
+        if o.value == "high" { return @tr("High"); }
+        if o.value == "eco" { return @tr("Eco"); }
+        if o.value == "away" { return @tr("Away"); }
+        if o.value == "home" { return @tr("Home"); }
+        if o.value == "sleep" { return @tr("Sleep"); }
+        if o.value == "boost" { return @tr("Boost"); }
+        if o.value == "comfort" { return @tr("Comfort"); }
+        if o.value == "none" { return @tr("None"); }
+        if o.value == "forward" { return @tr("Forward"); }
+        if o.value == "reverse" { return @tr("Reverse"); }
+        if o.value == "breeze" { return @tr("Breeze"); }
+        return o.pretty;
+    }
+
+    // "66%", "21.5°": a slider control's value.
+    public pure function control-value(c: ControlItem) -> string {
+        if !c.has-value { return "--"; }
+        return @tr("{}{}", Math.round(c.value * 10) / 10, c.unit);
+    }
+
     public pure function temp(v: float) -> string {
         return @tr("{}°", Math.round(v * 10) / 10);
     }
@@ -197,6 +284,8 @@ export global Labels {
         if d.status == "locked" { return @tr("Locked"); }
         if d.status == "unlocked" { return @tr("Unlocked"); }
         if d.status == "scene" { return @tr("Tap to run"); }
+        if d.status == "playing" { return d.value != "" ? @tr("Playing · {}", d.value) : @tr("Playing"); }
+        if d.status == "paused" { return d.value != "" ? @tr("Paused · {}", d.value) : @tr("Paused"); }
         if d.status == "unavailable" { return @tr("Unavailable"); }
         if d.status == "climate" {
             if d.has-current && d.has-target {
@@ -514,18 +603,20 @@ export component DimmerSlider inherits Rectangle {
 export component Pill inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
+    // The choice in use, among a row of them.
+    in property <bool> selected: false;
     callback clicked();
     height: 30px;
     min-width: label.preferred-width + 24px;
     border-radius: self.height / 2;
-    background: touch.pressed ? Theme.border : touch.has-hover ? Theme.surface-hover : Theme.surface-alt;
+    background: root.selected ? Theme.surface-active : touch.pressed ? Theme.border : touch.has-hover ? Theme.surface-hover : Theme.surface-alt;
     border-width: 1px;
-    border-color: Theme.border;
+    border-color: root.selected ? Theme.active : Theme.border;
     opacity: root.enabled ? 1 : 0.45;
     animate background { duration: 100ms; }
     label := Text {
         text: root.text;
-        color: Theme.text;
+        color: root.selected ? Theme.active : Theme.text;
         font-size: 13px;
         font-weight: 500;
         vertical-alignment: center;
@@ -591,7 +682,7 @@ export component DeviceTile inherits Rectangle {
     callback menu();
 
     property <bool> unavailable: device.status == "unavailable";
-    property <bool> has-controls: device.has-light || device.can-dim || device.can-color || device.can-warmth || device.can-set-temp || device.show-open || device.show-close || device.show-stop || device.can-lock || device.can-run || device.status == "value";
+    property <bool> has-controls: device.has-light || device.can-dim || device.can-color || device.can-warmth || device.can-set-temp || device.show-open || device.show-close || device.show-stop || device.can-lock || device.can-run || device.slider != "" || device.status == "value" || device.status == "playing" || device.status == "paused";
 
     border-radius: Theme.radius;
     background: device.on ? Theme.surface-active : Theme.surface;
@@ -648,7 +739,8 @@ export component DeviceTile inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: Icons.more;
-                    icon-color: Theme.muted;
+                    // More controls wait in the menu (fan presets, modes, sources).
+                    icon-color: device.more > 0 ? Theme.active : Theme.muted;
                     icon-size: 16px;
                     button-size: 28px;
                     ghost: true;
@@ -688,16 +780,16 @@ export component DeviceTile inherits Rectangle {
                 alignment: center;
                 StepButton {
                     icon: Icons.minus;
-                    enabled: !unavailable && !busy && device.has-target;
-                    clicked => { root.action("", "set_temperature", device.target - 0.5); }
+                    enabled: !unavailable && !busy && device.has-target && device.target > device.temp-min;
+                    clicked => { root.action("", "set_temperature", Math.max(device.temp-min, device.target - device.temp-step)); }
                 }
             }
             VerticalLayout {
                 alignment: center;
                 StepButton {
                     icon: Icons.plus;
-                    enabled: !unavailable && !busy && device.has-target;
-                    clicked => { root.action("", "set_temperature", device.target + 0.5); }
+                    enabled: !unavailable && !busy && device.has-target && device.target < device.temp-max;
+                    clicked => { root.action("", "set_temperature", Math.min(device.temp-max, device.target + device.temp-step)); }
                 }
             }
         }
@@ -710,6 +802,18 @@ export component DeviceTile inherits Rectangle {
             dimmed: !device.on;
             enabled: !unavailable && !busy;
             released(v) => { root.action("", "set_brightness", Math.round(v)); }
+        }
+
+        // Fan speed, blinds position or media volume. A fan's zero would
+        // turn it off, so its slider starts at 1; the server rounds to the
+        // fan's own speeds. A fan with a light shows speed in its own row.
+        if device.slider != "" && !(device.slider == "set_speed" && device.has-light): DimmerSlider {
+            minimum: device.slider == "set_speed" ? 1 : 0;
+            maximum: 100;
+            value: device.has-level ? device.level : 0;
+            dimmed: device.slider == "set_speed" && !device.on;
+            enabled: !unavailable && !busy;
+            released(v) => { root.action("", device.slider, Math.round(v)); }
         }
 
         // Color temperature whites + hue swatches.
@@ -751,10 +855,33 @@ export component DeviceTile inherits Rectangle {
 
         // A light inside a device of another kind, such as a ceiling fan or garage opener.
         if device.has-light: VerticalLayout {
-            spacing: 8px;
-            Rectangle {
+            spacing: device.slider == "set_speed" ? 6px : 8px;
+            if device.slider != "set_speed": Rectangle {
                 height: 1px;
                 background: Theme.border-subtle;
+            }
+            // A fan with a light: speed and light as two matching rows, so
+            // both fit the tile.
+            if device.slider == "set_speed": HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: device.on && device.has-level ? @tr("Fan · {}%", device.level) : device.on ? @tr("Fan on") : @tr("Fan off");
+                    color: device.on ? Theme.active : Theme.muted;
+                    font-size: 12px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    min-width: 72px;
+                }
+                DimmerSlider {
+                    minimum: 1;
+                    maximum: 100;
+                    value: device.has-level ? device.level : 0;
+                    dimmed: !device.on;
+                    enabled: !unavailable && !busy;
+                    horizontal-stretch: 1;
+                    released(v) => { root.action("", "set_speed", Math.round(v)); }
+                }
+                Rectangle { width: 44px; }
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -814,6 +941,91 @@ export component DeviceTile inherits Rectangle {
                 enabled: !busy;
                 // An automation's turn_on only enables it; trigger runs it now.
                 clicked => { root.action("", device.kind == "automation" ? "trigger" : "turn_on", 0); }
+            }
+        }
+    }
+}
+
+// Every control the device's main entity offers, for the device menu: speed,
+// position and setpoint sliders, mode and preset choices, playback. Rows come
+// from view.rs `controls`, so this knows no source's vocabulary.
+export component DeviceControls inherits VerticalLayout {
+    in property <[ControlItem]> controls;
+    in property <bool> busy;
+    // (entity id, action, value, option)
+    callback control(string, string, float, string);
+    spacing: 12px;
+
+    for c in root.controls: VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: Labels.control(c.action);
+                color: Theme.text-secondary;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if c.kind == "slider": Text {
+                text: Labels.control-value(c);
+                color: Theme.text;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            if c.kind == "toggle": ToggleSwitch {
+                checked: c.on;
+                controlled: true;
+                enabled: !root.busy;
+                toggled(on) => { root.control(c.entity, c.action, on ? 1 : 0, ""); }
+            }
+        }
+        if c.kind == "slider": DimmerSlider {
+            minimum: c.minimum;
+            maximum: c.maximum;
+            value: c.has-value ? c.value : c.minimum;
+            enabled: !root.busy;
+            released(v) => {
+                root.control(c.entity, c.action, c.step > 0 ? c.minimum + Math.round((v - c.minimum) / c.step) * c.step : v, "");
+            }
+        }
+        // A long list (light effects, media sources) scrolls sideways.
+        if c.kind == "choice": Flickable {
+            height: 30px;
+            content-width: choice-row.preferred-width;
+            content-height: 30px;
+            choice-row := HorizontalLayout {
+                spacing: 6px;
+                for o in c.options: Pill {
+                    text: Labels.option(o);
+                    selected: o.value == c.current;
+                    enabled: !root.busy;
+                    clicked => { root.control(c.entity, c.action, 0, o.value); }
+                }
+            }
+        }
+        if c.kind == "transport": HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            if c.can-previous: ActionButton {
+                text: @tr("Previous");
+                compact: true;
+                enabled: !root.busy;
+                clicked => { root.control(c.entity, "previous", 0, ""); }
+            }
+            if c.can-play-pause: ActionButton {
+                text: c.on ? @tr("Pause") : @tr("Play");
+                icon: c.on ? "" : Icons.play;
+                compact: true;
+                enabled: !root.busy;
+                clicked => { root.control(c.entity, "play_pause", 0, ""); }
+            }
+            if c.can-next: ActionButton {
+                text: @tr("Next");
+                compact: true;
+                enabled: !root.busy;
+                clicked => { root.control(c.entity, "next", 0, ""); }
             }
         }
     }
