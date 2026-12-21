@@ -33,6 +33,10 @@ needed. Each floor can now carry its height up to the next floor.
 - A floor whose stairs have no height yet shows an amber "Stairs up: set
   height" button (new `attention` button style), since presence falls back
   to 2.8 m there. "No floor" is now a bordered "Remove from floor" button.
+- The room menu scrolls as a whole when it is taller than the screen. On a
+  360 dp phone with three floors and five rooms to merge into, its footer
+  buttons used to hang below the box; the merge list no longer has its own
+  small scroll area.
 
 ## 2026-12-21: Quicker Android rebuilds
 
