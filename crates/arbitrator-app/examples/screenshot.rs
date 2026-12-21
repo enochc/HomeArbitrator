@@ -117,6 +117,22 @@ fn main() {
     screen.open_room_menu(&ui, 3);
     shot(&window, &ui, 1000, 640, &dir.join("room-menu.png"));
     shot(&window, &ui, 400, 820, &dir.join("room-menu-phone.png"));
+    // The stairs height editor, measuring on a phone.
+    ui.set_height_floor(1);
+    ui.set_height_floor_label("Stairs from Main up to Upstairs".into());
+    ui.set_height_edit("2.60".into());
+    ui.set_can_measure_height(true);
+    shot(&window, &ui, 1000, 640, &dir.join("floor-height.png"));
+    ui.set_measure_state(2);
+    ui.set_measure_status("+2.4 m. Stand still: 12 of 30 s.".into());
+    shot(&window, &ui, 400, 820, &dir.join("floor-height-measuring-phone.png"));
+    ui.set_measure_state(0);
+    ui.set_height_edit("2.43".into());
+    ui.set_height_note("Measured 2.43 m and saved.".into());
+    shot(&window, &ui, 400, 820, &dir.join("floor-height-saved-phone.png"));
+    ui.set_height_note("".into());
+    ui.set_height_floor(0);
+    ui.set_can_measure_height(false);
     ui.set_room_menu_open(false);
 
     // Merging: pick the room to merge into, then confirm.
