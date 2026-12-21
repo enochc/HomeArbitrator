@@ -344,7 +344,11 @@ same screens as the desktop. Kotlin does only what needs Android:
 - `SecretStore.kt`: the server URL and token, encrypted with a key held in
   the Android Keystore.
 - `MainActivity.kt`: the methods Rust calls through JNI (`src/android.rs`)
-  and the permission prompts.
+  and the permission prompts. Rule: ask for a permission only when something
+  in use needs it. The microphone is asked for on the first voice command,
+  nearby devices and physical activity once the beacon is on and a server is
+  saved, location once a Home Wi-Fi name is set. Notifications are never asked
+  for: the beacon's service runs without them.
 - Room presence: `BleBeaconService.kt` advertises this phone's beacon while
   on home Wi-Fi, `MotionWatcher.kt` and `StairTracker.kt` report walking and
   stairs. They report to Arbitrator (`POST /v1/presence/register`, `/motion`,

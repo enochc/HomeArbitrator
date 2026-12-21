@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 
 /**
  * The whole app is Rust and Slint (crates/arbitrator-app); this activity
@@ -23,6 +25,11 @@ class MainActivity : NativeActivity() {
     private lateinit var secrets: SecretStore
     /** A listen request waiting on the microphone permission prompt. */
     private var pendingListen = false
+    /** A permission prompt is up. Android refuses a second one until it is answered. */
+    private var asking = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val askForPresence = Runnable { askPresencePermissions() }
+    private var lastSsid = ""
     /** Opened from the widget before the Rust side was ready to hear it. */
     @Volatile private var listenOnStart = false
 
@@ -31,7 +38,8 @@ class MainActivity : NativeActivity() {
         secrets = SecretStore(this)
         listenOnStart = intent?.action == ACTION_LISTEN
         super.onCreate(savedInstanceState)
-        if (firstLaunch()) askAllPermissions() else syncPresence(askPermissions = true)
+        lastSsid = AppSettings.load(this).homeSsid
+        startPresence()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -40,6 +48,7 @@ class MainActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(askForPresence)
         speech.shutdown()
         super.onDestroy()
     }
@@ -49,11 +58,12 @@ class MainActivity : NativeActivity() {
     /** Start listening. Asks for the microphone first if needed. */
     fun listen(prompt: String) {
         runOnUiThread {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            if (granted(Manifest.permission.RECORD_AUDIO)) {
                 speech.listen()
             } else {
+                // With another prompt up, the microphone is asked for after it.
                 pendingListen = true
-                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC)
+                ask(listOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC)
             }
         }
     }
@@ -69,10 +79,18 @@ class MainActivity : NativeActivity() {
 
     fun loadSecret(): String? = secrets.load()
 
-    fun saveSecret(blob: String): Boolean = secrets.save(blob).also { if (it) BleBeacon.register(this) }
+    fun saveSecret(blob: String): Boolean = secrets.save(blob).also { if (it) runOnUiThread { startPresence() } }
 
     /** settings.json changed: the beacon follows its switches, and a new name is registered. */
-    fun prefsChanged() = runOnUiThread { syncPresence(askPermissions = true) }
+    fun prefsChanged() = runOnUiThread {
+        BleBeacon.sync(this)
+        BleBeacon.register(this)
+        // The Home Wi-Fi field saves on every keystroke: don't prompt mid-word.
+        val ssid = AppSettings.load(this).homeSsid
+        handler.removeCallbacks(askForPresence)
+        handler.postDelayed(askForPresence, if (ssid == lastSsid) 0L else TYPING_PAUSE_MS)
+        lastSsid = ssid
+    }
 
     /** The app was opened from the widget; true once. */
     fun takeListenRequest(): Boolean = listenOnStart.also { listenOnStart = false }
@@ -80,129 +98,136 @@ class MainActivity : NativeActivity() {
     /** Show the last reply on the home screen widget. */
     fun widgetStatus(text: String) = PttWidget.setStatus(this, text)
 
-    /** One line for Settings: the beacon, the motion gate, and any permission still missing. */
+    /** One line for Settings: the beacon, the motion gate, and any permission a feature in use is missing. */
     fun presenceStatus(): String {
         val missing = missingPermissionNames()
         val note = if (missing.isEmpty()) "" else " Not allowed yet: ${missing.joinToString(", ")}."
         return "Beacon: ${BleBeacon.statusText}. Motion: ${MotionWatcher.statusText}.$note"
     }
 
-    // ---------- Permissions on first launch ----------
-
-    /** True once per install: the first time the app opens. */
-    private fun firstLaunch(): Boolean {
-        val prefs = getSharedPreferences("app", MODE_PRIVATE)
-        if (prefs.getBoolean(ASKED_KEY, false)) return false
-        prefs.edit().putBoolean(ASKED_KEY, true).apply()
-        return true
-    }
-
-    /** Everything the app uses, in one prompt, so nothing waits for Settings. */
-    private fun firstRunPermissions(): List<String> = buildList {
-        add(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(Manifest.permission.BLUETOOTH_ADVERTISE)
-        add(Manifest.permission.ACTIVITY_RECOGNITION)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
-        add(Manifest.permission.ACCESS_FINE_LOCATION)
-    }
+    // ---------- Permissions ----------
+    //
+    // Each permission is asked for when something in use needs it, never
+    // ahead of time: the microphone for the first voice command, nearby
+    // devices and physical activity once the beacon is on and the app has a
+    // server, location once a Home Wi-Fi name is set.
 
     private fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-    private fun askAllPermissions() {
-        val wanted = firstRunPermissions().filterNot(::granted)
-        if (wanted.isEmpty()) askBackgroundLocation() else requestPermissions(wanted.toTypedArray(), REQUEST_FIRST_RUN)
+    /** Prompt for the ones not granted yet. False if there was nothing to ask, or a prompt is already up. */
+    private fun ask(permissions: List<String>, requestCode: Int): Boolean {
+        val missing = permissions.filterNot(::granted)
+        if (asking || missing.isEmpty()) return false
+        asking = true
+        requestPermissions(missing.toTypedArray(), requestCode)
+        return true
+    }
+
+    /** The beacon is on and there is a server for it to report to. */
+    private fun presenceInUse(settings: AppSettings) = settings.bleBeacon && Login.load(this) != null
+
+    private fun presencePermissions(settings: AppSettings): List<String> = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(Manifest.permission.BLUETOOTH_ADVERTISE)
+        // Steps keep the room steady while you sit still.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) add(Manifest.permission.ACTIVITY_RECOGNITION)
+        // Android shares the Wi-Fi name only with precise location, which it
+        // wants requested together with approximate.
+        if (settings.homeSsids.isNotEmpty() && !BleBeacon.hasFineLocation(this@MainActivity)) {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
     }
 
     /**
-     * "Allow all the time" location, asked on its own after the rest: Android
-     * 11 and later only offer it from the app's settings page, so say why
-     * first. Without it Android hides the Wi-Fi name from the beacon in the
-     * background, and "Home Wi-Fi" can't pause the beacon away from home.
+     * "Allow all the time" location: without it Android hides the Wi-Fi name
+     * from the beacon in the background. Android only takes this request on
+     * its own, after location is granted, and opens a settings page for it,
+     * so say why first, and ask once per Home Wi-Fi name.
      */
-    private fun askBackgroundLocation() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
-            !granted(Manifest.permission.ACCESS_FINE_LOCATION) ||
-            granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-        ) {
-            syncPresence(askPermissions = false)
-            return
-        }
+    private fun askBackgroundLocation(settings: AppSettings) {
+        if (asking || settings.homeSsids.isEmpty()) return
+        if (!BleBeacon.hasFineLocation(this) || BleBeacon.hasBackgroundLocation(this)) return
+        val prefs = getSharedPreferences("app", MODE_PRIVATE)
+        if (prefs.getString(BACKGROUND_ASKED_KEY, null) == settings.homeSsid) return
+        prefs.edit().putString(BACKGROUND_ASKED_KEY, settings.homeSsid).apply()
+        asking = true
         AlertDialog.Builder(this)
             .setTitle("Location all the time")
             .setMessage(
                 "The room beacon checks which Wi-Fi you're on so it can pause away from home. " +
                     "Android only shares the Wi-Fi name in the background with location set to " +
-                    "\"Allow all the time\". Nothing is sent anywhere."
+                    "\"Allow all the time\". The Wi-Fi name stays on this phone."
             )
             .setPositiveButton("Continue") { _, _ ->
                 requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), REQUEST_BACKGROUND_LOCATION)
             }
-            .setNegativeButton("Not now") { _, _ -> syncPresence(askPermissions = false) }
-            .setOnCancelListener { syncPresence(askPermissions = false) }
+            .setNegativeButton("Not now") { _, _ -> promptAnswered() }
+            .setOnCancelListener { promptAnswered() }
             .show()
     }
 
-    /** Short names of what the app could use but isn't allowed, for Settings. */
+    /** Short names of what a feature in use needs but isn't allowed, for Settings. */
     private fun missingPermissionNames(): List<String> = buildList {
-        if (!granted(Manifest.permission.RECORD_AUDIO)) add("microphone")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !granted(Manifest.permission.BLUETOOTH_ADVERTISE)) add("nearby devices")
-        if (!granted(Manifest.permission.ACTIVITY_RECOGNITION)) add("physical activity")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !granted(Manifest.permission.POST_NOTIFICATIONS)) add("notifications")
-        if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+        val settings = AppSettings.load(this@MainActivity)
+        if (!presenceInUse(settings)) return@buildList
+        val missing = presencePermissions(settings).filterNot(::granted)
+        if (Manifest.permission.BLUETOOTH_ADVERTISE in missing) add("nearby devices")
+        if (Manifest.permission.ACTIVITY_RECOGNITION in missing) add("physical activity")
+        if (Manifest.permission.ACCESS_FINE_LOCATION in missing) {
             add("location")
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
+        } else if (settings.homeSsids.isNotEmpty() && !BleBeacon.hasBackgroundLocation(this@MainActivity)) {
             add("location all the time")
         }
     }
 
     // ---------- Presence ----------
 
-    private fun syncPresence(askPermissions: Boolean) {
-        val settings = AppSettings.load(this)
-        if (settings.bleBeacon && askPermissions) {
-            val wanted = buildList {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(Manifest.permission.BLUETOOTH_ADVERTISE)
-                // Steps keep the room steady while you sit still.
-                add(Manifest.permission.ACTIVITY_RECOGNITION)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
-                // Android shares the Wi-Fi name only with location permission.
-                if (settings.homeSsids.isNotEmpty()) add(Manifest.permission.ACCESS_FINE_LOCATION)
-            }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-            if (wanted.isNotEmpty()) {
-                requestPermissions(wanted.toTypedArray(), REQUEST_PRESENCE)
-                return
-            }
-        }
+    /** Start what the settings want, asking for what that needs. */
+    private fun startPresence() {
         BleBeacon.sync(this)
         BleBeacon.register(this)
+        askPresencePermissions()
+    }
+
+    private fun askPresencePermissions() {
+        val settings = AppSettings.load(this)
+        if (presenceInUse(settings) && !ask(presencePermissions(settings), REQUEST_PRESENCE)) {
+            askBackgroundLocation(settings)
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        when (requestCode) {
-            REQUEST_MIC -> {
-                val wanted = pendingListen
-                pendingListen = false
-                if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                    if (wanted) speech.listen()
-                } else {
-                    nativeSpeech(Speech.ERROR, "mic_permission", 0f)
-                }
+        if (requestCode == REQUEST_MIC) {
+            asking = false
+            val wanted = pendingListen
+            pendingListen = false
+            if (!granted(Manifest.permission.RECORD_AUDIO)) {
+                nativeSpeech(Speech.ERROR, "mic_permission", 0f)
+            } else if (wanted) {
+                speech.listen()
             }
-            // Whatever was granted, start what can run; Settings shows what's missing.
-            REQUEST_PRESENCE -> syncPresence(askPermissions = false)
-            REQUEST_FIRST_RUN -> askBackgroundLocation()
-            REQUEST_BACKGROUND_LOCATION -> syncPresence(askPermissions = false)
+            return
         }
+        promptAnswered()
+        if (requestCode == REQUEST_PRESENCE) askBackgroundLocation(AppSettings.load(this))
+    }
+
+    /** A presence prompt is done: start what can run, and a voice command that waited gets its turn. */
+    private fun promptAnswered() {
+        asking = false
+        BleBeacon.sync(this)
+        if (pendingListen) listen("")
     }
 
     companion object {
         const val ACTION_LISTEN = "com.enoch.arbitrator.LISTEN"
+        private const val TYPING_PAUSE_MS = 2_000L
         private const val REQUEST_MIC = 1
         private const val REQUEST_PRESENCE = 2
-        private const val REQUEST_FIRST_RUN = 3
-        private const val REQUEST_BACKGROUND_LOCATION = 4
-        private const val ASKED_KEY = "permissions_asked_v1"
+        private const val REQUEST_BACKGROUND_LOCATION = 3
+        /** The Home Wi-Fi name "all the time" location was last asked for. */
+        private const val BACKGROUND_ASKED_KEY = "background_location_asked_for"
 
         init {
             // NativeActivity loads the library with dlopen, which doesn't
