@@ -1022,7 +1022,7 @@ mod tests {
         assert_eq!(move_floor(&h, 1, true), vec![(2, 0), (1, 1)]);
         assert!(move_floor(&h, 2, true).is_empty(), "already on top");
         // A floor added by hand has no level yet, so it starts on top.
-        h.floors.push(arbitrator_api::Floor { id: 3, house_id: 1, name: "Den".into(), level: None });
+        h.floors.push(arbitrator_api::Floor { id: 3, house_id: 1, name: "Den".into(), level: None, height_m: None });
         h.floors[0].level = Some(-1);
         h.floors[1].level = Some(0);
         // Down once: below Upstairs. Levels become -1, 0, 1 bottom up.

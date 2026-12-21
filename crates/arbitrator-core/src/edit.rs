@@ -16,6 +16,7 @@ pub enum EditError {
     SameDevice,
     SameRoom,
     IncompatibleDevices,
+    BadHeight,
     Db(rusqlite::Error),
 }
 
@@ -31,6 +32,7 @@ impl EditError {
             EditError::SameDevice => codes::SAME_DEVICE,
             EditError::SameRoom => codes::SAME_ROOM,
             EditError::IncompatibleDevices => codes::INCOMPATIBLE_DEVICES,
+            EditError::BadHeight => codes::BAD_HEIGHT,
             EditError::Db(_) => codes::INTERNAL,
         }
     }
@@ -255,16 +257,27 @@ pub fn add_floor(conn: &Connection, p: &FloorPatch) -> Result<Floor, EditError> 
         return Err(EditError::NotFound);
     }
     let level = p.level.flatten();
+    let height = check_height(p.height_m.flatten())?;
     conn.execute(
-        "INSERT INTO floors (house_id, name, source_name, level, name_set_by_user, level_set_by_user)
-         VALUES (?1, ?2, ?2, ?3, 1, 1)",
-        params![house, name, level],
+        "INSERT INTO floors (house_id, name, source_name, level, name_set_by_user, level_set_by_user, height_m)
+         VALUES (?1, ?2, ?2, ?3, 1, 1, ?4)",
+        params![house, name, level, height],
     )?;
     load_floor(conn, conn.last_insert_rowid())?.ok_or(EditError::NotFound)
 }
 
-/// Rename a floor or change its level. A value set here wins over the source.
+/// A floor height in range, rounded to the centimetre.
+fn check_height(h: Option<f64>) -> Result<Option<f64>, EditError> {
+    match h {
+        Some(h) if !arbitrator_api::FLOOR_HEIGHT_M.contains(&h) => Err(EditError::BadHeight),
+        h => Ok(h.map(|h| (h * 100.0).round() / 100.0)),
+    }
+}
+
+/// Rename a floor or change its level or height. A value set here wins over
+/// the source.
 pub fn patch_floor(conn: &mut Connection, id: i64, p: &FloorPatch) -> Result<Floor, EditError> {
+    let height = p.height_m.map(check_height).transpose()?;
     let tx = conn.transaction()?;
     if load_floor(&tx, id)?.is_none() {
         return Err(EditError::NotFound);
@@ -280,6 +293,9 @@ pub fn patch_floor(conn: &mut Connection, id: i64, p: &FloorPatch) -> Result<Flo
     }
     if let Some(level) = p.level {
         tx.execute("UPDATE floors SET level = ?2, level_set_by_user = 1 WHERE id = ?1", params![id, level])?;
+    }
+    if let Some(height) = height {
+        tx.execute("UPDATE floors SET height_m = ?2 WHERE id = ?1", params![id, height])?;
     }
     tx.commit()?;
     load_floor(conn, id)?.ok_or(EditError::NotFound)
