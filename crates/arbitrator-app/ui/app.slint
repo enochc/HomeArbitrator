@@ -1575,6 +1575,9 @@ export component AppWindow inherits Window {
     in-out property <int> drag-index: -1;
     in-out property <length> drag-dy;
     property <length> floor-row-h: 36px;
+    // The row the dragged floor would land on now.
+    property <int> drag-to: root.drag-index < 0 ? -1
+        : Math.max(0, Math.min(root.room-menu-floors.length - 1, root.drag-index + Math.round(root.drag-dy / (root.floor-row-h + 6px))));
     in-out property <string> height-floor-label;
     in-out property <string> height-edit;
     in property <bool> can-measure-height;
@@ -1670,7 +1673,7 @@ export component AppWindow inherits Window {
     // Put floor row `i` where it was dropped (rows are 36px plus 6px apart).
     callback place-floor(int, int);
     function drop-floor(i: int, keep: bool) {
-        let to = Math.max(0, Math.min(root.room-menu-floors.length - 1, i + Math.round(root.drag-dy / (root.floor-row-h + 6px))));
+        let to = root.drag-to;
         root.drag-index = -1;
         root.drag-dy = 0;
         if keep && to != i {
@@ -2463,8 +2466,8 @@ export component AppWindow inherits Window {
             room-menu-scroll := Flickable {
             // A floor being dragged keeps the finger; the menu doesn't scroll.
             interactive: root.drag-index < 0;
-            viewport-height: room-menu-layout.preferred-height;
-            viewport-width: self.width;
+            content-height: room-menu-layout.preferred-height;
+            content-width: self.width;
             room-menu-layout := VerticalLayout {
                 width: room-menu-scroll.width;
                 padding: 18px;
@@ -2518,36 +2521,44 @@ export component AppWindow inherits Window {
                 for f[i] in root.room-menu-floors: Rectangle {
                     height: root.floor-row-h;
                     z: i == root.drag-index ? 1 : 0;
+                    // The drag is measured here, on the row's resting place:
+                    // measured on the moving row, each step of the row ate
+                    // into the finger's distance and the drag felt stuck.
+                    TouchArea {
+                        x: 0;
+                        width: handle-name.width;
+                        enabled: !root.busy && root.room-menu-floors.length > 1;
+                        mouse-cursor: self.enabled ? grab : default;
+                        pointer-event(ev) => {
+                            if ev.kind == PointerEventKind.down {
+                                root.drag-index = i;
+                                root.drag-dy = 0;
+                            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                if root.drag-index == i {
+                                    root.drop-floor(i, ev.kind == PointerEventKind.up);
+                                }
+                            }
+                        }
+                        moved => {
+                            if root.drag-index == i {
+                                root.drag-dy = self.mouse-y - self.pressed-y;
+                            }
+                        }
+                    }
                     Rectangle {
-                        y: i == root.drag-index ? root.drag-dy : 0;
+                        // The dragged row follows the finger; the rows it passes
+                        // slide out of its way, so the list re-sorts as you drag.
+                        y: i == root.drag-index ? root.drag-dy
+                            : root.drag-index < 0 ? 0
+                            : (i > root.drag-index && i <= root.drag-to) ? -(root.floor-row-h + 6px)
+                            : (i < root.drag-index && i >= root.drag-to) ? root.floor-row-h + 6px
+                            : 0;
+                        animate y { duration: i == root.drag-index ? 0ms : 120ms; easing: ease-out; }
                         height: parent.height;
                         border-radius: Theme.radius-sm;
                         background: i == root.drag-index ? Theme.surface-hover : transparent;
                         drop-shadow-blur: i == root.drag-index ? 12px : 0;
                         drop-shadow-color: #00000080;
-                        // The handle and name are where a drag starts; the
-                        // buttons sit on top and keep their taps.
-                        drag := TouchArea {
-                            x: 0;
-                            width: handle-name.width;
-                            enabled: !root.busy && root.room-menu-floors.length > 1;
-                            mouse-cursor: self.enabled ? grab : default;
-                            pointer-event(ev) => {
-                                if ev.kind == PointerEventKind.down {
-                                    root.drag-index = i;
-                                    root.drag-dy = 0;
-                                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
-                                    if root.drag-index == i {
-                                        root.drop-floor(i, ev.kind == PointerEventKind.up);
-                                    }
-                                }
-                            }
-                            moved => {
-                                if root.drag-index == i {
-                                    root.drag-dy = self.mouse-y - self.pressed-y;
-                                }
-                            }
-                        }
                         HorizontalLayout {
                             spacing: 8px;
                             padding-left: 2px;

@@ -129,7 +129,7 @@ fn main() {
     shot(&window, &ui, 400, 820, &dir.join("room-menu-three-phone.png"));
     // Dragging Basement up a row.
     ui.set_drag_index(2);
-    ui.set_drag_dy(-30.0);
+    ui.set_drag_dy(-40.0);
     shot(&window, &ui, 360, 780, &dir.join("room-menu-drag-phone.png"));
     ui.set_drag_index(-1);
     ui.set_drag_dy(0.0);
