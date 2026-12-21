@@ -2527,6 +2527,8 @@ export component AppWindow inherits Window {
                         // The stairs up from this floor: how high, for presence.
                         if f.above != "": ActionButton {
                             text: f.height != "" ? @tr("Stairs up: {} m", f.height) : @tr("Stairs up: set height");
+                            // Unmeasured stairs count as 2.8 m; nudge to measure them.
+                            variant: f.height != "" ? "secondary" : "attention";
                             compact: true;
                             enabled: !root.busy;
                             clicked => { root.open-height(i); }
@@ -2724,9 +2726,9 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
+                    // Takes this room off its floor (presence then ignores stairs for it).
                     if root.room-menu-on-floor: ActionButton {
-                        text: @tr("No floor");
-                        variant: "ghost";
+                        text: @tr("Remove from floor");
                         enabled: !root.busy;
                         clicked => { root.set-room-floor(root.room-menu-room, 0); }
                     }
