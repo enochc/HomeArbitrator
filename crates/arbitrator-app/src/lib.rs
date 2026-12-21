@@ -641,6 +641,7 @@ impl Screen {
             ui.set_room_menu_edit_name(r.name.as_str().into());
             ui.set_room_menu_new_floor("".into());
             ui.set_room_menu_merge_into(0);
+            ui.set_room_menu_merging(false);
             ui.set_height_floor(0);
             ui.set_height_note("".into());
         }

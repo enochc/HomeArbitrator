@@ -169,6 +169,7 @@ fn main() {
 
     // Merging: pick the room to merge into, then confirm.
     screen.open_room_menu(&ui, 2);
+    ui.set_room_menu_merging(true);
     shot(&window, &ui, 1000, 760, &dir.join("room-merge.png"));
     ui.set_room_menu_merge_into(1);
     ui.set_room_menu_merge_name("Kitchen".into());

@@ -47,6 +47,8 @@ needed. Each floor can now carry its height up to the next floor.
   measured on the row's resting place, and the rows it passes slide out of
   the way so the list re-sorts while dragging. Flickable `viewport-*`
   (deprecated) is now `content-*`.
+- The room merge list waits behind a "Merge into another room" button
+  (with Cancel), since merging is a once-in-a-while fix.
 
 ## 2026-12-21: Quicker Android rebuilds
 

@@ -1565,6 +1565,8 @@ export component AppWindow inherits Window {
     // Rooms this one can merge into, and the one picked (0 for none yet).
     in property <[HiddenItem]> room-menu-merge-choices;
     in-out property <int> room-menu-merge-into;
+    // The merge list is showing (behind "Merge into another room").
+    in-out property <bool> room-menu-merging;
     in-out property <string> room-menu-merge-name;
     // Stairs height editor in the room menu: the floor whose stairs up are
     // being set (0 while closed), and the barometer measure on phones.
@@ -2723,13 +2725,24 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.height-floor == 0 && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Rectangle { height: 1px; background: Theme.border-subtle; }
-                if root.height-floor == 0 && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Text {
+                // Merging is a once-in-a-while fix, so the list waits behind a button.
+                if root.height-floor == 0 && root.room-menu-merge-choices.length > 0 && !root.room-menu-merging: HorizontalLayout {
+                    alignment: start;
+                    ActionButton {
+                        text: @tr("Merge into another room");
+                        compact: true;
+                        enabled: !root.busy;
+                        clicked => { root.room-menu-merging = true; }
+                    }
+                }
+                if root.height-floor == 0 && root.room-menu-merging && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Text {
                     text: @tr("Same room as another? Merge it in: its devices move there, its name becomes another name for that room, and this room is removed (in Home Assistant too, when room changes sync there).");
                     color: Theme.muted;
                     font-size: 12px;
                     wrap: word-wrap;
                 }
-                if root.height-floor == 0 && root.room-menu-merge-into == 0: VerticalLayout {
+                if root.height-floor == 0 && root.room-menu-merging && root.room-menu-merge-into == 0: VerticalLayout {
+                    spacing: 8px;
                     merge-list := VerticalLayout {
                         spacing: 6px;
                         for r in root.room-menu-merge-choices: HorizontalLayout {
@@ -2751,6 +2764,15 @@ export component AppWindow inherits Window {
                                     root.room-menu-merge-name = r.name;
                                 }
                             }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            text: @tr("Cancel");
+                            variant: "ghost";
+                            compact: true;
+                            clicked => { root.room-menu-merging = false; }
                         }
                     }
                 }
