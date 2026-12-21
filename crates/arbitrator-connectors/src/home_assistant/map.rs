@@ -124,7 +124,7 @@ pub fn actions_for(domain: &str) -> &'static [&'static str] {
         ],
         "scene" | "script" => &["turn_on"],
         "automation" => &["turn_on", "turn_off", "trigger"],
-        "button" => &["press"],
+        "button" => &["press", "start_dimming", "stop_dimming", "cycle_white"],
         _ => &[],
     }
 }
@@ -370,7 +370,8 @@ pub fn service_for(a: &Action) -> Option<(String, &'static str, Value)> {
             ("media_player", "select_sound_mode", json!({ "sound_mode": option(a)? }))
         }
         ("trigger", "automation") => ("automation", "trigger", json!({})),
-        ("press", "button") => ("button", "press", json!({})),
+        // A button does one thing; the action word only says which.
+        ("press" | "start_dimming" | "stop_dimming" | "cycle_white", "button") => ("button", "press", json!({})),
         ("turn_on", _) => (d, "turn_on", json!({})),
         ("turn_off", _) => (d, "turn_off", json!({})),
         ("toggle", _) => (d, "toggle", json!({})),
@@ -409,6 +410,21 @@ struct RegEntry<'a> {
     hidden: bool,
     skip: bool,
     platform: Option<&'a str>,
+    translation_key: Option<&'a str>,
+}
+
+/// What a source button does, in Arbitrator's words, when Arbitrator knows:
+/// a Bond fan remote's Start dimmer starts the light ramping bright to dim
+/// and back, Stop actions stops it, Toggle light temperature steps through
+/// the light's whites. Read from the integration's own `translation_key`,
+/// which doesn't change with the language Home Assistant shows.
+pub fn button_action(platform: Option<&str>, translation_key: Option<&str>) -> &'static str {
+    match (platform, translation_key) {
+        (Some("bond"), Some("start_dimmer")) => "start_dimming",
+        (Some("bond"), Some("stop_actions")) => "stop_dimming",
+        (Some("bond"), Some("toggle_light_temp")) => "cycle_white",
+        _ => "press",
+    }
 }
 
 /// The route to an entity inside Home Assistant: the integration that
@@ -505,6 +521,7 @@ pub fn build_discovery(
                     area_id: str_of(e, "area_id"),
                     hidden: !e["hidden_by"].is_null(),
                     platform: str_of(e, "platform"),
+                    translation_key: str_of(e, "translation_key"),
                     // Config and diagnostic entities are settings and signal
                     // strength, not things a person controls.
                     // Ignored integrations (proximity by default) too.
@@ -577,7 +594,11 @@ pub fn build_discovery(
             .map(str::to_string);
 
         let state = entity_state(s);
-        let actions = entity_actions(&domain, s);
+        let actions = if domain == "button" {
+            vec![button_action(k.reg.and_then(|r| r.platform), k.reg.and_then(|r| r.translation_key)).to_string()]
+        } else {
+            entity_actions(&domain, s)
+        };
         let controls = entity_controls(&domain, s, &actions);
         let via = route(k.reg.and_then(|r| r.platform), device_id.and_then(|d| maker.get(d).copied()));
 
@@ -936,6 +957,35 @@ mod tests {
         assert_eq!(ids, ["button.bedroom_start_dimmer", "fan.bedroom"]);
         assert_eq!(d.entities[0].actions, ["press"]);
         assert_eq!(service_for(&act("button.bedroom_start_dimmer", "press", None)).unwrap().1, "press");
+    }
+
+    #[test]
+    fn bond_remote_buttons_get_their_meaning() {
+        let states = json!([
+            { "entity_id": "fan.bedroom", "state": "on", "attributes": {} },
+            { "entity_id": "button.bedroom_start_dimmer", "state": "unknown", "attributes": {} },
+            { "entity_id": "button.bedroom_stop_actions", "state": "unknown", "attributes": {} },
+            { "entity_id": "button.bedroom_toggle_light_temperature", "state": "unknown", "attributes": {} },
+            { "entity_id": "button.bedroom_toggle_power", "state": "unknown", "attributes": {} }
+        ]);
+        let reg = |id: &str, key: &str| json!({ "entity_id": id, "device_id": "dev_fan", "platform": "bond", "translation_key": key });
+        let entities = json!([
+            { "entity_id": "fan.bedroom", "device_id": "dev_fan", "platform": "bond" },
+            reg("button.bedroom_start_dimmer", "start_dimmer"),
+            reg("button.bedroom_stop_actions", "stop_actions"),
+            reg("button.bedroom_toggle_light_temperature", "toggle_light_temp"),
+            reg("button.bedroom_toggle_power", "toggle_power"),
+        ]);
+        let d = build_discovery(&states, &json!([]), None, &json!([{ "id": "dev_fan", "name": "Bedroom fan" }]), &entities, &[], &[]);
+        let action = |id: &str| d.entities.iter().find(|e| e.external_id == id).unwrap().actions.clone();
+        assert_eq!(action("button.bedroom_start_dimmer"), ["start_dimming"]);
+        assert_eq!(action("button.bedroom_stop_actions"), ["stop_dimming"]);
+        assert_eq!(action("button.bedroom_toggle_light_temperature"), ["cycle_white"]);
+        assert_eq!(action("button.bedroom_toggle_power"), ["press"]);
+        // Another integration's button with the same key means nothing special.
+        assert_eq!(button_action(Some("other"), Some("start_dimmer")), "press");
+        assert_eq!(service_for(&act("button.bedroom_stop_actions", "stop_dimming", None)).unwrap().1, "press");
+        assert_eq!(service_for(&act("fan.bedroom", "stop_dimming", None)), None);
     }
 
     #[test]

@@ -32,6 +32,12 @@ export struct DeviceItem {
     light-on: bool,
     light-level: int,
     light-can-dim: bool,
+    // Hold to dim (a Bond fan light): the buttons that start and stop the
+    // ramp, and the one for the next white.
+    light-can-hold: bool,
+    light-hold-start: string,
+    light-hold-stop: string,
+    light-white: string,
     // set_speed, set_position or set_volume: the tile's percent slider.
     slider: string,
     // A fan with a few set speeds: how many (0: any), and the one in use.
@@ -47,6 +53,8 @@ export struct DeviceItem {
 export struct ControlOption {
     value: string,
     pretty: string,
+    // For a button: the action it does (press, start_dimming, ...).
+    action: string,
 }
 
 // One row of the device menu's controls (view.rs ControlRow). `kind` is
@@ -705,6 +713,62 @@ component StepButton inherits Rectangle {
     }
 }
 
+// A bulb to press and hold: the light ramps bright to dim and back until it
+// is let go. Lit while the light is on; the light reports no level, so the
+// bulb shows none. The tile's switch turns the light on and off.
+component HoldBulb inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback hold-start();
+    callback hold-end();
+
+    property <bool> down: false;
+    property <bool> holding: false;
+
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+    background: root.holding ? Theme.surface-active : Theme.surface-alt;
+    border-width: 1px;
+    border-color: root.holding ? Theme.active : Theme.border;
+    opacity: root.enabled ? 1 : 0.45;
+    animate background, border-color { duration: 120ms; }
+
+    VectorIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        commands: Icons.light;
+        tint: root.on || root.holding ? Theme.active : Theme.muted;
+        icon-size: 20px;
+    }
+
+    Timer {
+        interval: 400ms;
+        running: root.down && !root.holding;
+        triggered => {
+            root.holding = true;
+            root.hold-start();
+        }
+    }
+
+    // Busy never disables this: the stop on release must always go out.
+    TouchArea {
+        enabled: root.enabled || root.holding;
+        mouse-cursor: pointer;
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                root.down = true;
+            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                if root.holding {
+                    root.holding = false;
+                    root.hold-end();
+                }
+                root.down = false;
+            }
+        }
+    }
+}
+
 // One button per set speed (Low, Medium, High). Sends the speed's percent.
 component SpeedButtons inherits HorizontalLayout {
     in property <int> count;
@@ -945,6 +1009,15 @@ export component DeviceTile inherits Rectangle {
             }
             HorizontalLayout {
                 spacing: 8px;
+                if device.light-can-hold: VerticalLayout {
+                    alignment: center;
+                    HoldBulb {
+                        on: device.light-on;
+                        enabled: !busy;
+                        hold-start => { root.action(device.light-hold-start, "start_dimming", 0); }
+                        hold-end => { root.action(device.light-hold-stop, "stop_dimming", 0); }
+                    }
+                }
                 Text {
                     text: device.light-on && device.light-level > 0 ? @tr("Light · {}%", device.light-level) : device.light-on ? @tr("Light on") : @tr("Light off");
                     color: device.light-on ? Theme.active : Theme.muted;
@@ -963,6 +1036,18 @@ export component DeviceTile inherits Rectangle {
                     released(v) => { root.action(device.light-entity, "set_brightness", Math.round(v)); }
                 }
                 if !device.light-can-dim: Rectangle { horizontal-stretch: 1; }
+                // Next white (a Bond light's Light Temp button).
+                if device.light-white != "": VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icons.climate;
+                        icon-color: Theme.text-secondary;
+                        icon-size: 16px;
+                        button-size: 28px;
+                        enabled: !busy;
+                        clicked => { root.action(device.light-white, "cycle_white", 0); }
+                    }
+                }
                 ToggleSwitch {
                     checked: device.light-on;
                     controlled: true;
@@ -1076,7 +1161,7 @@ export component DeviceControls inherits VerticalLayout {
                 for o in c.options: Pill {
                     text: o.pretty;
                     enabled: !root.busy;
-                    clicked => { root.control(o.value, "press", 0, ""); }
+                    clicked => { root.control(o.value, o.action, 0, ""); }
                 }
             }
         }
