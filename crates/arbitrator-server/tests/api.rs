@@ -302,6 +302,7 @@ async fn presence_rejects_bad_reports() {
     let (r, _, _, token) = setup();
     let bad = [
         ("/v1/presence/report", serde_json::json!({ "room": " ", "beacon": "1-2", "rssi": -50.0 })),
+        ("/v1/presence/report", serde_json::json!({ "room": "Office", "beacon": " ", "rssi": -55.0 })),
         ("/v1/presence/report", serde_json::json!({ "room": "Office", "beacon": "1-2", "rssi": 1e9 })),
         ("/v1/presence/register", serde_json::json!({ "beacon": " ", "person": "Enoch" })),
         ("/v1/presence/forget", serde_json::json!({ "beacon": "  " })),

@@ -256,6 +256,20 @@ impl Presence {
         let b = norm_beacon(beacon);
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let st = &mut *st;
+        let adjusted = rssi + offset;
+        if adjusted < MIN_RSSI && !st.beacons.contains_key(&b) {
+            let person = st.names.get(&b).cloned();
+            let occupants = Self::occupants(st, now);
+            return Update {
+                beacon: b,
+                person,
+                room: None,
+                changed: false,
+                scanners: HashMap::new(),
+                occupants,
+                others_in_room: Vec::new(),
+            };
+        }
         if !st.beacons.contains_key(&b) && st.beacons.len() >= MAX_BEACONS {
             if let Some(evict) = st
                 .beacons
@@ -267,7 +281,6 @@ impl Presence {
                 st.beacons.remove(&evict);
             }
         }
-        let adjusted = rssi + offset;
         if !st.scanners.contains_key(room) && st.scanners.len() >= MAX_SCANNERS {
             if let Some(evict) = st.scanners.iter().min_by_key(|(_, s)| s.last).map(|(k, _)| k.clone()) {
                 st.scanners.remove(&evict);
@@ -1299,5 +1312,17 @@ mod tests {
         assert_eq!(u.room.as_deref(), Some("Family Room"));
         assert!(p.set_room_at(b, " ", t0).is_none());
         assert_eq!(p.people_at(t0 + Duration::from_secs(8))["changes"][0]["to"], "Family Room");
+    }
+
+    #[test]
+    fn faint_report_for_unknown_beacon_does_not_create_phantom_entry() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let u = p.record_at("aaaa-bbbb", "Office", -99.0, 0.0, t0);
+        assert!(!u.changed);
+        assert_eq!(u.room, None);
+        let v = p.people_at(t0);
+        assert!(v["people"].as_array().unwrap().is_empty());
+        assert!(v["scanners"].as_array().unwrap().is_empty());
     }
 }

@@ -213,7 +213,7 @@ pub async fn post_report(State(app): State<Arc<App>>, body: Result<Json<ScannerR
     };
     let room = req.room.trim();
     let sane = |x: f64| x.is_finite() && x.abs() <= 200.0;
-    if room.is_empty() || room.len() > 60 || !sane(req.rssi) || !sane(req.offset) {
+    if room.is_empty() || room.len() > 60 || req.beacon.trim().is_empty() || !sane(req.rssi) || !sane(req.offset) {
         return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
     }
     let upd = app.presence.tracker.record_at(&req.beacon, room, req.rssi, req.offset, Instant::now());

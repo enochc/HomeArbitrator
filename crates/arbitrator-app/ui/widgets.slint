@@ -1016,10 +1016,10 @@ export component PersonCard inherits Rectangle {
     // Remove was pressed once; the card asks before it removes the phone.
     property <bool> confirming;
     property <bool> renaming;
-    // Unheard for 10 minutes, or never: likely an old install or a phone
-    // that left. Only these offer Remove, so a live phone isn't removed by a
-    // slip (it would come back at the next scanner report anyway).
-    property <bool> stale: person.beacon != "" && (person.heard-s < 0 || person.heard-s >= 600);
+    // Unheard for 10 minutes, never, or no scanner readings: likely an old
+    // install or phantom entry. Always offer Remove (with confirmation) so a
+    // suspected phantom can be dropped to see if a live beacon recreates it.
+    property <bool> stale: person.beacon != "" && (person.heard-s < 0 || person.heard-s >= 600 || person.scanners.length == 0);
     background: Theme.surface-alt;
     border-radius: 12px;
     border-width: 1px;
@@ -1036,9 +1036,16 @@ export component PersonCard inherits Rectangle {
                 font-size: 15px;
                 font-weight: 600;
                 overflow: elide;
-                horizontal-stretch: 1;
                 vertical-alignment: center;
             }
+            if person.named && person.beacon != "": Text {
+                text: person.beacon;
+                color: Theme.muted;
+                font-size: 11px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
             Rectangle {
                 height: 24px;
                 horizontal-stretch: 0;
@@ -1075,9 +1082,9 @@ export component PersonCard inherits Rectangle {
                 enabled: !root.busy;
                 clicked => { root.renaming = true; }
             }
-            if root.stale: ActionButton {
+            if person.beacon != "": ActionButton {
                 text: @tr("Remove");
-                variant: "danger";
+                variant: root.stale ? "danger" : "ghost";
                 compact: true;
                 enabled: !root.busy;
                 clicked => { root.confirming = true; }

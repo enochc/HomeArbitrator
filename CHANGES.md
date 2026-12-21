@@ -132,6 +132,25 @@ why. For the overall design and current state, see
   - Resolved both Slint compiler warnings (`narrow` binding loop via explicit
     root `VerticalLayout` bounds, and `padding-bottom` on `Text`).
 
+### Presence phantom-entry visibility and guards
+
+- `crates/arbitrator-app/ui/widgets.slint` (`PersonCard`): Always show the
+  phone's beacon ID beside its display name so duplicate installs or
+  unexpected transmitters can be told apart and matched against
+  Settings > This phone. Always expose the two-step confirmed `Remove` button
+  (`danger` variant when stale or missing scanner readings, `ghost` variant
+  otherwise) so a suspected phantom entry can be dropped to see whether a live
+  beacon recreates it.
+- `crates/arbitrator-server/src/presence/mod.rs` (`post_report`): Reject empty
+  `beacon` strings with `400 invalid_request` so malformed scanner reports
+  cannot create a phantom `"default"` person.
+- `crates/arbitrator-server/src/presence/tracker.rs` (`record_at`): Do not
+  insert an empty `BeaconTracker` or scanner entry for an unknown beacon whose
+  adjusted RSSI is below `MIN_RSSI` (`-96.0` dBm). Added unit test
+  `faint_report_for_unknown_beacon_does_not_create_phantom_entry`.
+- `crates/arbitrator-server/tests/api.rs`: Added invalid-payload test coverage
+  for blank `beacon` on `POST /v1/presence/report`.
+
 ### Standing conventions and verification commands
 
 - Never use em dashes in code comments, docs, or UI strings.
