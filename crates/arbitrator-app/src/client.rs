@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
-    ActionRequest, ApiError, Device, DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence,
-    PresenceForget, PresenceName, PresenceRoom, Room, RoomPatch,
+    ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Device,
+    DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceName,
+    PresenceRoom, Room, RoomPatch,
 };
 
 /// Why a request failed. `code` values are the server's machine codes
@@ -155,6 +156,39 @@ impl Client {
     /// to the phone).
     pub fn rename_person(&self, beacon: &str, name: &str) -> Result<(), ClientError> {
         self.send("POST", "/v1/presence/name", &PresenceName { beacon: beacon.into(), name: name.into() })?;
+        Ok(())
+    }
+
+    /// `GET /v1/automations`: Arbitrator, legacy HomeVoice, and Home Assistant automations.
+    pub fn automations(&self) -> Result<AutomationsResponse, ClientError> {
+        read_json(self.request("GET", "/v1/automations").call().map_err(error)?)
+    }
+
+    /// `POST /v1/automations`: create a structured automation in Home Assistant.
+    pub fn create_automation(&self, spec: &AutomationSpec) -> Result<AutomationItem, ClientError> {
+        read_json(self.send("POST", "/v1/automations", spec)?)
+    }
+
+    /// `PUT /v1/automations/{id}`: update an Arbitrator-managed automation.
+    pub fn update_automation(&self, id: &str, spec: &AutomationSpec) -> Result<AutomationItem, ClientError> {
+        read_json(self.send("PUT", &format!("/v1/automations/{id}"), spec)?)
+    }
+
+    /// `DELETE /v1/automations/{id}`: delete an `arbitrator_*` or legacy `homevoice_*` automation.
+    pub fn delete_automation(&self, id: &str) -> Result<(), ClientError> {
+        self.request("DELETE", &format!("/v1/automations/{id}")).call().map_err(error)?;
+        Ok(())
+    }
+
+    /// `POST /v1/automations/{id}/state`: enable or disable an automation.
+    pub fn set_automation_enabled(&self, id: &str, enabled: bool) -> Result<(), ClientError> {
+        self.send("POST", &format!("/v1/automations/{id}/state"), &AutomationStatePatch { enabled })?;
+        Ok(())
+    }
+
+    /// `POST /v1/automations/{id}/run`: trigger an automation now.
+    pub fn run_automation(&self, id: &str) -> Result<(), ClientError> {
+        self.request("POST", &format!("/v1/automations/{id}/run")).call().map_err(error)?;
         Ok(())
     }
 

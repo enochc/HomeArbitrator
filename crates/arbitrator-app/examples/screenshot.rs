@@ -129,10 +129,22 @@ fn main() {
     ui.set_room_menu_open(false);
 
     // Home Assistant automations, listed apart from rooms.
+    screen.automations = Some(sample::automations());
     screen.room = Some(arbitrator_app::view::AUTOMATIONS);
     screen.render(&ui);
-    shot(&window, &ui, 1000, 640, &dir.join("automations.png"));
+    shot(&window, &ui, 1000, 720, &dir.join("automations.png"));
     shot(&window, &ui, 400, 820, &dir.join("automations-phone.png"));
+    let tpl = arbitrator_app::view::automation_template(
+        "room_light_on",
+        screen.home.as_ref().unwrap(),
+        &["Alex".into()],
+        &[],
+        "Alex",
+    );
+    screen.open_automation_editor(&ui, None, tpl);
+    shot(&window, &ui, 1000, 780, &dir.join("automation-editor.png"));
+    shot(&window, &ui, 400, 820, &dir.join("automation-editor-phone.png"));
+    ui.set_auto_editor_open(false);
     screen.room = Some(2);
 
     screen.render(&ui);

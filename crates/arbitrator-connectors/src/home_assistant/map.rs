@@ -46,7 +46,7 @@ pub fn ignored_entities(entities: &Value, platforms: &[String]) -> std::collecti
 /// Attributes worth keeping. Home Assistant's full attribute dump is large and
 /// changes constantly (media positions, pictures); this is what a control or a
 /// state question needs.
-const KEEP_ATTRIBUTES: [&str; 25] = [
+const KEEP_ATTRIBUTES: [&str; 27] = [
     "brightness",
     "color_mode",
     "color_temp_kelvin",
@@ -57,7 +57,9 @@ const KEEP_ATTRIBUTES: [&str; 25] = [
     "hs_color",
     "humidity",
     "hvac_action",
+    "id",
     "is_volume_muted",
+    "last_triggered",
     "max_color_temp_kelvin",
     "media_title",
     "min_color_temp_kelvin",

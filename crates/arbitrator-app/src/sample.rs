@@ -197,3 +197,92 @@ pub fn presence() -> Presence {
         ],
     }
 }
+
+/// Sample automations showing Arbitrator, legacy MeatHandler, and Home Assistant entries.
+pub fn automations() -> arbitrator_api::AutomationsResponse {
+    use arbitrator_api::{
+        AutomationAction, AutomationCondition, AutomationItem, AutomationSpec, AutomationTrigger,
+        AutomationsResponse, HaPerson,
+    };
+    let loft_on = AutomationSpec {
+        name: "Bedroom light on when I enter".into(),
+        description: "Turn on Bedside Lamp when Alex walks in after sunset.".into(),
+        trigger: AutomationTrigger::RoomEnter { person: "Alex".into(), room: "Bedroom".into(), for_s: 0 },
+        conditions: vec![
+            AutomationCondition::AfterSunset,
+            AutomationCondition::DeviceIs { device_id: 8, entity_id: "light.bedside".into(), state: "off".into() },
+        ],
+        actions: vec![AutomationAction::DeviceAction {
+            device_id: 8,
+            entity_id: "light.bedside".into(),
+            action: "turn_on".into(),
+            value: None,
+        }],
+    };
+    let loft_off = AutomationSpec {
+        name: "Bedroom light off when empty".into(),
+        description: "Turn off Bedside Lamp 30 s after Alex leaves if nobody is in Bedroom.".into(),
+        trigger: AutomationTrigger::RoomLeave { person: "Alex".into(), room: "Bedroom".into(), for_s: 30 },
+        conditions: vec![AutomationCondition::RoomEmpty { room: "Bedroom".into() }],
+        actions: vec![AutomationAction::DeviceAction {
+            device_id: 8,
+            entity_id: "light.bedside".into(),
+            action: "turn_off".into(),
+            value: None,
+        }],
+    };
+    AutomationsResponse {
+        automations: vec![
+            AutomationItem {
+                id: "arbitrator_bedroom_light_on".into(),
+                entity_id: Some("automation.bedroom_light_on".into()),
+                device_id: None,
+                name: loft_on.name.clone(),
+                description: loft_on.description.clone(),
+                origin: "arbitrator".into(),
+                enabled: true,
+                last_triggered: Some("2026-12-20T18:14:00+00:00".into()),
+                spec: Some(loft_on),
+            },
+            AutomationItem {
+                id: "arbitrator_bedroom_light_off".into(),
+                entity_id: Some("automation.bedroom_light_off".into()),
+                device_id: None,
+                name: loft_off.name.clone(),
+                description: loft_off.description.clone(),
+                origin: "arbitrator".into(),
+                enabled: true,
+                last_triggered: None,
+                spec: Some(loft_off),
+            },
+            AutomationItem {
+                id: "homevoice_arriving_home".into(),
+                entity_id: Some("automation.arriving_home".into()),
+                device_id: None,
+                name: "Arriving home".into(),
+                description: "Porch lights on for 10 minutes when arriving after dark.".into(),
+                origin: "legacy_homevoice".into(),
+                enabled: true,
+                last_triggered: None,
+                spec: None,
+            },
+            AutomationItem {
+                id: "ha_night_mode".into(),
+                entity_id: Some("automation.night_mode".into()),
+                device_id: None,
+                name: "Night mode".into(),
+                description: String::new(),
+                origin: "home_assistant".into(),
+                enabled: false,
+                last_triggered: None,
+                spec: None,
+            },
+        ],
+        ha_people: vec![
+            HaPerson { entity_id: "person.alex".into(), name: "Alex".into() },
+            HaPerson { entity_id: "person.sam".into(), name: "Sam".into() },
+        ],
+        presence_people: vec!["Alex".into(), "Sam".into()],
+        ha_configured: true,
+    }
+}

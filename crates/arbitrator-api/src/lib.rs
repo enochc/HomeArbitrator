@@ -349,6 +349,180 @@ pub struct ScannerReading {
     pub fresh: bool,
 }
 
+// ---------- Automations (When / If / Then backed by Home Assistant) ----------
+
+/// What starts an automation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutomationTrigger {
+    Time {
+        at: String,
+    },
+    Sun {
+        event: String,
+        #[serde(default)]
+        offset_min: i32,
+    },
+    RoomEnter {
+        person: String,
+        room: String,
+        #[serde(default)]
+        for_s: u32,
+    },
+    RoomLeave {
+        person: String,
+        room: String,
+        #[serde(default)]
+        for_s: u32,
+    },
+    ZoneEnter {
+        person_entity: String,
+        #[serde(default)]
+        for_s: u32,
+    },
+    ZoneLeave {
+        person_entity: String,
+        #[serde(default)]
+        for_s: u32,
+    },
+    DeviceState {
+        #[serde(default)]
+        device_id: i64,
+        entity_id: String,
+        to: String,
+        #[serde(default)]
+        for_s: u32,
+    },
+}
+
+/// An optional guard checked before actions run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutomationCondition {
+    AfterSunset,
+    BeforeSunset,
+    TimeWindow {
+        after: String,
+        before: String,
+    },
+    RoomEmpty {
+        room: String,
+    },
+    RoomOccupied {
+        room: String,
+    },
+    DeviceIs {
+        #[serde(default)]
+        device_id: i64,
+        entity_id: String,
+        state: String,
+    },
+}
+
+/// One step an automation runs when triggered and conditions pass.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutomationAction {
+    DeviceAction {
+        #[serde(default)]
+        device_id: i64,
+        entity_id: String,
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f64>,
+    },
+    Delay {
+        seconds: u32,
+    },
+}
+
+/// Structured When / If / Then definition stored by Arbitrator and compiled
+/// into a Home Assistant automation config.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationSpec {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub trigger: AutomationTrigger,
+    #[serde(default)]
+    pub conditions: Vec<AutomationCondition>,
+    pub actions: Vec<AutomationAction>,
+}
+
+/// One automation shown in `GET /v1/automations`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationItem {
+    /// Home Assistant config ID (`arbitrator_*`, `homevoice_*`, or HA ID /
+    /// entity ID fallback).
+    pub id: String,
+    #[serde(default)]
+    pub entity_id: Option<String>,
+    #[serde(default)]
+    pub device_id: Option<i64>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// `arbitrator`, `legacy_homevoice`, or `home_assistant`.
+    pub origin: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub last_triggered: Option<String>,
+    #[serde(default)]
+    pub spec: Option<AutomationSpec>,
+}
+
+/// A Home Assistant `person.*` entity available for arrive/leave triggers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HaPerson {
+    pub entity_id: String,
+    pub name: String,
+}
+
+/// `GET /v1/automations`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AutomationsResponse {
+    pub automations: Vec<AutomationItem>,
+    #[serde(default)]
+    pub ha_people: Vec<HaPerson>,
+    #[serde(default)]
+    pub presence_people: Vec<String>,
+    #[serde(default)]
+    pub ha_configured: bool,
+}
+
+/// `POST /v1/automations/{id}/state`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationStatePatch {
+    pub enabled: bool,
+}
+
+/// Whether a device kind represents a physical controllable device that can be
+/// combined with another route or fixture part. Excludes routines (`automation`,
+/// `script`, `scene`) and read-only entities (`sensor`, `binary_sensor`, `sun`,
+/// `weather`).
+pub fn is_combinable_kind(kind: &str) -> bool {
+    matches!(kind, "light" | "switch" | "fan" | "cover" | "lock" | "climate" | "media_player")
+}
+
+/// Whether two device kinds may be combined into one device: the same physical
+/// controllable kind (two routes to one device), or a known fixture pairing
+/// (a fan or cover with its built-in light, or a light controlled as a switch).
+pub fn can_combine_kinds(a: &str, b: &str) -> bool {
+    if !is_combinable_kind(a) || !is_combinable_kind(b) {
+        return false;
+    }
+    a == b
+        || matches!(
+            (a, b),
+            ("light", "switch")
+                | ("switch", "light")
+                | ("fan", "light")
+                | ("light", "fan")
+                | ("cover", "light")
+                | ("light", "cover")
+        )
+}
+
 pub mod codes {
     pub const UNAUTHORIZED: &str = "unauthorized";
     pub const INTERNAL: &str = "internal";
@@ -368,6 +542,10 @@ pub mod codes {
     pub const SAME_ROOM: &str = "same_room";
     /// `GET /v1/presence` on an older server with no presence source set up.
     pub const PRESENCE_OFF: &str = "presence_off";
+    /// Automation changes require Home Assistant REST access on the server.
+    pub const AUTOMATIONS_OFF: &str = "automations_off";
+    /// Attempted to combine two incompatible device kinds (e.g. an automation).
+    pub const INCOMPATIBLE_DEVICES: &str = "incompatible_devices";
 }
 
 /// Tells a missing field (`None`) apart from an explicit `null` (`Some(None)`).
@@ -401,5 +579,57 @@ mod tests {
         assert_eq!(p.room_id, Some(Some(3)));
         let back = serde_json::to_value(&DevicePatch { name: Some(None), ..Default::default() }).unwrap();
         assert_eq!(back, serde_json::json!({ "name": null }));
+    }
+
+    #[test]
+    fn automation_spec_round_trips() {
+        let spec = AutomationSpec {
+            name: "Loft light on".into(),
+            description: "Turn on loft light after sunset.".into(),
+            trigger: AutomationTrigger::RoomEnter { person: "Enoch".into(), room: "Loft".into(), for_s: 0 },
+            conditions: vec![
+                AutomationCondition::AfterSunset,
+                AutomationCondition::DeviceIs { device_id: 4, entity_id: "light.loft".into(), state: "off".into() },
+            ],
+            actions: vec![
+                AutomationAction::DeviceAction { device_id: 4, entity_id: "light.loft".into(), action: "turn_on".into(), value: None },
+                AutomationAction::Delay { seconds: 600 },
+                AutomationAction::DeviceAction { device_id: 4, entity_id: "light.loft".into(), action: "set_brightness".into(), value: Some(50.0) },
+            ],
+        };
+        let json = serde_json::to_string(&spec).unwrap();
+        let back: AutomationSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, spec);
+        assert!(serde_json::to_value(&spec.trigger).unwrap()["kind"] == "room_enter");
+        assert!(serde_json::to_value(&spec.conditions[0]).unwrap()["kind"] == "after_sunset");
+        assert!(serde_json::to_value(&spec.actions[1]).unwrap()["kind"] == "delay");
+    }
+
+    #[test]
+    fn combine_kinds_allows_only_compatible_physical_devices() {
+        assert!(is_combinable_kind("light"));
+        assert!(is_combinable_kind("fan"));
+        assert!(is_combinable_kind("cover"));
+        assert!(!is_combinable_kind("automation"));
+        assert!(!is_combinable_kind("script"));
+        assert!(!is_combinable_kind("scene"));
+        assert!(!is_combinable_kind("sensor"));
+        assert!(!is_combinable_kind("binary_sensor"));
+
+        assert!(can_combine_kinds("light", "light"));
+        assert!(can_combine_kinds("light", "switch"));
+        assert!(can_combine_kinds("switch", "light"));
+        assert!(can_combine_kinds("fan", "light"));
+        assert!(can_combine_kinds("light", "fan"));
+        assert!(can_combine_kinds("cover", "light"));
+        assert!(can_combine_kinds("light", "cover"));
+
+        assert!(!can_combine_kinds("automation", "automation"));
+        assert!(!can_combine_kinds("automation", "light"));
+        assert!(!can_combine_kinds("script", "scene"));
+        assert!(!can_combine_kinds("sensor", "sensor"));
+        assert!(!can_combine_kinds("fan", "cover"));
+        assert!(!can_combine_kinds("climate", "light"));
+        assert!(!can_combine_kinds("cover", "lock"));
     }
 }

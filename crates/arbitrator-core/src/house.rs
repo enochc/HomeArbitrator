@@ -14,6 +14,9 @@ pub const MAX_FACTS_CHARS: usize = 4000;
 /// Name of the answer gate's rule set.
 pub const ANSWER_GATE: &str = "answer_gate";
 
+/// Rule `kind` for structured automations stored in the `rules` table.
+pub const AUTOMATION_KIND: &str = "automation";
+
 /// Facts from a `house-facts.md`-style text: one per line, list markers and
 /// blank lines dropped, `#` lines are comments.
 pub fn facts_from_text(text: &str) -> Vec<String> {
@@ -63,6 +66,26 @@ pub fn set_rule(conn: &Connection, name: &str, kind: &str, body: &Value, now: i6
         params![name, kind, body.to_string(), now],
     )?;
     Ok(())
+}
+
+/// Every rule of `kind`, ordered by name. Unparseable bodies are skipped.
+pub fn list_rules(conn: &Connection, kind: &str) -> Result<Vec<(String, Value)>> {
+    let mut stmt = conn.prepare_cached("SELECT name, body FROM rules WHERE kind = ?1 ORDER BY name")?;
+    let rows = stmt.query_map([kind], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (name, body) = row?;
+        if let Ok(value) = serde_json::from_str(&body) {
+            out.push((name, value));
+        }
+    }
+    Ok(out)
+}
+
+/// Remove a rule by name. Returns `true` when a row was deleted.
+pub fn delete_rule(conn: &Connection, name: &str) -> Result<bool> {
+    let n = conn.execute("DELETE FROM rules WHERE name = ?1", [name])?;
+    Ok(n > 0)
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -209,6 +232,16 @@ mod tests {
         set_rule(&c, ANSWER_GATE, "answer_gate", &json!({ "general": false }), 1).unwrap();
         set_rule(&c, ANSWER_GATE, "answer_gate", &json!({ "general": true }), 2).unwrap();
         assert_eq!(get_rule(&c, ANSWER_GATE).unwrap(), Some(json!({ "general": true })));
+
+        set_rule(&c, "arbitrator_b", AUTOMATION_KIND, &json!({ "name": "B" }), 3).unwrap();
+        set_rule(&c, "arbitrator_a", AUTOMATION_KIND, &json!({ "name": "A" }), 4).unwrap();
+        let list = list_rules(&c, AUTOMATION_KIND).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].0, "arbitrator_a");
+        assert_eq!(list[1].0, "arbitrator_b");
+        assert!(delete_rule(&c, "arbitrator_a").unwrap());
+        assert!(!delete_rule(&c, "arbitrator_a").unwrap());
+        assert_eq!(list_rules(&c, AUTOMATION_KIND).unwrap().len(), 1);
     }
 
     #[test]

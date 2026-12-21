@@ -453,3 +453,40 @@ async fn moving_a_device_is_written_back_to_its_source() {
         .unwrap();
     assert_eq!(linked, ("fake".to_string(), "new_room".to_string()));
 }
+
+#[tokio::test]
+async fn automations_fallback_and_guards() {
+    let (r, _app, _fake, token) = setup();
+    // Requires bearer auth.
+    assert_eq!(r.clone().oneshot(req("GET", "/v1/automations", None)).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    // Returns empty list with ha_configured = false when HA REST isn't set.
+    let resp = r.clone().oneshot(req("GET", "/v1/automations", Some(&token))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let data: arbitrator_api::AutomationsResponse = body(resp).await;
+    assert!(!data.ha_configured);
+    assert!(data.automations.is_empty());
+
+    // Refuses creating without HA REST configured.
+    let spec = serde_json::json!({
+        "name": "Evening porch",
+        "trigger": { "kind": "sun", "event": "sunset" },
+        "actions": [{ "kind": "device_action", "entity_id": "light.k", "action": "turn_on" }]
+    });
+    let resp = r.clone().oneshot(json_req("POST", "/v1/automations", &token, spec)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Refuses deleting arbitrary Home Assistant automations.
+    let resp = r
+        .clone()
+        .oneshot(req("DELETE", "/v1/automations/my_handwritten_rule", Some(&token)))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Legacy homevoice_* delete is allowed past ID validation (then hits automations_off).
+    let resp = r
+        .oneshot(req("DELETE", "/v1/automations/homevoice_arriving_home", Some(&token)))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+}

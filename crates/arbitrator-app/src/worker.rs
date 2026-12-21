@@ -12,7 +12,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use arbitrator_api::{ActionRequest, Device, DevicePatch, Duplicate, FloorPatch, Home, Presence, RoomPatch};
+use arbitrator_api::{
+    ActionRequest, AutomationSpec, AutomationsResponse, Device, DevicePatch, Duplicate, FloorPatch, Home, Presence,
+    RoomPatch,
+};
 
 use crate::client::{Client, HomeReply};
 use crate::secrets::Login;
@@ -58,6 +61,16 @@ pub enum Command {
     /// Read the answer gate (`None`) or open/close it. Quiet like presence:
     /// an older server without the route just hides the switch.
     Gate(Option<bool>),
+    /// Fetch `/v1/automations` for the Automations view.
+    LoadAutomations,
+    /// Create (`id: None`) or update (`id: Some`) an Arbitrator automation.
+    SaveAutomation { id: Option<String>, spec: AutomationSpec },
+    /// Delete an `arbitrator_*` or legacy `homevoice_*` automation from HA.
+    DeleteAutomation { id: String },
+    /// Enable or disable an automation in Home Assistant.
+    SetAutomationEnabled { id: String, enabled: bool },
+    /// Trigger an automation immediately in Home Assistant.
+    RunAutomation { id: String },
 }
 
 #[derive(Debug)]
@@ -85,6 +98,10 @@ pub enum Event {
     /// Whether the model may answer any question; None when the server
     /// couldn't say.
     Gate(Option<bool>),
+    /// Loaded automations response, or an error code.
+    Automations(Result<Box<AutomationsResponse>, String>),
+    /// Emitted after a create/update succeeds so the editor modal closes.
+    AutomationSaved,
 }
 
 pub struct Worker {
@@ -202,6 +219,44 @@ impl Worker {
                                     c.patch_floor(*id, &FloorPatch { level: Some(Some(*level)), ..Default::default() }).map(|_| ())
                                 })
                                 .and_then(|_| load(Some(c), &mut etag, &emit)),
+                            None => Err(no_server()),
+                        },
+                        Command::LoadAutomations => match &client {
+                            Some(c) => {
+                                emit_automations(c, &emit);
+                                Ok(())
+                            }
+                            None => Err(no_server()),
+                        },
+                        Command::SaveAutomation { id, spec } => match &client {
+                            Some(c) => {
+                                let res = match id {
+                                    Some(existing) => c.update_automation(&existing, &spec),
+                                    None => c.create_automation(&spec),
+                                };
+                                res.map(|_| {
+                                    emit(Event::AutomationSaved);
+                                    emit_automations(c, &emit);
+                                    let _ = load(Some(c), &mut etag, &emit);
+                                })
+                            }
+                            None => Err(no_server()),
+                        },
+                        Command::DeleteAutomation { id } => match &client {
+                            Some(c) => c.delete_automation(&id).map(|_| {
+                                emit_automations(c, &emit);
+                                let _ = load(Some(c), &mut etag, &emit);
+                            }),
+                            None => Err(no_server()),
+                        },
+                        Command::SetAutomationEnabled { id, enabled } => match &client {
+                            Some(c) => c.set_automation_enabled(&id, enabled).map(|_| {
+                                emit_automations(c, &emit);
+                            }),
+                            None => Err(no_server()),
+                        },
+                        Command::RunAutomation { id } => match &client {
+                            Some(c) => c.run_automation(&id),
                             None => Err(no_server()),
                         },
                     };
@@ -333,6 +388,16 @@ fn emit_presence(client: &Client, emit: &impl Fn(Event), log_err: bool) {
     });
     let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
     emit(Event::Presence { result, latency_ms });
+}
+
+fn emit_automations(c: &Client, emit: &impl Fn(Event)) {
+    match c.automations() {
+        Ok(data) => emit(Event::Automations(Ok(Box::new(data)))),
+        Err(e) => {
+            log::warn!("automations: {} ({})", e.code, e.detail);
+            emit(Event::Automations(Err(e.code)));
+        }
+    }
 }
 
 fn load(client: Option<&Client>, etag: &mut Option<String>, emit: &impl Fn(Event)) -> Result<(), crate::client::ClientError> {

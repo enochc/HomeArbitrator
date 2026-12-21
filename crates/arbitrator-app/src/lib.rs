@@ -19,7 +19,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use arbitrator_api::{ActionRequest, DevicePatch, Duplicate, Home, Presence, RoomPatch};
+use arbitrator_api::{
+    ActionRequest, AutomationAction, AutomationCondition, AutomationItem, AutomationSpec, AutomationTrigger,
+    AutomationsResponse, DevicePatch, Duplicate, HaPerson, Home, Presence, RoomPatch,
+};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use prefs::Prefs;
@@ -34,6 +37,63 @@ slint::include_modules!();
 /// address, which forwards `/v1` to Arbitrator. Set at build time from
 /// `ARB_APP_SERVER` (see build.rs); empty when that is unset.
 pub const DEFAULT_SERVER: &str = env!("ARB_APP_SERVER");
+
+/// Working state for the Automations editor wizard modal.
+#[derive(Default)]
+pub struct AutomationDraft {
+    pub editing_id: Option<String>,
+    pub conditions: Vec<AutomationCondition>,
+    pub actions: Vec<AutomationAction>,
+    pub presence_people: Vec<String>,
+    pub ha_people: Vec<HaPerson>,
+    pub room_names: Vec<String>,
+    pub state_targets: Vec<view::ActionTarget>,
+    pub action_targets: Vec<view::ActionTarget>,
+    pub action_choices: Vec<String>,
+}
+
+const TRIGGER_KINDS: &[&str] = &[
+    "Room entered",
+    "Room left",
+    "Arrive home",
+    "Leave home",
+    "Time of day",
+    "Sunset / Sunrise",
+    "Device state",
+];
+
+const SUN_EVENTS: &[&str] = &["Sunset", "Sunrise"];
+
+const COND_KINDS: &[&str] = &[
+    "After sunset",
+    "Before sunset",
+    "Time window",
+    "Room is empty",
+    "Room is occupied",
+    "Device is in state",
+];
+
+fn action_display(action: &str) -> &'static str {
+    match action {
+        "turn_on" => "Turn on",
+        "turn_off" => "Turn off",
+        "toggle" => "Toggle",
+        "set_brightness" => "Set brightness (%)",
+        "set_temperature" => "Set temperature",
+        "set_volume" => "Set volume (%)",
+        "open" => "Open",
+        "close" => "Close",
+        "stop" => "Stop",
+        "lock" => "Lock",
+        "unlock" => "Unlock",
+        "trigger" => "Run",
+        _ => "Action",
+    }
+}
+
+fn action_needs_value(action: &str) -> bool {
+    matches!(action, "set_brightness" | "set_temperature" | "set_volume")
+}
 
 /// What is on screen: the last home the server sent and the person's choices.
 pub struct Screen {
@@ -59,6 +119,12 @@ pub struct Screen {
     pub room_picked_by_user: bool,
     /// Whether presence has already chosen the default room for this Home visit.
     pub presence_room_applied: bool,
+    /// Loaded automations response from `GET /v1/automations`.
+    pub automations: Option<AutomationsResponse>,
+    /// Error code when loading automations failed.
+    pub automations_note: String,
+    /// Editor wizard backing state.
+    pub draft: AutomationDraft,
 }
 
 impl Default for Screen {
@@ -76,6 +142,9 @@ impl Default for Screen {
             close_settings_on_home: false,
             room_picked_by_user: false,
             presence_room_applied: false,
+            automations: None,
+            automations_note: String::new(),
+            draft: AutomationDraft::default(),
         }
     }
 }
@@ -226,6 +295,7 @@ impl Screen {
             view::hidden(home).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
         ));
         self.render_presence_inner(ui, true);
+        self.render_automations(ui);
         // Keep an open device menu current (a route change reloads the home).
         if ui.get_menu_open() {
             self.open_menu(ui, ui.get_menu_device() as i64);
@@ -234,6 +304,278 @@ impl Screen {
             self.open_room_menu(ui, ui.get_room_menu_room() as i64);
         }
         ui.set_loaded(true);
+    }
+
+    /// Push the loaded automations (Arbitrator, legacy MeatHandler, HA) into
+    /// the Automations view models.
+    pub fn render_automations(&self, ui: &AppWindow) {
+        let home = self.home.as_ref();
+        let make_card = |a: &AutomationItem| -> AutomationCardItem {
+            let (when_text, if_text, then_text) = match (&a.spec, home) {
+                (Some(spec), Some(h)) => (
+                    view::automation_when_summary(spec, h),
+                    view::automation_if_summary(spec, h),
+                    view::automation_then_summary(spec, h),
+                ),
+                _ => (String::new(), String::new(), String::new()),
+            };
+            AutomationCardItem {
+                id: a.id.as_str().into(),
+                name: a.name.as_str().into(),
+                description: a.description.as_str().into(),
+                origin: a.origin.as_str().into(),
+                enabled: a.enabled,
+                when_text: when_text.into(),
+                if_text: if_text.into(),
+                then_text: then_text.into(),
+                last_triggered: a
+                    .last_triggered
+                    .as_deref()
+                    .and_then(|s| s.get(..16))
+                    .map(|s| s.replace('T', " "))
+                    .unwrap_or_default()
+                    .into(),
+            }
+        };
+
+        let mut arb = Vec::new();
+        let mut legacy = Vec::new();
+        let mut ha = Vec::new();
+        let ha_configured = self.automations.as_ref().is_some_and(|r| r.ha_configured);
+        if let Some(resp) = &self.automations {
+            for a in &resp.automations {
+                let card = make_card(a);
+                match a.origin.as_str() {
+                    "arbitrator" => arb.push(card),
+                    "legacy_homevoice" => legacy.push(card),
+                    _ => ha.push(card),
+                }
+            }
+        }
+        ui.set_automations_ha_configured(ha_configured);
+        ui.set_automations_note(self.automations_note.as_str().into());
+        ui.set_arbitrator_automations(model(arb.into_iter()));
+        ui.set_legacy_automations(model(legacy.into_iter()));
+        ui.set_ha_automations(model(ha.into_iter()));
+    }
+
+    fn sync_draft_lists(&self, ui: &AppWindow) {
+        let Some(home) = &self.home else { return };
+        ui.set_auto_draft_conditions(model(self.draft.conditions.iter().enumerate().map(|(i, c)| DraftListItem {
+            index: i as i32,
+            label: view::format_condition_label(c, home).into(),
+        })));
+        ui.set_auto_draft_actions(model(self.draft.actions.iter().enumerate().map(|(i, a)| DraftListItem {
+            index: i as i32,
+            label: view::format_action_label(a, home).into(),
+        })));
+    }
+
+    fn sync_action_choices(&mut self, ui: &AppWindow, target_idx: usize) {
+        let choices: Vec<String> = self
+            .draft
+            .action_targets
+            .get(target_idx)
+            .map(|t| {
+                t.actions
+                    .iter()
+                    .filter(|a| !matches!(a.as_str(), "set_color" | "set_color_temp"))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let needs_val = choices.first().is_some_and(|a| action_needs_value(a));
+        ui.set_auto_action_choices(model(choices.iter().map(|a| SharedString::from(action_display(a)))));
+        ui.set_auto_action_choice_index(0);
+        ui.set_auto_action_needs_value(needs_val);
+        self.draft.action_choices = choices;
+    }
+
+    fn prepare_draft_options(&mut self, ui: &AppWindow) {
+        let my_name = ui.get_person_name().trim().to_string();
+        let mut presence_people = self
+            .automations
+            .as_ref()
+            .map(|r| r.presence_people.clone())
+            .unwrap_or_default();
+        if !my_name.is_empty() && !presence_people.iter().any(|p| p.eq_ignore_ascii_case(&my_name)) {
+            presence_people.insert(0, my_name.clone());
+        }
+        if presence_people.is_empty() {
+            presence_people.push("Enoch".into());
+        }
+        let mut ha_people = self.automations.as_ref().map(|r| r.ha_people.clone()).unwrap_or_default();
+        if ha_people.is_empty() {
+            let slug = if my_name.is_empty() { "enoch".into() } else { my_name.to_ascii_lowercase().replace(' ', "_") };
+            let label = if my_name.is_empty() { "Enoch".into() } else { my_name };
+            ha_people.push(HaPerson { entity_id: format!("person.{slug}"), name: label });
+        }
+        let mut room_names: Vec<String> = self
+            .home
+            .as_ref()
+            .map(|h| h.rooms.iter().map(|r| r.name.clone()).collect())
+            .unwrap_or_default();
+        room_names.sort_by_key(|r| r.to_lowercase());
+        let state_targets = self.home.as_ref().map(view::state_targets).unwrap_or_default();
+        let action_targets = self.home.as_ref().map(view::automation_targets).unwrap_or_default();
+
+        ui.set_auto_trigger_kinds(model(TRIGGER_KINDS.iter().map(|s| SharedString::from(*s))));
+        ui.set_auto_sun_events(model(SUN_EVENTS.iter().map(|s| SharedString::from(*s))));
+        ui.set_auto_cond_kinds(model(COND_KINDS.iter().map(|s| SharedString::from(*s))));
+        ui.set_auto_presence_people(model(presence_people.iter().map(|s| SharedString::from(s.as_str()))));
+        ui.set_auto_ha_people(model(ha_people.iter().map(|p| SharedString::from(p.name.as_str()))));
+        ui.set_auto_room_names(model(room_names.iter().map(|s| SharedString::from(s.as_str()))));
+        ui.set_auto_state_target_names(model(state_targets.iter().map(|t| SharedString::from(t.label.as_str()))));
+        ui.set_auto_action_target_names(model(action_targets.iter().map(|t| SharedString::from(t.label.as_str()))));
+
+        self.draft.presence_people = presence_people;
+        self.draft.ha_people = ha_people;
+        self.draft.room_names = room_names;
+        self.draft.state_targets = state_targets;
+        self.draft.action_targets = action_targets;
+        self.sync_action_choices(ui, 0);
+    }
+
+    /// Populate and open the automation editor modal for a new or existing rule.
+    pub fn open_automation_editor(&mut self, ui: &AppWindow, editing_id: Option<String>, spec: AutomationSpec) {
+        self.prepare_draft_options(ui);
+        self.draft.editing_id = editing_id.clone();
+        self.draft.conditions = spec.conditions.clone();
+        self.draft.actions = spec.actions.clone();
+
+        ui.set_auto_editor_editing(editing_id.is_some());
+        ui.set_auto_editor_error("".into());
+        ui.set_auto_draft_name(spec.name.as_str().into());
+        ui.set_auto_draft_description(spec.description.as_str().into());
+        ui.set_auto_trigger_time("20:00".into());
+        ui.set_auto_trigger_sun_index(0);
+        ui.set_auto_trigger_offset_min("0".into());
+        ui.set_auto_trigger_for_s("0".into());
+        ui.set_auto_trigger_state_to("on".into());
+        ui.set_auto_cond_kind_index(0);
+        ui.set_auto_cond_room_index(0);
+        ui.set_auto_cond_after("18:00".into());
+        ui.set_auto_cond_before("23:00".into());
+        ui.set_auto_cond_state_target_index(0);
+        ui.set_auto_cond_state_value("off".into());
+        ui.set_auto_action_is_delay(false);
+        ui.set_auto_action_target_index(0);
+        ui.set_auto_action_value("50".into());
+        ui.set_auto_action_delay_s("60".into());
+
+        match &spec.trigger {
+            AutomationTrigger::RoomEnter { person, room, for_s } => {
+                ui.set_auto_trigger_kind_index(0);
+                let pi = self.draft.presence_people.iter().position(|p| p.eq_ignore_ascii_case(person)).unwrap_or(0);
+                let ri = self.draft.room_names.iter().position(|r| r.eq_ignore_ascii_case(room)).unwrap_or(0);
+                ui.set_auto_trigger_person_index(pi as i32);
+                ui.set_auto_trigger_room_index(ri as i32);
+                ui.set_auto_trigger_for_s(for_s.to_string().into());
+            }
+            AutomationTrigger::RoomLeave { person, room, for_s } => {
+                ui.set_auto_trigger_kind_index(1);
+                let pi = self.draft.presence_people.iter().position(|p| p.eq_ignore_ascii_case(person)).unwrap_or(0);
+                let ri = self.draft.room_names.iter().position(|r| r.eq_ignore_ascii_case(room)).unwrap_or(0);
+                ui.set_auto_trigger_person_index(pi as i32);
+                ui.set_auto_trigger_room_index(ri as i32);
+                ui.set_auto_trigger_for_s(for_s.to_string().into());
+            }
+            AutomationTrigger::ZoneEnter { person_entity, for_s } => {
+                ui.set_auto_trigger_kind_index(2);
+                let pi = self.draft.ha_people.iter().position(|p| p.entity_id == *person_entity).unwrap_or(0);
+                ui.set_auto_trigger_ha_person_index(pi as i32);
+                ui.set_auto_trigger_for_s(for_s.to_string().into());
+            }
+            AutomationTrigger::ZoneLeave { person_entity, for_s } => {
+                ui.set_auto_trigger_kind_index(3);
+                let pi = self.draft.ha_people.iter().position(|p| p.entity_id == *person_entity).unwrap_or(0);
+                ui.set_auto_trigger_ha_person_index(pi as i32);
+                ui.set_auto_trigger_for_s(for_s.to_string().into());
+            }
+            AutomationTrigger::Time { at } => {
+                ui.set_auto_trigger_kind_index(4);
+                ui.set_auto_trigger_time(at.as_str().into());
+            }
+            AutomationTrigger::Sun { event, offset_min } => {
+                ui.set_auto_trigger_kind_index(5);
+                ui.set_auto_trigger_sun_index(if event == "sunrise" { 1 } else { 0 });
+                ui.set_auto_trigger_offset_min(offset_min.to_string().into());
+            }
+            AutomationTrigger::DeviceState { entity_id, to, for_s, .. } => {
+                ui.set_auto_trigger_kind_index(6);
+                let ti = self.draft.state_targets.iter().position(|t| t.entity_id == *entity_id).unwrap_or(0);
+                ui.set_auto_trigger_state_target_index(ti as i32);
+                ui.set_auto_trigger_state_to(to.as_str().into());
+                ui.set_auto_trigger_for_s(for_s.to_string().into());
+            }
+        }
+        self.sync_draft_lists(ui);
+        ui.set_auto_editor_open(true);
+    }
+
+    fn build_draft_spec(&self, ui: &AppWindow) -> Result<AutomationSpec, String> {
+        let name = ui.get_auto_draft_name().trim().to_string();
+        if name.is_empty() {
+            return Err("Enter a name for this automation.".into());
+        }
+        let description = ui.get_auto_draft_description().trim().to_string();
+        let for_s: u32 = ui.get_auto_trigger_for_s().trim().parse().unwrap_or(0);
+        let trigger = match ui.get_auto_trigger_kind_index() {
+            0 => {
+                let person = self.draft.presence_people.get(ui.get_auto_trigger_person_index().max(0) as usize).cloned().unwrap_or_default();
+                let room = self.draft.room_names.get(ui.get_auto_trigger_room_index().max(0) as usize).cloned().unwrap_or_default();
+                AutomationTrigger::RoomEnter { person, room, for_s }
+            }
+            1 => {
+                let person = self.draft.presence_people.get(ui.get_auto_trigger_person_index().max(0) as usize).cloned().unwrap_or_default();
+                let room = self.draft.room_names.get(ui.get_auto_trigger_room_index().max(0) as usize).cloned().unwrap_or_default();
+                AutomationTrigger::RoomLeave { person, room, for_s }
+            }
+            2 => {
+                let person_entity = self
+                    .draft
+                    .ha_people
+                    .get(ui.get_auto_trigger_ha_person_index().max(0) as usize)
+                    .map(|p| p.entity_id.clone())
+                    .unwrap_or_default();
+                AutomationTrigger::ZoneEnter { person_entity, for_s }
+            }
+            3 => {
+                let person_entity = self
+                    .draft
+                    .ha_people
+                    .get(ui.get_auto_trigger_ha_person_index().max(0) as usize)
+                    .map(|p| p.entity_id.clone())
+                    .unwrap_or_default();
+                AutomationTrigger::ZoneLeave { person_entity, for_s }
+            }
+            4 => AutomationTrigger::Time { at: ui.get_auto_trigger_time().trim().to_string() },
+            5 => AutomationTrigger::Sun {
+                event: if ui.get_auto_trigger_sun_index() == 1 { "sunrise".into() } else { "sunset".into() },
+                offset_min: ui.get_auto_trigger_offset_min().trim().parse().unwrap_or(0),
+            },
+            _ => {
+                let Some(t) = self.draft.state_targets.get(ui.get_auto_trigger_state_target_index().max(0) as usize) else {
+                    return Err("Pick a device for the trigger.".into());
+                };
+                AutomationTrigger::DeviceState {
+                    device_id: t.device_id,
+                    entity_id: t.entity_id.clone(),
+                    to: ui.get_auto_trigger_state_to().trim().to_string(),
+                    for_s,
+                }
+            }
+        };
+        if self.draft.actions.is_empty() {
+            return Err("Add at least one action under Then.".into());
+        }
+        Ok(AutomationSpec {
+            name,
+            description,
+            trigger,
+            conditions: self.draft.conditions.clone(),
+            actions: self.draft.actions.clone(),
+        })
     }
 
     /// Fill the room menu: name and the house's floors.
@@ -441,8 +783,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
 
     ui.on_refresh({
-        let worker = worker.clone();
-        move || worker.send(Command::Load)
+        let (worker, screen) = (worker.clone(), screen.clone());
+        move || {
+            worker.send(Command::Load);
+            if screen.borrow().room == Some(view::AUTOMATIONS) {
+                worker.send(Command::LoadAutomations);
+            }
+        }
     });
     // While People or Debug is open, presence refreshes on the chosen interval
     // and a 1s UI-only clock updates the "updated Xs ago" age. When both are
@@ -562,14 +909,213 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
     ui.on_select_room({
-        let (ui, screen) = (ui.as_weak(), screen.clone());
+        let (ui, screen, worker) = (ui.as_weak(), screen.clone(), worker.clone());
         move |id| {
             let Some(ui) = ui.upgrade() else { return };
             let mut s = screen.borrow_mut();
             s.room = Some(id as i64);
             s.room_picked_by_user = true;
             s.render(&ui);
+            drop(s);
+            if id as i64 == view::AUTOMATIONS {
+                worker.send(Command::LoadAutomations);
+            }
         }
+    });
+    ui.on_open_new_automation({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move |tpl| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            let Some(home) = s.home.clone() else { return };
+            let (presence_people, ha_people) = s
+                .automations
+                .as_ref()
+                .map(|r| (r.presence_people.clone(), r.ha_people.clone()))
+                .unwrap_or_default();
+            let spec = view::automation_template(&tpl, &home, &presence_people, &ha_people, &ui.get_person_name());
+            s.open_automation_editor(&ui, None, spec);
+        }
+    });
+    ui.on_apply_automation_template({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move |tpl| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            let Some(home) = s.home.clone() else { return };
+            let (presence_people, ha_people) = s
+                .automations
+                .as_ref()
+                .map(|r| (r.presence_people.clone(), r.ha_people.clone()))
+                .unwrap_or_default();
+            let spec = view::automation_template(&tpl, &home, &presence_people, &ha_people, &ui.get_person_name());
+            s.open_automation_editor(&ui, None, spec);
+        }
+    });
+    ui.on_open_edit_automation({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move |id| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            let found = s
+                .automations
+                .as_ref()
+                .and_then(|r| r.automations.iter().find(|a| a.id == id.as_str()))
+                .and_then(|a| a.spec.clone().map(|spec| (a.id.clone(), spec)));
+            if let Some((aid, spec)) = found {
+                s.open_automation_editor(&ui, Some(aid), spec);
+            }
+        }
+    });
+    ui.on_auto_add_condition({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            let cond = match ui.get_auto_cond_kind_index() {
+                0 => AutomationCondition::AfterSunset,
+                1 => AutomationCondition::BeforeSunset,
+                2 => AutomationCondition::TimeWindow {
+                    after: ui.get_auto_cond_after().trim().to_string(),
+                    before: ui.get_auto_cond_before().trim().to_string(),
+                },
+                3 => {
+                    let Some(room) = s.draft.room_names.get(ui.get_auto_cond_room_index().max(0) as usize).cloned() else {
+                        return;
+                    };
+                    AutomationCondition::RoomEmpty { room }
+                }
+                4 => {
+                    let Some(room) = s.draft.room_names.get(ui.get_auto_cond_room_index().max(0) as usize).cloned() else {
+                        return;
+                    };
+                    AutomationCondition::RoomOccupied { room }
+                }
+                _ => {
+                    let Some(t) = s.draft.state_targets.get(ui.get_auto_cond_state_target_index().max(0) as usize) else {
+                        return;
+                    };
+                    let state = ui.get_auto_cond_state_value().trim().to_string();
+                    if state.is_empty() {
+                        ui.set_auto_editor_error("Enter a device state (e.g. on or off).".into());
+                        return;
+                    }
+                    AutomationCondition::DeviceIs { device_id: t.device_id, entity_id: t.entity_id.clone(), state }
+                }
+            };
+            ui.set_auto_editor_error("".into());
+            s.draft.conditions.push(cond);
+            s.sync_draft_lists(&ui);
+        }
+    });
+    ui.on_auto_remove_condition({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move |idx| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            let i = idx.max(0) as usize;
+            if i < s.draft.conditions.len() {
+                s.draft.conditions.remove(i);
+                s.sync_draft_lists(&ui);
+            }
+        }
+    });
+    ui.on_auto_action_target_changed({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move |idx| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            screen.borrow_mut().sync_action_choices(&ui, idx.max(0) as usize);
+        }
+    });
+    ui.on_auto_action_choice_changed({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move |idx| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let s = screen.borrow();
+            let needs_val = s
+                .draft
+                .action_choices
+                .get(idx.max(0) as usize)
+                .is_some_and(|act| action_needs_value(act));
+            ui.set_auto_action_needs_value(needs_val);
+        }
+    });
+    ui.on_auto_add_action({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            let action = if ui.get_auto_action_is_delay() {
+                let secs: u32 = match ui.get_auto_action_delay_s().trim().parse() {
+                    Ok(v) if v > 0 && v <= 86_400 => v,
+                    _ => {
+                        ui.set_auto_editor_error("Enter a wait time between 1 and 86400 seconds.".into());
+                        return;
+                    }
+                };
+                AutomationAction::Delay { seconds: secs }
+            } else {
+                let Some(t) = s.draft.action_targets.get(ui.get_auto_action_target_index().max(0) as usize).cloned() else {
+                    return;
+                };
+                let Some(act) = s.draft.action_choices.get(ui.get_auto_action_choice_index().max(0) as usize).cloned() else {
+                    return;
+                };
+                let value = if action_needs_value(&act) {
+                    match ui.get_auto_action_value().trim().parse::<f64>() {
+                        Ok(v) => Some(v),
+                        Err(_) => {
+                            ui.set_auto_editor_error("Enter a numeric value for this action.".into());
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+                AutomationAction::DeviceAction { device_id: t.device_id, entity_id: t.entity_id, action: act, value }
+            };
+            ui.set_auto_editor_error("".into());
+            s.draft.actions.push(action);
+            s.sync_draft_lists(&ui);
+        }
+    });
+    ui.on_auto_remove_action({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move |idx| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            let i = idx.max(0) as usize;
+            if i < s.draft.actions.len() {
+                s.draft.actions.remove(i);
+                s.sync_draft_lists(&ui);
+            }
+        }
+    });
+    ui.on_save_automation({
+        let (ui_w, screen, worker) = (ui.as_weak(), screen.clone(), worker.clone());
+        move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let s = screen.borrow();
+            match s.build_draft_spec(&ui) {
+                Ok(spec) => {
+                    ui.set_auto_editor_error("".into());
+                    worker.send(Command::SaveAutomation { id: s.draft.editing_id.clone(), spec });
+                }
+                Err(msg) => ui.set_auto_editor_error(msg.into()),
+            }
+        }
+    });
+    ui.on_delete_automation({
+        let worker = worker.clone();
+        move |id| worker.send(Command::DeleteAutomation { id: id.to_string() })
+    });
+    ui.on_toggle_automation({
+        let worker = worker.clone();
+        move |id, enabled| worker.send(Command::SetAutomationEnabled { id: id.to_string(), enabled })
+    });
+    ui.on_run_automation({
+        let worker = worker.clone();
+        move |id| worker.send(Command::RunAutomation { id: id.to_string() })
     });
     ui.on_go_home({
         let (ui, screen) = (ui.as_weak(), screen.clone());
@@ -1219,6 +1765,22 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             // Put a switch or slider back where the server says it is.
             screen.render(ui);
             ui.set_error_code(code.into());
+        }
+        Event::Automations(res) => {
+            match res {
+                Ok(data) => {
+                    screen.automations = Some(*data);
+                    screen.automations_note.clear();
+                }
+                Err(code) => {
+                    screen.automations_note = code;
+                }
+            }
+            screen.render_automations(ui);
+        }
+        Event::AutomationSaved => {
+            ui.set_auto_editor_open(false);
+            ui.set_auto_editor_error("".into());
         }
         e @ (Event::VoiceStatus(_) | Event::Voice { .. }) => with_talk(|t| t.worker_event(ui, e)),
     }

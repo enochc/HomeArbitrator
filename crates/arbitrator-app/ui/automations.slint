@@ -1,0 +1,913 @@
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Icons, VectorIcon } from "icons.slint";
+import { Theme } from "theme.slint";
+import { ActionButton, IconButton, ToggleSwitch } from "widgets.slint";
+
+export struct AutomationCardItem {
+    id: string,
+    name: string,
+    description: string,
+    origin: string, // "arbitrator" | "legacy_homevoice" | "home_assistant"
+    enabled: bool,
+    when-text: string,
+    if-text: string,
+    then-text: string,
+    last-triggered: string,
+}
+
+export struct DraftListItem {
+    index: int,
+    label: string,
+}
+
+component OriginPill inherits Rectangle {
+    in property <string> origin;
+    height: 20px;
+    width: pill-txt.preferred-width + 14px;
+    border-radius: 10px;
+    background: origin == "arbitrator" ? Theme.accent.with-alpha(0.16)
+        : origin == "legacy_homevoice" ? Theme.active.with-alpha(0.18)
+        : Theme.surface-alt;
+    border-width: 1px;
+    border-color: origin == "arbitrator" ? Theme.accent.with-alpha(0.35)
+        : origin == "legacy_homevoice" ? Theme.active.with-alpha(0.45)
+        : Theme.border;
+    pill-txt := Text {
+        text: origin == "arbitrator" ? @tr("Arbitrator")
+            : origin == "legacy_homevoice" ? @tr("Legacy")
+            : @tr("Home Assistant");
+        color: origin == "arbitrator" ? Theme.accent
+            : origin == "legacy_homevoice" ? Theme.active
+            : Theme.muted;
+        font-size: 10px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component RuleLine inherits HorizontalLayout {
+    in property <string> tag;
+    in property <string> value;
+    in property <color> tag-color: Theme.accent;
+    spacing: 8px;
+    VerticalLayout {
+        alignment: start;
+        horizontal-stretch: 0;
+        Rectangle {
+            width: 44px;
+            height: 19px;
+            border-radius: 5px;
+            background: root.tag-color.with-alpha(0.14);
+            border-width: 1px;
+            border-color: root.tag-color.with-alpha(0.30);
+            Text {
+                text: root.tag;
+                color: root.tag-color;
+                font-size: 10px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Text {
+        text: root.value;
+        color: Theme.text;
+        font-size: 12px;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+        vertical-alignment: center;
+    }
+}
+
+component TemplateChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+    height: 28px;
+    width: chip-txt.preferred-width + 20px;
+    horizontal-stretch: 0;
+    border-radius: 14px;
+    background: root.active ? Theme.accent.with-alpha(0.20)
+        : touch.pressed ? Theme.border
+        : touch.has-hover ? Theme.surface-hover
+        : Theme.surface-alt;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : Theme.border;
+    chip-txt := Text {
+        text: root.label;
+        color: root.active ? Theme.accent : Theme.text-secondary;
+        font-size: 12px;
+        font-weight: root.active ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component AutomationCard inherits Rectangle {
+    in property <AutomationCardItem> item;
+    in property <bool> busy;
+    callback toggle(string, bool);
+    callback run(string);
+    callback edit(string);
+    callback remove(string);
+
+    property <bool> confirming-delete: false;
+
+    background: item.enabled ? Theme.surface-active : Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: item.enabled ? Theme.active.with-alpha(0.32) : Theme.border;
+    height: card-layout.preferred-height;
+
+    card-layout := VerticalLayout {
+        padding: 14px;
+        spacing: 9px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 10px;
+                    background: item.enabled ? Theme.active.with-alpha(0.18) : Theme.surface-alt;
+                    border-width: 1px;
+                    border-color: item.enabled ? Theme.active.with-alpha(0.35) : Theme.border;
+                    VectorIcon {
+                        commands: Icons.automation;
+                        tint: item.enabled ? Theme.active : Theme.muted;
+                        icon-size: 17px;
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Text {
+                    text: item.name;
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    OriginPill { origin: item.origin; }
+                    if item.last-triggered != "": Text {
+                        text: @tr("Ran {}", item.last-triggered);
+                        color: Theme.muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                ToggleSwitch {
+                    checked: item.enabled;
+                    controlled: true;
+                    enabled: !root.busy;
+                    active-color: Theme.accent;
+                    toggled(on) => { root.toggle(item.id, on); }
+                }
+            }
+        }
+
+        if item.description != "": Text {
+            text: item.description;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        if item.when-text != "" || item.if-text != "" || item.then-text != "": Rectangle {
+            background: Theme.bg.with-alpha(0.55);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            height: rules-box.preferred-height;
+            rules-box := VerticalLayout {
+                padding: 10px;
+                spacing: 6px;
+                if item.when-text != "": RuleLine { tag: @tr("WHEN"); value: item.when-text; tag-color: Theme.accent; }
+                if item.if-text != "": RuleLine { tag: @tr("IF"); value: item.if-text; tag-color: Theme.model; }
+                if item.then-text != "": RuleLine { tag: @tr("THEN"); value: item.then-text; tag-color: Theme.active; }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            ActionButton {
+                text: @tr("Run");
+                icon: Icons.play;
+                compact: true;
+                enabled: !root.busy;
+                clicked => { root.run(item.id); }
+            }
+            if item.origin == "arbitrator" && !root.confirming-delete: ActionButton {
+                text: @tr("Edit");
+                icon: Icons.edit;
+                compact: true;
+                enabled: !root.busy;
+                clicked => { root.edit(item.id); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if (item.origin == "arbitrator" || item.origin == "legacy_homevoice") && !root.confirming-delete: ActionButton {
+                text: item.origin == "legacy_homevoice" ? @tr("Remove") : @tr("Delete");
+                variant: item.origin == "legacy_homevoice" ? "danger" : "ghost";
+                compact: true;
+                enabled: !root.busy;
+                clicked => { root.confirming-delete = true; }
+            }
+            if root.confirming-delete: HorizontalLayout {
+                spacing: 6px;
+                ActionButton {
+                    text: @tr("Cancel");
+                    variant: "ghost";
+                    compact: true;
+                    clicked => { root.confirming-delete = false; }
+                }
+                ActionButton {
+                    text: @tr("Confirm remove");
+                    variant: "danger";
+                    compact: true;
+                    enabled: !root.busy;
+                    clicked => {
+                        root.confirming-delete = false;
+                        root.remove(item.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AutomationsView inherits VerticalLayout {
+    in property <bool> narrow;
+    in property <bool> busy;
+    in property <string> note;
+    in property <bool> ha-configured;
+    in property <[AutomationCardItem]> arbitrator-items;
+    in property <[AutomationCardItem]> legacy-items;
+    in property <[AutomationCardItem]> ha-items;
+
+    callback open-new(string);
+    callback edit-item(string);
+    callback remove-item(string);
+    callback toggle-item(string, bool);
+    callback run-item(string);
+
+    spacing: 0;
+
+    // Action bar + quick-start templates.
+    header-bar := VerticalLayout {
+        vertical-stretch: 0;
+        height: self.preferred-height;
+        padding-left: Theme.gap;
+        padding-right: Theme.gap;
+        padding-top: root.narrow ? 4px : 6px;
+        padding-bottom: 8px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: @tr("Managed in Home Assistant using When / If / Then rules.");
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                ActionButton {
+                    text: @tr("New automation");
+                    icon: Icons.plus;
+                    variant: "primary";
+                    compact: root.narrow;
+                    enabled: !root.busy && root.ha-configured;
+                    clicked => { root.open-new("blank"); }
+                }
+            }
+        }
+
+        if root.ha-configured: Flickable {
+            height: 30px;
+            content-width: tpl-row.preferred-width;
+            tpl-row := HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: @tr("Templates:");
+                    color: Theme.muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                TemplateChip { label: @tr("Arrive home"); clicked => { root.open-new("arrive_home"); } }
+                TemplateChip { label: @tr("Leave home"); clicked => { root.open-new("leave_home"); } }
+                TemplateChip { label: @tr("Room light on"); clicked => { root.open-new("room_light_on"); } }
+                TemplateChip { label: @tr("Room light off"); clicked => { root.open-new("room_light_off"); } }
+            }
+        }
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding-left: Theme.gap;
+            padding-right: Theme.gap;
+            padding-top: 2px;
+            // Clearance for the desktop floating Talk button.
+            padding-bottom: root.narrow ? Theme.gap : 92px;
+            spacing: 12px;
+            alignment: start;
+
+            if root.note != "": Rectangle {
+                background: Theme.active.with-alpha(0.14);
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.active.with-alpha(0.45);
+                height: note-txt.preferred-height + 16px;
+                note-txt := Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: root.note == "server_outdated"
+                        ? @tr("Update Arbitrator on the Pi to manage automations.")
+                        : root.note == "automations_off"
+                        ? @tr("Home Assistant REST access isn't configured on the server.")
+                        : @tr("Couldn't load automations ({}).", root.note);
+                    color: Theme.text;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+            }
+
+            if !root.ha-configured && root.note == "": Rectangle {
+                background: Theme.active.with-alpha(0.10);
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.active.with-alpha(0.32);
+                height: ha-off-txt.preferred-height + 16px;
+                ha-off-txt := Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: @tr("Showing synced automations read-only. Configure ARB_HA_URL and ARB_HA_TOKEN on the server to create, edit, or run automations.");
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.legacy-items.length > 0: VerticalLayout {
+                spacing: 8px;
+                Rectangle {
+                    background: Theme.active.with-alpha(0.10);
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Theme.active.with-alpha(0.32);
+                    height: leg-banner.preferred-height + 16px;
+                    leg-banner := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: @tr("Legacy MeatHandler automations found in Home Assistant. Recreate them with the templates above, then remove the old copies here.");
+                        color: Theme.text;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+                for a in root.legacy-items: AutomationCard {
+                    item: a;
+                    busy: root.busy;
+                    toggle(id, on) => { root.toggle-item(id, on); }
+                    run(id) => { root.run-item(id); }
+                    edit(id) => { root.edit-item(id); }
+                    remove(id) => { root.remove-item(id); }
+                }
+            }
+
+            Text {
+                text: @tr("Arbitrator automations");
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 700;
+            }
+            if root.arbitrator-items.length == 0: Rectangle {
+                background: Theme.surface;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.border;
+                height: empty-col.preferred-height;
+                empty-col := VerticalLayout {
+                    padding: 16px;
+                    spacing: 4px;
+                    Text {
+                        text: @tr("No Arbitrator automations yet.");
+                        color: Theme.text;
+                        font-size: 13px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: @tr("Pick a template above or tap New automation to build a When / If / Then rule.");
+                        color: Theme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            for a in root.arbitrator-items: AutomationCard {
+                item: a;
+                busy: root.busy;
+                toggle(id, on) => { root.toggle-item(id, on); }
+                run(id) => { root.run-item(id); }
+                edit(id) => { root.edit-item(id); }
+                remove(id) => { root.remove-item(id); }
+            }
+
+            if root.ha-items.length > 0: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: @tr("Other Home Assistant automations");
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: @tr("Managed directly in Home Assistant. You can turn them on, off, or run them here.");
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                for a in root.ha-items: AutomationCard {
+                    item: a;
+                    busy: root.busy;
+                    toggle(id, on) => { root.toggle-item(id, on); }
+                    run(id) => { root.run-item(id); }
+                    edit(id) => { root.edit-item(id); }
+                    remove(id) => { root.remove-item(id); }
+                }
+            }
+        }
+    }
+}
+
+component EditorSection inherits Rectangle {
+    in property <string> badge;
+    in property <string> title;
+    in property <color> accent-color: Theme.accent;
+    background: Theme.bg.with-alpha(0.55);
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    height: sec-col.preferred-height;
+    sec-col := VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            if root.badge != "": Rectangle {
+                width: 44px;
+                height: 20px;
+                border-radius: 6px;
+                background: root.accent-color.with-alpha(0.16);
+                border-width: 1px;
+                border-color: root.accent-color.with-alpha(0.32);
+                Text {
+                    text: root.badge;
+                    color: root.accent-color;
+                    font-size: 10px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+        @children
+    }
+}
+
+export component AutomationEditorModal inherits Rectangle {
+    in property <bool> narrow;
+    in property <bool> busy;
+    in property <bool> editing;
+    in property <string> error-text;
+    in property <length> inset-top;
+    in property <length> inset-bottom;
+
+    in-out property <string> draft-name;
+    in-out property <string> draft-description;
+
+    // Trigger
+    in property <[string]> trigger-kinds;
+    in-out property <int> trigger-kind-index;
+    in property <[string]> presence-people;
+    in-out property <int> trigger-person-index;
+    in property <[string]> ha-people;
+    in-out property <int> trigger-ha-person-index;
+    in property <[string]> room-names;
+    in-out property <int> trigger-room-index;
+    in-out property <string> trigger-time;
+    in property <[string]> sun-events;
+    in-out property <int> trigger-sun-index;
+    in-out property <string> trigger-offset-min;
+    in-out property <string> trigger-for-s;
+    in property <[string]> state-target-names;
+    in-out property <int> trigger-state-target-index;
+    in-out property <string> trigger-state-to;
+
+    // Conditions
+    in property <[DraftListItem]> draft-conditions;
+    in property <[string]> cond-kinds;
+    in-out property <int> cond-kind-index;
+    in-out property <int> cond-room-index;
+    in-out property <string> cond-after;
+    in-out property <string> cond-before;
+    in-out property <int> cond-state-target-index;
+    in-out property <string> cond-state-value;
+
+    // Actions
+    in property <[DraftListItem]> draft-actions;
+    in-out property <bool> action-is-delay;
+    in property <[string]> action-target-names;
+    in-out property <int> action-target-index;
+    in property <[string]> action-choices;
+    in-out property <int> action-choice-index;
+    in property <bool> action-needs-value;
+    in-out property <string> action-value;
+    in-out property <string> action-delay-s;
+
+    callback close();
+    callback apply-template(string);
+    callback add-condition();
+    callback remove-condition(int);
+    callback action-target-changed(int);
+    callback action-choice-changed(int);
+    callback add-action();
+    callback remove-action(int);
+    callback save();
+
+    background: #000000b4;
+    TouchArea { clicked => { root.close(); } }
+
+    Rectangle {
+        width: Math.min(parent.width - 20px, 640px);
+        height: Math.min(parent.height - root.inset-top - root.inset-bottom - 32px, modal-col.preferred-height);
+        y: root.inset-top + (parent.height - root.inset-top - root.inset-bottom - self.height) / 2;
+        background: Theme.surface;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 28px;
+        drop-shadow-color: #00000090;
+        TouchArea { }
+
+        modal-col := VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            // Header
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.editing ? @tr("Edit automation") : @tr("New automation");
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    icon-size: 18px;
+                    button-size: 32px;
+                    clicked => { root.close(); }
+                }
+            }
+
+            if !root.editing: Flickable {
+                height: 30px;
+                content-width: modal-tpls.preferred-width;
+                modal-tpls := HorizontalLayout {
+                    spacing: 6px;
+                    TemplateChip { label: @tr("Blank"); clicked => { root.apply-template("blank"); } }
+                    TemplateChip { label: @tr("Arrive home"); clicked => { root.apply-template("arrive_home"); } }
+                    TemplateChip { label: @tr("Leave home"); clicked => { root.apply-template("leave_home"); } }
+                    TemplateChip { label: @tr("Room light on"); clicked => { root.apply-template("room_light_on"); } }
+                    TemplateChip { label: @tr("Room light off"); clicked => { root.apply-template("room_light_off"); } }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                min-height: 160px;
+                preferred-height: form-col.preferred-height;
+                form-col := VerticalLayout {
+                    spacing: 10px;
+                    padding-right: 4px;
+
+                    // Basics
+                    EditorSection {
+                        badge: "";
+                        title: @tr("Basics");
+                        LineEdit {
+                            text <=> root.draft-name;
+                            placeholder-text: @tr("Name (e.g. Loft light on)");
+                        }
+                        LineEdit {
+                            text <=> root.draft-description;
+                            placeholder-text: @tr("Description (leave blank to auto-generate)");
+                        }
+                    }
+
+                    // 1. WHEN (Trigger)
+                    EditorSection {
+                        badge: @tr("WHEN");
+                        title: @tr("Trigger");
+                        accent-color: Theme.accent;
+
+                        ComboBox {
+                            model: root.trigger-kinds;
+                            current-index <=> root.trigger-kind-index;
+                        }
+
+                        // 0: Room entered, 1: Room left
+                        if root.trigger-kind-index == 0 || root.trigger-kind-index == 1: VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text { text: @tr("Person"); color: Theme.muted; font-size: 11px; }
+                                    ComboBox { model: root.presence-people; current-index <=> root.trigger-person-index; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text { text: @tr("Room"); color: Theme.muted; font-size: 11px; }
+                                    ComboBox { model: root.room-names; current-index <=> root.trigger-room-index; }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: @tr("Hold for (seconds):"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                LineEdit { width: 90px; text <=> root.trigger-for-s; placeholder-text: "0"; }
+                            }
+                        }
+
+                        // 2: Arrive home, 3: Leave home
+                        if root.trigger-kind-index == 2 || root.trigger-kind-index == 3: VerticalLayout {
+                            spacing: 6px;
+                            Text { text: @tr("Home Assistant person"); color: Theme.muted; font-size: 11px; }
+                            ComboBox { model: root.ha-people; current-index <=> root.trigger-ha-person-index; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: @tr("Hold for (seconds):"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                LineEdit { width: 90px; text <=> root.trigger-for-s; placeholder-text: "0"; }
+                            }
+                        }
+
+                        // 4: Time of day
+                        if root.trigger-kind-index == 4: HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: @tr("Time (HH:MM):"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            LineEdit { width: 110px; text <=> root.trigger-time; placeholder-text: "20:00"; }
+                        }
+
+                        // 5: Sunset / Sunrise
+                        if root.trigger-kind-index == 5: HorizontalLayout {
+                            spacing: 8px;
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                model: root.sun-events;
+                                current-index <=> root.trigger-sun-index;
+                            }
+                            Text { text: @tr("Offset (min):"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            LineEdit { width: 80px; text <=> root.trigger-offset-min; placeholder-text: "0"; }
+                        }
+
+                        // 6: Device state
+                        if root.trigger-kind-index == 6: VerticalLayout {
+                            spacing: 6px;
+                            ComboBox { model: root.state-target-names; current-index <=> root.trigger-state-target-index; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: @tr("Changes to:"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                LineEdit { horizontal-stretch: 1; text <=> root.trigger-state-to; placeholder-text: @tr("on / off / open"); }
+                                Text { text: @tr("For (s):"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                LineEdit { width: 70px; text <=> root.trigger-for-s; placeholder-text: "0"; }
+                            }
+                        }
+                    }
+
+                    // 2. IF (Conditions)
+                    EditorSection {
+                        badge: @tr("IF");
+                        title: @tr("Conditions (optional)");
+                        accent-color: Theme.model;
+
+                        for c in root.draft-conditions: Rectangle {
+                            background: Theme.surface;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            height: 34px;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 4px;
+                                spacing: 6px;
+                                Text {
+                                    text: c.label;
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                IconButton {
+                                    icon: Icons.close;
+                                    icon-size: 14px;
+                                    button-size: 26px;
+                                    clicked => { root.remove-condition(c.index); }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                model: root.cond-kinds;
+                                current-index <=> root.cond-kind-index;
+                            }
+                            ActionButton {
+                                text: @tr("Add");
+                                icon: Icons.plus;
+                                compact: true;
+                                clicked => { root.add-condition(); }
+                            }
+                        }
+                        // 2: Time window
+                        if root.cond-kind-index == 2: HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: @tr("From:"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            LineEdit { width: 90px; text <=> root.cond-after; placeholder-text: "18:00"; }
+                            Text { text: @tr("To:"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            LineEdit { width: 90px; text <=> root.cond-before; placeholder-text: "23:00"; }
+                        }
+                        // 3: Room empty, 4: Room occupied
+                        if root.cond-kind-index == 3 || root.cond-kind-index == 4: ComboBox {
+                            model: root.room-names;
+                            current-index <=> root.cond-room-index;
+                        }
+                        // 5: Device is in state
+                        if root.cond-kind-index == 5: HorizontalLayout {
+                            spacing: 6px;
+                            ComboBox {
+                                horizontal-stretch: 2;
+                                model: root.state-target-names;
+                                current-index <=> root.cond-state-target-index;
+                            }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                text <=> root.cond-state-value;
+                                placeholder-text: @tr("on / off");
+                            }
+                        }
+                    }
+
+                    // 3. THEN (Actions)
+                    EditorSection {
+                        badge: @tr("THEN");
+                        title: @tr("Actions");
+                        accent-color: Theme.active;
+
+                        for a in root.draft-actions: Rectangle {
+                            background: Theme.surface;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            height: 34px;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 4px;
+                                spacing: 6px;
+                                Text {
+                                    text: (a.index + 1) + ". " + a.label;
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                IconButton {
+                                    icon: Icons.close;
+                                    icon-size: 14px;
+                                    button-size: 26px;
+                                    clicked => { root.remove-action(a.index); }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            TemplateChip {
+                                label: @tr("Device action");
+                                active: !root.action-is-delay;
+                                clicked => { root.action-is-delay = false; }
+                            }
+                            TemplateChip {
+                                label: @tr("Wait");
+                                active: root.action-is-delay;
+                                clicked => { root.action-is-delay = true; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            ActionButton {
+                                text: @tr("Add");
+                                icon: Icons.plus;
+                                compact: true;
+                                clicked => { root.add-action(); }
+                            }
+                        }
+
+                        if !root.action-is-delay: VerticalLayout {
+                            spacing: 6px;
+                            ComboBox {
+                                model: root.action-target-names;
+                                current-index <=> root.action-target-index;
+                                selected => { root.action-target-changed(self.current-index); }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ComboBox {
+                                    horizontal-stretch: 2;
+                                    model: root.action-choices;
+                                    current-index <=> root.action-choice-index;
+                                    selected => { root.action-choice-changed(self.current-index); }
+                                }
+                                if root.action-needs-value: LineEdit {
+                                    horizontal-stretch: 1;
+                                    text <=> root.action-value;
+                                    placeholder-text: @tr("Value");
+                                }
+                            }
+                        }
+
+                        if root.action-is-delay: HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: @tr("Seconds:"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            LineEdit { width: 80px; text <=> root.action-delay-s; placeholder-text: "60"; }
+                            TemplateChip { label: "30s"; clicked => { root.action-delay-s = "30"; } }
+                            TemplateChip { label: "1m"; clicked => { root.action-delay-s = "60"; } }
+                            TemplateChip { label: "10m"; clicked => { root.action-delay-s = "600"; } }
+                        }
+                    }
+                }
+            }
+
+            if root.error-text != "": Text {
+                text: root.error-text;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                ActionButton {
+                    text: @tr("Cancel");
+                    variant: "ghost";
+                    clicked => { root.close(); }
+                }
+                ActionButton {
+                    text: @tr("Save automation");
+                    variant: "primary";
+                    enabled: !root.busy;
+                    clicked => { root.save(); }
+                }
+            }
+        }
+    }
+}

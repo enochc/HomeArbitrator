@@ -7,6 +7,7 @@
 //! polls. Clients still pull; nothing is pushed to the phone.
 
 pub mod alexa;
+pub mod automations;
 pub mod config;
 pub mod layout;
 pub mod presence;
@@ -165,6 +166,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/presence/register", post(presence::post_register))
         .route("/v1/presence/motion", post(presence::post_motion))
         .route("/v1/presence/away", post(presence::post_away))
+        .merge(automations::routes())
         .merge(voice::routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
     // Alexa can't send a bearer token; /v1/alexa checks Amazon's signature instead.
@@ -259,7 +261,8 @@ fn edit_error(e: edit::EditError) -> Response {
         | edit::EditError::EmptyName
         | edit::EditError::UnknownEntity
         | edit::EditError::SameDevice
-        | edit::EditError::SameRoom => StatusCode::UNPROCESSABLE_ENTITY,
+        | edit::EditError::SameRoom
+        | edit::EditError::IncompatibleDevices => StatusCode::UNPROCESSABLE_ENTITY,
         edit::EditError::Db(ref err) => return internal(err),
     };
     error(status, e.code())

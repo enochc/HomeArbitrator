@@ -6,7 +6,7 @@ Home Arbitrator is one Rust service that owns the house's data. It keeps its own
 
 It runs on the MeatHandler Pi as its own binary, next to MeatHandler, and moves to the NUC later by copying one binary and one database file.
 
-**Where it stands (Dec 20, 2026):** sync, naming, voice and room presence run in Arbitrator, and the Slint app runs on the desktop and the phone with a redesigned warm-modern dark UI (custom controls, vector device icons, phone bottom navigation bar). Still to come: automations, activity and facts screens in the app, a second connector, and the NUC. Setup, commands and API details are in [README.md](README.md); recent change notes are in [CHANGES.md](CHANGES.md); this doc is the design and the decisions.
+**Where it stands (Dec 20, 2026):** sync, naming, voice, room presence, and structured Home Assistant-backed automations (When / If / Then wizard + legacy `homevoice_*` cleanup) run in Arbitrator, and the Slint app runs on the desktop and the phone with a redesigned warm-modern dark UI (custom controls, vector device icons, phone bottom navigation bar). Still to come: removing the legacy `automations.rs` from MeatHandler (`meatpi` repo), voice/text drafting for automations, activity and facts screens in the app, a second connector, and the NUC. Setup, commands and API details are in [README.md](README.md); recent change notes are in [CHANGES.md](CHANGES.md); this doc is the design and the decisions.
 
 **Scope of v1:** everything the voice path in MeatHandler does today (voice route, house facts, answer gate, automations, command log), rehomed onto the Arbitrator database, plus a Slint app for Android and desktop. Car and WiCAN data stay in MeatHandler.
 
@@ -120,8 +120,9 @@ The main routes; the README covers most of them in more detail:
 | `GET /v1/presence` | Who is in which room, the scanners and recent moves |
 | `POST /v1/presence/report`, `/register`, `/motion`, `/away`, `/room`, `/name`, `/forget` | Scanner sightings, and what phones and people report |
 | `POST /v1/alexa` | A private Alexa skill, "Alexa, tell Arbi to ...". Off unless set up; see [docs/alexa/README.md](docs/alexa/README.md) |
+| `GET`, `POST /v1/automations`, `PUT`, `DELETE /v1/automations/{id}`, `POST /v1/automations/{id}/state`, `/run` | Structured When / If / Then automations compiled to Home Assistant (`arbitrator_*`), plus listing/removing legacy `homevoice_*` automations and toggling/running other HA automations |
 
-Not built yet: `GET /v1/events?since=` (activity feed) and `/v1/automations/{id}` (Home Assistant's automation config, limited to IDs starting `arbitrator_`). Automations still run in MeatHandler.
+Not built yet: `GET /v1/events?since=` (activity feed).
 
 Auth: one bearer token per client, stored hashed in `clients`, so a lost phone can be revoked on its own. The scanners still use MeatHandler's token, since they post to its old route.
 
@@ -178,7 +179,7 @@ On desktop the same Slint app runs with no shell. Talk uses Whisper on the compu
 
 Notifications are not asked for; the beacon runs without them.
 
-**Screens:** the home by floor and room with device controls (defaulting to your current presence room when placed, matched by your name in Settings), device and room editing, duplicates, People, Debug (live presence telemetry and event feed), Talk and Settings. Facts and Activity screens are not built yet. Data loads on open and on Refresh (and once after a voice command changes a device), using the ETag.
+**Screens:** the home by floor and room with device controls (defaulting to your current presence room when placed, matched by your name in Settings), device and room editing, duplicates, Automations (structured When / If / Then cards, starter templates, legacy `homevoice_*` cleanup, and an editor wizard), People, Debug (live presence telemetry and event feed), Talk and Settings. Facts and Activity screens are not built yet. Data loads on open and on Refresh (and once after a voice command changes a device), using the ETag.
 
 **UI and navigation:** custom warm-modern dark theme (`ui/theme.slint`) with crisp 24x24 vector icons (`ui/icons.slint`) and custom switches, sliders, and buttons (`ui/widgets.slint`) replacing stock `fluent-dark` styling. Active lights, heat, and open covers glow warm amber, while navigation and presence accents use sky blue and LLM replies use high-contrast dark violet cards. On desktop (`>= 640px`) a room sidebar sits beside a multi-column tile grid with a floating Talk shortcut and a centered People modal. On phones (`< 640px`) a compact header pairs with a 4-tab bottom navigation bar (`Home`, `People`, `Talk`, `Debug`), pinned room-edit button, natural-height vertical device cards, and a full-bleed People view. Settings are organized into centered grouped cards, including a compact `AboutSlint` card.
 
@@ -192,9 +193,9 @@ The current HomeVoice app keeps working at every step, because MeatHandler forwa
 
 1. **Done.** Run Arbitrator beside MeatHandler on loopback: Home Assistant connector, database, `GET /v1/home`.
 2. **Done.** Import `house-facts.md`, `answer-rules.json` and `voice-log.jsonl` into the database.
-3. **Mostly done.** Voice, house facts, weather and room presence run in Arbitrator. MeatHandler forwards `/api/voice` and the presence routes, so the old app and the scanners see no change. `automations.rs` has not moved.
+3. **Done in Arbitrator.** Voice, house facts, weather, room presence, and structured Home Assistant-backed automations (`/v1/automations`) run in Arbitrator. MeatHandler still fronts `/api/voice` and presence routes so the old app and scanners see no change.
 4. **Done.** Ship the Slint app against `/v1`, on desktop and Android.
-5. **To do.** Move automations, retire the old HomeVoice app, then remove the voice modules from MeatHandler. They are still there as a way back: unset `MH_ARBITRATOR_URL` to use them (without room presence). MeatHandler keeps the car, WiCAN ingest, the Home Assistant proxy and its TLS front.
+5. **To do.** Recreate the 4 rules in Arbitrator, remove `homevoice_*` from Home Assistant, remove `automations.rs` (and later the voice modules) from MeatHandler in the `meatpi` repo, and retire the old HomeVoice app. MeatHandler keeps the car, WiCAN ingest, the Home Assistant proxy and its TLS front.
 6. **To do.** Move to the NUC: copy the binary and `arbitrator.db`, point MeatHandler's upstream at the NUC.
 
 ## Milestones

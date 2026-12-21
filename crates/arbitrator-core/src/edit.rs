@@ -15,6 +15,7 @@ pub enum EditError {
     UnknownEntity,
     SameDevice,
     SameRoom,
+    IncompatibleDevices,
     Db(rusqlite::Error),
 }
 
@@ -29,6 +30,7 @@ impl EditError {
             EditError::UnknownEntity => codes::UNKNOWN_ENTITY,
             EditError::SameDevice => codes::SAME_DEVICE,
             EditError::SameRoom => codes::SAME_ROOM,
+            EditError::IncompatibleDevices => codes::INCOMPATIBLE_DEVICES,
             EditError::Db(_) => codes::INTERNAL,
         }
     }
@@ -283,6 +285,11 @@ pub fn merge_devices(conn: &mut Connection, into: i64, from: i64) -> Result<Devi
     if !device_exists(&tx, into)? || !device_exists(&tx, from)? {
         return Err(EditError::NotFound);
     }
+    let into_kind: String = tx.query_row("SELECT kind FROM devices WHERE id = ?1", [into], |r| r.get(0))?;
+    let from_kind: String = tx.query_row("SELECT kind FROM devices WHERE id = ?1", [from], |r| r.get(0))?;
+    if !arbitrator_api::can_combine_kinds(&into_kind, &from_kind) {
+        return Err(EditError::IncompatibleDevices);
+    }
     let aliases = |id: i64| -> rusqlite::Result<Vec<String>> {
         let json: String = tx.query_row("SELECT aliases FROM devices WHERE id = ?1", [id], |r| r.get(0))?;
         Ok(serde_json::from_str(&json).unwrap_or_default())
@@ -322,11 +329,6 @@ pub fn dismiss_duplicate(conn: &Connection, a: i64, b: i64) -> Result<(), EditEr
     conn.execute("INSERT OR IGNORE INTO not_duplicates (a, b) VALUES (?1, ?2)", params![a.min(b), a.max(b)])?;
     Ok(())
 }
-
-/// Kinds where two routes to one physical thing are likely (lights through
-/// both Hue and Control4, say). Sensors are left out: two temperature
-/// sensors in one room reading the same is normal.
-const DUPLICATE_KINDS: [&str; 7] = ["light", "switch", "fan", "cover", "lock", "climate", "media_player"];
 
 /// Attributes that move with what a device is doing. Two routes to one bulb
 /// can describe its abilities differently (supported modes, kelvin range),
@@ -411,7 +413,7 @@ pub fn find_duplicates(conn: &Connection) -> rusqlite::Result<Vec<Duplicate>> {
     let main = |d: &Device| d.entities.iter().find(|e| e.domain == d.kind && e.state.is_some()).cloned();
     let mut out = Vec::new();
     let devices: Vec<&Device> =
-        home.devices.iter().filter(|d| d.room_id.is_some() && DUPLICATE_KINDS.contains(&d.kind.as_str())).collect();
+        home.devices.iter().filter(|d| d.room_id.is_some() && arbitrator_api::is_combinable_kind(&d.kind)).collect();
     for (i, a) in devices.iter().enumerate() {
         for b in &devices[i + 1..] {
             if a.room_id != b.room_id || dismissed.contains(&(a.id.min(b.id), a.id.max(b.id))) {

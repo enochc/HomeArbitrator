@@ -600,6 +600,39 @@ mod edit_tests {
     }
 
     #[test]
+    fn merging_incompatible_device_kinds_is_rejected() {
+        use crate::edit::merge_devices;
+        let mut c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        let mut d = two_routes("Office", 207);
+        let template = d.entities[0].clone();
+        let mk = |id: &str, domain: &str| {
+            let mut e = template.clone();
+            e.external_id = id.into();
+            e.domain = domain.into();
+            e.name = id.into();
+            e.device = None;
+            e.area = None;
+            e
+        };
+        d.entities.push(mk("automation.arriving_home", "automation"));
+        d.entities.push(mk("cover.blinds", "cover"));
+        d.entities.push(mk("fan.loft", "fan"));
+        apply_discovery(&mut c, "ha_main", &d, 1).unwrap();
+        let home = load_home(&c, false).unwrap();
+        let id = |n: &str| home.devices.iter().find(|d| d.entities[0].id == n).unwrap().id;
+        let (lamp, auto, cover, fan) = (
+            id("light.office_color_lamp"),
+            id("automation.arriving_home"),
+            id("cover.blinds"),
+            id("fan.loft"),
+        );
+        assert_eq!(merge_devices(&mut c, auto, lamp).unwrap_err().code(), "incompatible_devices");
+        assert_eq!(merge_devices(&mut c, lamp, auto).unwrap_err().code(), "incompatible_devices");
+        assert_eq!(merge_devices(&mut c, fan, cover).unwrap_err().code(), "incompatible_devices");
+    }
+
+    #[test]
     fn a_fan_and_its_light_are_suggested_and_combine_into_a_fan() {
         use crate::edit::{find_duplicates, merge_devices};
         let mut c = open_in_memory().unwrap();

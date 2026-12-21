@@ -179,13 +179,71 @@ why. For the overall design and current state, see
   selection and room merges pin the choice so periodic presence polls never
   jump rooms. Changing `person_name` in Settings also re-centers Home when the
   user hasn't pinned another room.
-- `crates/arbitrator-app/ui/app.slint`: Added `go-home()` callback invoked by
-  the phone `BottomNav` Home tab, desktop `Done` from Talk/Debug, and tapping
-  the `"In <room>"` header indicator (`my-room-clicked()`). On narrow phones,
-  gave the room chips full width and added a compact room header row below
-  them showing the active room title, `"<people> here"` badge, and `Edit room`
-  button so the auto-selected room is always visible even when its chip is
-  scrolled off-screen.
+  - `crates/arbitrator-app/ui/app.slint`: Added `go-home()` callback invoked by
+    the phone `BottomNav` Home tab, desktop `Done` from Talk/Debug, and tapping
+    the `"In <room>"` header indicator (`my-room-clicked()`). On narrow phones,
+    gave the room chips full width and added a compact room header row below
+    them showing the active room title, `"<people> here"` badge, and `Edit room`
+    button so the auto-selected room is always visible even when its chip is
+    scrolled off-screen.
+
+### Structured Automations (When / If / Then) backed by Home Assistant
+
+- `crates/arbitrator-api/src/lib.rs`: Added `AutomationTrigger`,
+  `AutomationCondition`, `AutomationAction`, `AutomationSpec`, `AutomationItem`,
+  `HaPerson`, `AutomationsResponse`, `AutomationStatePatch`, and
+  `codes::AUTOMATIONS_OFF`, plus serde round-trip tests.
+- `crates/arbitrator-core/src/house.rs`: Added `AUTOMATION_KIND`, `list_rules()`,
+  and `delete_rule()` to store structured `arbitrator_*` automations in the
+  existing `rules` table (no migration required).
+- `crates/arbitrator-connectors/src/home_assistant/map.rs`: Added `"id"` and
+  `"last_triggered"` to `KEEP_ATTRIBUTES` so synced `automation.*` entities
+  preserve their HA config ID (`homevoice_*`, `arbitrator_*`, etc.) and last
+  run timestamp.
+- `crates/arbitrator-server/src/automations.rs` and `src/lib.rs`: Implemented
+  `/v1/automations` (`GET`, `POST`, `PUT /{id}`, `DELETE /{id}`,
+  `POST /{id}/state`, `POST /{id}/run`). Validates and compiles When / If / Then
+  specs into Home Assistant automation JSON (including `zone.entered` /
+  `zone.left`, room presence `sensor.homevoice_room_<person>`, `room_empty`
+  Jinja guard, `delay`, and device actions via `service_for`). Auto-generates
+  plain-language descriptions when left blank. Surfaces legacy `homevoice_*`
+  automations with descriptions for cleanup while protecting hand-written HA
+  automations from edits or deletion. Falls back cleanly to synced DB entities
+  when HA REST isn't configured. Added unit tests compiling all 4 legacy
+  MeatHandler automations and API integration tests in `tests/api.rs`.
+- `crates/arbitrator-app/src/client.rs` and `src/worker.rs`: Added client
+  methods and worker commands/events for listing, creating, updating, deleting,
+  toggling, and running automations.
+- `crates/arbitrator-app/src/view.rs`: Kept the `Automations` routine entry
+  always visible on the first house, and added pure helpers
+  `automation_targets()`, `state_targets()`, When/If/Then summary formatters,
+  and starter templates (`arrive_home`, `leave_home`, `room_light_on`,
+  `room_light_off`, `blank`).
+- `crates/arbitrator-app/ui/automations.slint`, `ui/app.slint`,
+  `ui/widgets.slint`, `src/lib.rs`, `src/sample.rs`, and
+  `examples/screenshot.rs`: Replaced the raw automation tile grid in the
+  `Automations` view (`room-id == -1`) with structured `AutomationCard`s
+  showing origin badges (`Arbitrator`, `Legacy`, `Home Assistant`), descriptions,
+  `WHEN` / `IF` / `THEN` summaries, toggle/run/edit/confirmed-remove controls,
+  quick-start template chips, and a full When / If / Then
+  `AutomationEditorModal` wizard. Added sample automations and
+  `automation-editor*.png` screenshots.
+
+### Tightened device combine compatibility
+
+- `crates/arbitrator-api/src/lib.rs`: Added `is_combinable_kind()`,
+  `can_combine_kinds()`, and `codes::INCOMPATIBLE_DEVICES` as the single source
+  of truth for valid device merges (same physical controllable kind, or
+  `light`/`switch`, `fan`/`light`, `cover`/`light`; never automations, scripts,
+  scenes, or sensors).
+- `crates/arbitrator-core/src/edit.rs` and `crates/arbitrator-server/src/lib.rs`:
+  Added `EditError::IncompatibleDevices` (`422 incompatible_devices`), enforced
+  `can_combine_kinds()` in `merge_devices()`, and reused
+  `is_combinable_kind()` in `find_duplicates()`.
+- `crates/arbitrator-app/src/view.rs` and `ui/widgets.slint`: Fixed
+  `room_mates()` so the device menu's **Combine with** list excludes routines,
+  non-combinable kinds, and incompatible pairs instead of offering every device
+  sharing `room_id`. Added the `incompatible_devices` error label.
 
 ### Standing conventions and verification commands
 

@@ -6,7 +6,10 @@
 
 use std::collections::HashMap;
 
-use arbitrator_api::{Device, Duplicate, Entity, Home, PersonPresence, Presence};
+use arbitrator_api::{
+    AutomationAction, AutomationCondition, AutomationSpec, AutomationTrigger, Device, Duplicate, Entity, HaPerson,
+    Home, PersonPresence, Presence,
+};
 use serde_json::Value;
 
 /// The room id used for devices that have no room.
@@ -210,8 +213,12 @@ pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
         out.push(FloorView { id: None, name: String::new(), routines: false, can_up: false, can_down: false, rooms: loose });
     }
     // Routines aren't tied to a house either; listed with the first.
-    let routines: Vec<RoomView> =
-        [AUTOMATIONS, SCRIPTS, SCENES].into_iter().filter(|id| has(*id)).map(|id| room_view(id, "")).collect();
+    // Automations is always shown so the user can create their first rule.
+    let routines: Vec<RoomView> = [AUTOMATIONS, SCRIPTS, SCENES]
+        .into_iter()
+        .filter(|id| (house == first_house && *id == AUTOMATIONS) || has(*id))
+        .map(|id| room_view(id, ""))
+        .collect();
     if !routines.is_empty() {
         out.push(FloorView { id: None, name: String::new(), routines: true, can_up: false, can_down: false, rooms: routines });
     }
@@ -506,12 +513,24 @@ pub fn duplicate_in(home: &Home, dups: &[Duplicate], room: i64) -> Option<DupVie
     })
 }
 
-/// The other visible devices in a device's room, by name, for "Combine
-/// with" in the device menu.
+/// The other visible devices in a device's room that are compatible for
+/// "Combine with" in the device menu. Excludes routines (automations, scripts,
+/// scenes), sensors, and incompatible device kinds.
 pub fn room_mates(home: &Home, device: i64) -> Vec<(i64, String)> {
-    let Some(room) = home.devices.iter().find(|d| d.id == device).map(|d| d.room_id) else { return vec![] };
-    let mut out: Vec<(i64, String)> =
-        visible(home).filter(|d| d.id != device && d.room_id == room).map(|d| (d.id, d.name.clone())).collect();
+    let Some(dev) = home.devices.iter().find(|d| d.id == device) else { return vec![] };
+    let grp = group(dev);
+    if is_routines(grp) || !arbitrator_api::is_combinable_kind(&dev.kind) {
+        return vec![];
+    }
+    let mut out: Vec<(i64, String)> = visible(home)
+        .filter(|d| {
+            d.id != dev.id
+                && group(d) == grp
+                && d.room_id == dev.room_id
+                && arbitrator_api::can_combine_kinds(&dev.kind, &d.kind)
+        })
+        .map(|d| (d.id, d.name.clone()))
+        .collect();
     out.sort_by_key(|(_, n)| n.to_lowercase());
     out
 }
@@ -575,6 +594,361 @@ pub fn people_list(presence: &Presence) -> Vec<&PersonPresence> {
     let mut out: Vec<&PersonPresence> = presence.people.iter().collect();
     out.sort_by_key(|p| (p.room.is_none(), p.name.as_deref().is_none_or(str::is_empty), person_label(p).to_lowercase()));
     out
+}
+
+// ---------- Automations wizard & card summary helpers ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionTarget {
+    pub device_id: i64,
+    pub entity_id: String,
+    pub label: String,
+    pub domain: String,
+    pub actions: Vec<String>,
+}
+
+fn target_label(device: &Device, entity: &Entity, room_name: Option<&str>, multi_control: bool) -> String {
+    let base = if multi_control && entity.domain != device.kind { &entity.name } else { &device.name };
+    match room_name {
+        Some(r) if !r.is_empty() => format!("{base} ({r})"),
+        _ => base.to_string(),
+    }
+}
+
+/// Controllable device entities for the automation editor's action picker.
+/// Excludes `automation.*` entities so rules don't recursively list themselves.
+pub fn automation_targets(home: &Home) -> Vec<ActionTarget> {
+    let rooms: HashMap<i64, &str> = home.rooms.iter().map(|r| (r.id, r.name.as_str())).collect();
+    let mut out = Vec::new();
+    for d in visible(home) {
+        let room_name = d.room_id.and_then(|id| rooms.get(&id).copied());
+        let controls: Vec<&Entity> = d.entities.iter().filter(|e| e.domain != "automation" && !e.actions.is_empty()).collect();
+        let multi = controls.len() > 1;
+        for e in controls {
+            out.push(ActionTarget {
+                device_id: d.id,
+                entity_id: e.id.clone(),
+                label: target_label(d, e, room_name, multi),
+                domain: e.domain.clone(),
+                actions: e.actions.clone(),
+            });
+        }
+    }
+    out.sort_by_key(|t| t.label.to_lowercase());
+    out
+}
+
+/// Device entities usable in `DeviceState` triggers and `DeviceIs` conditions.
+pub fn state_targets(home: &Home) -> Vec<ActionTarget> {
+    let rooms: HashMap<i64, &str> = home.rooms.iter().map(|r| (r.id, r.name.as_str())).collect();
+    let mut out = Vec::new();
+    for d in visible(home) {
+        let room_name = d.room_id.and_then(|id| rooms.get(&id).copied());
+        let relevant: Vec<&Entity> = d
+            .entities
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.domain.as_str(),
+                    "light" | "switch" | "fan" | "cover" | "lock" | "climate" | "sensor" | "binary_sensor"
+                )
+            })
+            .collect();
+        let multi = relevant.len() > 1;
+        for e in relevant {
+            out.push(ActionTarget {
+                device_id: d.id,
+                entity_id: e.id.clone(),
+                label: target_label(d, e, room_name, multi),
+                domain: e.domain.clone(),
+                actions: e.actions.clone(),
+            });
+        }
+    }
+    out.sort_by_key(|t| t.label.to_lowercase());
+    out
+}
+
+/// Friendly name for an entity ID inside an automation summary or row.
+pub fn entity_display_name(home: &Home, entity_id: &str) -> String {
+    for d in &home.devices {
+        if let Some(e) = d.entities.iter().find(|e| e.id == entity_id) {
+            let controls = d.entities.iter().filter(|x| !x.actions.is_empty()).count();
+            return if controls > 1 && e.domain != d.kind { e.name.clone() } else { d.name.clone() };
+        }
+    }
+    entity_id.to_string()
+}
+
+pub fn format_duration_short(seconds: u32) -> String {
+    if seconds.is_multiple_of(3600) && seconds > 0 {
+        format!("{}h", seconds / 3600)
+    } else if seconds.is_multiple_of(60) && seconds > 0 {
+        format!("{} min", seconds / 60)
+    } else {
+        format!("{seconds} s")
+    }
+}
+
+pub fn format_action_label(action: &AutomationAction, home: &Home) -> String {
+    match action {
+        AutomationAction::DeviceAction { entity_id, action, value, .. } => {
+            let name = entity_display_name(home, entity_id);
+            match action.as_str() {
+                "turn_on" => format!("Turn on {name}"),
+                "turn_off" => format!("Turn off {name}"),
+                "toggle" => format!("Toggle {name}"),
+                "open" => format!("Open {name}"),
+                "close" => format!("Close {name}"),
+                "stop" => format!("Stop {name}"),
+                "lock" => format!("Lock {name}"),
+                "unlock" => format!("Unlock {name}"),
+                "trigger" => format!("Run {name}"),
+                "set_brightness" => match value {
+                    Some(v) => format!("Set {name} to {}%", v.round() as i32),
+                    None => format!("Set {name} brightness"),
+                },
+                "set_temperature" => match value {
+                    Some(v) => format!("Set {name} to {v:.1} deg"),
+                    None => format!("Set {name} temperature"),
+                },
+                "set_volume" => match value {
+                    Some(v) => format!("Set {name} volume to {}%", v.round() as i32),
+                    None => format!("Set {name} volume"),
+                },
+                other => format!("{other} {name}"),
+            }
+        }
+        AutomationAction::Delay { seconds } => format!("Wait {}", format_duration_short(*seconds)),
+    }
+}
+
+pub fn format_condition_label(cond: &AutomationCondition, home: &Home) -> String {
+    match cond {
+        AutomationCondition::AfterSunset => "After sunset".into(),
+        AutomationCondition::BeforeSunset => "Before sunset".into(),
+        AutomationCondition::TimeWindow { after, before } => format!("Between {after} and {before}"),
+        AutomationCondition::RoomEmpty { room } => format!("Nobody else is in {room}"),
+        AutomationCondition::RoomOccupied { room } => format!("Someone is in {room}"),
+        AutomationCondition::DeviceIs { entity_id, state, .. } => {
+            format!("{} is {state}", entity_display_name(home, entity_id))
+        }
+    }
+}
+
+fn friendly_person_entity(entity_id: &str) -> String {
+    let raw = entity_id.strip_prefix("person.").unwrap_or(entity_id).replace('_', " ");
+    let mut chars = raw.chars();
+    match chars.next() {
+        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+        None => entity_id.to_string(),
+    }
+}
+
+pub fn automation_when_summary(spec: &AutomationSpec, home: &Home) -> String {
+    match &spec.trigger {
+        AutomationTrigger::Time { at } => format!("At {at}"),
+        AutomationTrigger::Sun { event, offset_min } => match *offset_min {
+            0 => format!("At {event}"),
+            n if n > 0 => format!("{n} min after {event}"),
+            n => format!("{} min before {event}", n.abs()),
+        },
+        AutomationTrigger::RoomEnter { person, room, for_s } => {
+            if *for_s > 0 {
+                format!("{person} in {room} for {}", format_duration_short(*for_s))
+            } else {
+                format!("{person} enters {room}")
+            }
+        }
+        AutomationTrigger::RoomLeave { person, room, for_s } => {
+            if *for_s > 0 {
+                format!("{person} leaves {room} (for {})", format_duration_short(*for_s))
+            } else {
+                format!("{person} leaves {room}")
+            }
+        }
+        AutomationTrigger::ZoneEnter { person_entity, for_s } => {
+            let who = friendly_person_entity(person_entity);
+            if *for_s > 0 {
+                format!("{who} arrives home (for {})", format_duration_short(*for_s))
+            } else {
+                format!("{who} arrives home")
+            }
+        }
+        AutomationTrigger::ZoneLeave { person_entity, for_s } => {
+            let who = friendly_person_entity(person_entity);
+            if *for_s > 0 {
+                format!("{who} leaves home (for {})", format_duration_short(*for_s))
+            } else {
+                format!("{who} leaves home")
+            }
+        }
+        AutomationTrigger::DeviceState { entity_id, to, for_s, .. } => {
+            let name = entity_display_name(home, entity_id);
+            if *for_s > 0 {
+                format!("{name} is {to} for {}", format_duration_short(*for_s))
+            } else {
+                format!("{name} becomes {to}")
+            }
+        }
+    }
+}
+
+pub fn automation_if_summary(spec: &AutomationSpec, home: &Home) -> String {
+    spec.conditions.iter().map(|c| format_condition_label(c, home)).collect::<Vec<_>>().join(" and ")
+}
+
+pub fn automation_then_summary(spec: &AutomationSpec, home: &Home) -> String {
+    spec.actions.iter().map(|a| format_action_label(a, home)).collect::<Vec<_>>().join(" -> ")
+}
+
+/// Starter template for the new-automation wizard, including equivalents of
+/// the 4 legacy MeatHandler automations.
+pub fn automation_template(
+    kind: &str,
+    home: &Home,
+    presence_people: &[String],
+    ha_people: &[HaPerson],
+    my_name: &str,
+) -> AutomationSpec {
+    let targets = automation_targets(home);
+    let find_light = |needle: &str| {
+        targets
+            .iter()
+            .find(|t| t.domain == "light" && t.label.to_lowercase().contains(needle))
+            .or_else(|| targets.iter().find(|t| t.domain == "light"))
+            .or_else(|| targets.first())
+    };
+    let person_entity = ha_people
+        .iter()
+        .find(|p| !my_name.trim().is_empty() && p.name.eq_ignore_ascii_case(my_name.trim()))
+        .or_else(|| ha_people.first())
+        .map(|p| p.entity_id.clone())
+        .unwrap_or_else(|| {
+            let fallback = if my_name.trim().is_empty() { "person.enoch".to_string() } else {
+                format!("person.{}", my_name.trim().to_ascii_lowercase().replace(' ', "_"))
+            };
+            fallback
+        });
+    let presence_person = if !my_name.trim().is_empty() {
+        my_name.trim().to_string()
+    } else {
+        presence_people.first().cloned().unwrap_or_else(|| "Enoch".to_string())
+    };
+    let room_name = home
+        .rooms
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case("loft"))
+        .or_else(|| home.rooms.first())
+        .map(|r| r.name.clone())
+        .unwrap_or_else(|| "Living Room".to_string());
+
+    match kind {
+        "arrive_home" => {
+            let light = find_light("porch").or_else(|| find_light("outside"));
+            let mut actions = Vec::new();
+            if let Some(t) = light {
+                actions.push(AutomationAction::DeviceAction {
+                    device_id: t.device_id,
+                    entity_id: t.entity_id.clone(),
+                    action: "turn_on".into(),
+                    value: None,
+                });
+                actions.push(AutomationAction::Delay { seconds: 600 });
+                actions.push(AutomationAction::DeviceAction {
+                    device_id: t.device_id,
+                    entity_id: t.entity_id.clone(),
+                    action: "turn_off".into(),
+                    value: None,
+                });
+            }
+            AutomationSpec {
+                name: "Arriving home".into(),
+                description: "Turn on porch lights for 10 min when arriving after sunset.".into(),
+                trigger: AutomationTrigger::ZoneEnter { person_entity, for_s: 0 },
+                conditions: vec![AutomationCondition::AfterSunset],
+                actions,
+            }
+        }
+        "leave_home" => {
+            let light = find_light("porch").or_else(|| find_light("outside"));
+            let actions = light
+                .map(|t| {
+                    vec![AutomationAction::DeviceAction {
+                        device_id: t.device_id,
+                        entity_id: t.entity_id.clone(),
+                        action: "turn_off".into(),
+                        value: None,
+                    }]
+                })
+                .unwrap_or_default();
+            AutomationSpec {
+                name: "Leaving home".into(),
+                description: "Turn off porch lights 1 min after leaving home.".into(),
+                trigger: AutomationTrigger::ZoneLeave { person_entity, for_s: 60 },
+                conditions: vec![],
+                actions,
+            }
+        }
+        "room_light_on" => {
+            let light = find_light(&room_name.to_lowercase());
+            let mut conditions = vec![AutomationCondition::AfterSunset];
+            let mut actions = Vec::new();
+            if let Some(t) = light {
+                conditions.push(AutomationCondition::DeviceIs {
+                    device_id: t.device_id,
+                    entity_id: t.entity_id.clone(),
+                    state: "off".into(),
+                });
+                actions.push(AutomationAction::DeviceAction {
+                    device_id: t.device_id,
+                    entity_id: t.entity_id.clone(),
+                    action: "turn_on".into(),
+                    value: None,
+                });
+            }
+            AutomationSpec {
+                name: format!("{room_name} light on when I enter"),
+                description: format!("Turn on the {room_name} light when entering after sunset."),
+                trigger: AutomationTrigger::RoomEnter { person: presence_person, room: room_name, for_s: 0 },
+                conditions,
+                actions,
+            }
+        }
+        "room_light_off" => {
+            let light = find_light(&room_name.to_lowercase());
+            let mut conditions = Vec::new();
+            let mut actions = Vec::new();
+            if let Some(t) = light {
+                conditions.push(AutomationCondition::DeviceIs {
+                    device_id: t.device_id,
+                    entity_id: t.entity_id.clone(),
+                    state: "on".into(),
+                });
+                actions.push(AutomationAction::DeviceAction {
+                    device_id: t.device_id,
+                    entity_id: t.entity_id.clone(),
+                    action: "turn_off".into(),
+                    value: None,
+                });
+            }
+            conditions.push(AutomationCondition::RoomEmpty { room: room_name.clone() });
+            AutomationSpec {
+                name: format!("{room_name} light off when I leave"),
+                description: format!("Turn off the {room_name} light 30 s after leaving if empty."),
+                trigger: AutomationTrigger::RoomLeave { person: presence_person, room: room_name, for_s: 30 },
+                conditions,
+                actions,
+            }
+        }
+        _ => AutomationSpec {
+            name: String::new(),
+            description: String::new(),
+            trigger: AutomationTrigger::Time { at: "20:00".into() },
+            conditions: vec![],
+            actions: vec![],
+        },
+    }
 }
 
 #[cfg(test)]
@@ -725,8 +1099,26 @@ mod tests {
         let parts = vec![Duplicate { a: 8, b: 13, reason: "parts".into() }];
         let d = duplicate_in(&h, &parts, 3).unwrap();
         assert_eq!((d.keep, d.from, d.parts), (13, 8, true));
-        assert_eq!(room_mates(&h, 13).iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["Bedside Lamp", "Blinds"]);
+        assert_eq!(room_mates(&h, 13).iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["Bedside Lamp"]);
         assert_eq!(hidden(&h), [(9, "Old Plug".to_string())]);
+    }
+
+    #[test]
+    fn room_mates_excludes_routines_sensors_and_incompatible_kinds() {
+        let h = home();
+        // Automations never offer Combine with anything.
+        assert!(room_mates(&h, 14).is_empty());
+        assert!(room_mates(&h, 15).is_empty());
+        // Scenes and sensors never offer Combine with anything.
+        assert!(room_mates(&h, 5).is_empty());
+        assert!(room_mates(&h, 6).is_empty());
+        assert!(room_mates(&h, 11).is_empty());
+        // Thermostat in Living Room has no compatible mate.
+        assert!(room_mates(&h, 4).is_empty());
+        // Lamp in Living Room sees Office (light), not Thermostat, Movie Time, or temp sensor.
+        assert_eq!(room_mates(&h, 3).iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["Office"]);
+        // Garage Door (cover) does not offer Side Door (lock).
+        assert!(room_mates(&h, 16).is_empty());
     }
 
     #[test]
@@ -809,5 +1201,25 @@ mod tests {
         assert_eq!(person_room(&h, &presence, "Nobody"), None);
         assert_eq!(person_room(&h, &presence, ""), None);
         assert_eq!(person_room(&h, &presence, "   "), None);
+    }
+
+    #[test]
+    fn automation_targets_summaries_and_templates() {
+        let h = home();
+        let targets = automation_targets(&h);
+        assert!(targets.iter().all(|t| t.domain != "automation"));
+        assert!(targets.iter().any(|t| t.entity_id == "light.loft_fan_light"));
+        assert!(targets.iter().any(|t| t.entity_id == "fan.loft"));
+
+        let spec = automation_template("arrive_home", &h, &["Enoch".into()], &[], "Enoch");
+        assert_eq!(spec.name, "Arriving home");
+        assert_eq!(spec.conditions.len(), 1);
+        assert_eq!(spec.actions.len(), 3);
+        assert!(automation_when_summary(&spec, &h).contains("arrives home"));
+        assert!(automation_if_summary(&spec, &h).contains("After sunset"));
+        assert!(automation_then_summary(&spec, &h).contains("Wait 10 min"));
+
+        let off = automation_template("room_light_off", &h, &["Enoch".into()], &[], "Enoch");
+        assert!(off.conditions.iter().any(|c| matches!(c, AutomationCondition::RoomEmpty { .. })));
     }
 }

@@ -1,10 +1,11 @@
 import { AboutSlint, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
+import { AutomationCardItem, AutomationEditorModal, AutomationsView, DraftListItem } from "automations.slint";
 import { ExchangeItem, MicButton, VoicePanel } from "voice.slint";
 import { Icons, VectorIcon } from "icons.slint";
 import { Theme } from "theme.slint";
 import { ActionButton, ChangeItem, DebugEventItem, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
 
-export { ChangeItem, DebugEventItem, DeviceItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
+export { AutomationCardItem, ChangeItem, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
 
 // "These two look like one device", with the answer buttons.
 // First "is it one thing?", then which name to keep.
@@ -1566,6 +1567,65 @@ export component AppWindow inherits Window {
     in-out property <int> room-menu-merge-into;
     in-out property <string> room-menu-merge-name;
 
+    // Automations view & editor wizard (room-id == -1).
+    in property <string> automations-note;
+    in property <bool> automations-ha-configured;
+    in property <[AutomationCardItem]> arbitrator-automations;
+    in property <[AutomationCardItem]> legacy-automations;
+    in property <[AutomationCardItem]> ha-automations;
+    in-out property <bool> auto-editor-open;
+    in property <bool> auto-editor-editing;
+    in-out property <string> auto-editor-error;
+    in-out property <string> auto-draft-name;
+    in-out property <string> auto-draft-description;
+    in property <[string]> auto-trigger-kinds;
+    in-out property <int> auto-trigger-kind-index;
+    in property <[string]> auto-presence-people;
+    in-out property <int> auto-trigger-person-index;
+    in property <[string]> auto-ha-people;
+    in-out property <int> auto-trigger-ha-person-index;
+    in property <[string]> auto-room-names;
+    in-out property <int> auto-trigger-room-index;
+    in-out property <string> auto-trigger-time;
+    in property <[string]> auto-sun-events;
+    in-out property <int> auto-trigger-sun-index;
+    in-out property <string> auto-trigger-offset-min;
+    in-out property <string> auto-trigger-for-s;
+    in property <[string]> auto-state-target-names;
+    in-out property <int> auto-trigger-state-target-index;
+    in-out property <string> auto-trigger-state-to;
+    in property <[DraftListItem]> auto-draft-conditions;
+    in property <[string]> auto-cond-kinds;
+    in-out property <int> auto-cond-kind-index;
+    in-out property <int> auto-cond-room-index;
+    in-out property <string> auto-cond-after;
+    in-out property <string> auto-cond-before;
+    in-out property <int> auto-cond-state-target-index;
+    in-out property <string> auto-cond-state-value;
+    in property <[DraftListItem]> auto-draft-actions;
+    in-out property <bool> auto-action-is-delay;
+    in property <[string]> auto-action-target-names;
+    in-out property <int> auto-action-target-index;
+    in property <[string]> auto-action-choices;
+    in-out property <int> auto-action-choice-index;
+    in property <bool> auto-action-needs-value;
+    in-out property <string> auto-action-value;
+    in-out property <string> auto-action-delay-s;
+
+    callback open-new-automation(string);
+    callback open-edit-automation(string);
+    callback apply-automation-template(string);
+    callback auto-add-condition();
+    callback auto-remove-condition(int);
+    callback auto-action-target-changed(int);
+    callback auto-action-choice-changed(int);
+    callback auto-add-action();
+    callback auto-remove-action(int);
+    callback save-automation();
+    callback delete-automation(string);
+    callback toggle-automation(string, bool);
+    callback run-automation(string);
+
     // Phones and narrow windows get room chips, a stacked device list, and a
     // bottom navigation bar; wider windows get a room sidebar beside the grid.
     out property <bool> narrow: self.width < 640px;
@@ -1914,7 +1974,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if dup-shown: HorizontalLayout {
+                if dup-shown && root.room-id != -1: HorizontalLayout {
                     padding-left: Theme.gap;
                     padding-right: Theme.gap;
                     DuplicateBanner {
@@ -1929,7 +1989,22 @@ export component AppWindow inherits Window {
                         different => { root.dismiss(root.dup-keep, root.dup-from); }
                     }
                 }
-                DeviceGrid {
+                if root.room-id == -1: AutomationsView {
+                    vertical-stretch: 1;
+                    narrow: true;
+                    busy: root.busy;
+                    note: root.automations-note;
+                    ha-configured: root.automations-ha-configured;
+                    arbitrator-items: root.arbitrator-automations;
+                    legacy-items: root.legacy-automations;
+                    ha-items: root.ha-automations;
+                    open-new(t) => { root.open-new-automation(t); }
+                    edit-item(id) => { root.open-edit-automation(id); }
+                    remove-item(id) => { root.delete-automation(id); }
+                    toggle-item(id, on) => { root.toggle-automation(id, on); }
+                    run-item(id) => { root.run-automation(id); }
+                }
+                if root.room-id != -1: DeviceGrid {
                     vertical-stretch: 1;
                     narrow: true;
                     devices: root.devices;
@@ -2061,7 +2136,7 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if dup-shown: HorizontalLayout {
+                    if dup-shown && root.room-id != -1: HorizontalLayout {
                         padding-left: Theme.gap;
                         padding-right: Theme.gap;
                         padding-top: 6px;
@@ -2077,7 +2152,22 @@ export component AppWindow inherits Window {
                             different => { root.dismiss(root.dup-keep, root.dup-from); }
                         }
                     }
-                    DeviceGrid {
+                    if root.room-id == -1: AutomationsView {
+                        vertical-stretch: 1;
+                        narrow: false;
+                        busy: root.busy;
+                        note: root.automations-note;
+                        ha-configured: root.automations-ha-configured;
+                        arbitrator-items: root.arbitrator-automations;
+                        legacy-items: root.legacy-automations;
+                        ha-items: root.ha-automations;
+                        open-new(t) => { root.open-new-automation(t); }
+                        edit-item(id) => { root.open-edit-automation(id); }
+                        remove-item(id) => { root.delete-automation(id); }
+                        toggle-item(id, on) => { root.toggle-automation(id, on); }
+                        run-item(id) => { root.run-automation(id); }
+                    }
+                    if root.room-id != -1: DeviceGrid {
                         vertical-stretch: 1;
                         narrow: false;
                         devices: root.devices;
@@ -2506,5 +2596,58 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    if auto-editor-open: AutomationEditorModal {
+        narrow: root.narrow;
+        busy: root.busy;
+        editing: root.auto-editor-editing;
+        error-text: root.auto-editor-error;
+        inset-top: root.inset-top;
+        inset-bottom: root.inset-bottom;
+        draft-name <=> root.auto-draft-name;
+        draft-description <=> root.auto-draft-description;
+        trigger-kinds: root.auto-trigger-kinds;
+        trigger-kind-index <=> root.auto-trigger-kind-index;
+        presence-people: root.auto-presence-people;
+        trigger-person-index <=> root.auto-trigger-person-index;
+        ha-people: root.auto-ha-people;
+        trigger-ha-person-index <=> root.auto-trigger-ha-person-index;
+        room-names: root.auto-room-names;
+        trigger-room-index <=> root.auto-trigger-room-index;
+        trigger-time <=> root.auto-trigger-time;
+        sun-events: root.auto-sun-events;
+        trigger-sun-index <=> root.auto-trigger-sun-index;
+        trigger-offset-min <=> root.auto-trigger-offset-min;
+        trigger-for-s <=> root.auto-trigger-for-s;
+        state-target-names: root.auto-state-target-names;
+        trigger-state-target-index <=> root.auto-trigger-state-target-index;
+        trigger-state-to <=> root.auto-trigger-state-to;
+        draft-conditions: root.auto-draft-conditions;
+        cond-kinds: root.auto-cond-kinds;
+        cond-kind-index <=> root.auto-cond-kind-index;
+        cond-room-index <=> root.auto-cond-room-index;
+        cond-after <=> root.auto-cond-after;
+        cond-before <=> root.auto-cond-before;
+        cond-state-target-index <=> root.auto-cond-state-target-index;
+        cond-state-value <=> root.auto-cond-state-value;
+        draft-actions: root.auto-draft-actions;
+        action-is-delay <=> root.auto-action-is-delay;
+        action-target-names: root.auto-action-target-names;
+        action-target-index <=> root.auto-action-target-index;
+        action-choices: root.auto-action-choices;
+        action-choice-index <=> root.auto-action-choice-index;
+        action-needs-value: root.auto-action-needs-value;
+        action-value <=> root.auto-action-value;
+        action-delay-s <=> root.auto-action-delay-s;
+        close => { root.auto-editor-open = false; }
+        apply-template(t) => { root.apply-automation-template(t); }
+        add-condition => { root.auto-add-condition(); }
+        remove-condition(i) => { root.auto-remove-condition(i); }
+        action-target-changed(i) => { root.auto-action-target-changed(i); }
+        action-choice-changed(i) => { root.auto-action-choice-changed(i); }
+        add-action => { root.auto-add-action(); }
+        remove-action(i) => { root.auto-remove-action(i); }
+        save => { root.save-automation(); }
     }
 }
