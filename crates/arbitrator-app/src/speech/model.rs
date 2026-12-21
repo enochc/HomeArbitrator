@@ -38,30 +38,36 @@ pub fn download(progress: impl Fn(u64, u64)) -> Result<PathBuf, String> {
     let res = agent.get(URL).call().map_err(|e| format!("GET {URL}: {e}"))?;
     let total: u64 = res.header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
     let part = path.with_extension("bin.part");
-    let mut file = std::fs::File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
-    let mut reader = res.into_reader();
-    let mut buf = vec![0u8; 64 * 1024];
-    let (mut done, mut reported) = (0u64, 0u64);
-    progress(0, total);
-    loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("download: {e}"))?;
-        if n == 0 {
-            break;
+    let download_result = (|| -> Result<(), String> {
+        let mut file = std::fs::File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
+        let mut reader = res.into_reader();
+        let mut buf = vec![0u8; 64 * 1024];
+        let (mut done, mut reported) = (0u64, 0u64);
+        progress(0, total);
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| format!("download: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(|e| format!("write: {e}"))?;
+            done += n as u64;
+            if done - reported >= 1 << 20 {
+                reported = done;
+                progress(done, total);
+            }
         }
-        file.write_all(&buf[..n]).map_err(|e| format!("write: {e}"))?;
-        done += n as u64;
-        if done - reported >= 1 << 20 {
-            reported = done;
-            progress(done, total);
+        file.flush().map_err(|e| format!("write: {e}"))?;
+        drop(file);
+        if total > 0 && done != total {
+            return Err(format!("download stopped at {done} of {total} bytes"));
         }
-    }
-    file.flush().map_err(|e| format!("write: {e}"))?;
-    drop(file);
-    if total > 0 && done != total {
+        std::fs::rename(&part, &path).map_err(|e| format!("rename: {e}"))?;
+        progress(done, total);
+        Ok(())
+    })();
+    if download_result.is_err() {
         let _ = std::fs::remove_file(&part);
-        return Err(format!("download stopped at {done} of {total} bytes"));
     }
-    std::fs::rename(&part, &path).map_err(|e| format!("rename: {e}"))?;
-    progress(done, total);
+    download_result?;
     Ok(path)
 }

@@ -190,11 +190,7 @@ impl PresenceTelemetry {
             let prev_scanners: HashMap<&str, _> = prev.scanners.iter().map(|s| (s.room.as_str(), s)).collect();
             for s in &next.scanners {
                 if let Some(old) = prev_scanners.get(s.room.as_str()) {
-                    let reports_delta = if s.reports >= old.reports {
-                        s.reports - old.reports
-                    } else {
-                        0
-                    };
+                    let reports_delta = s.reports.saturating_sub(old.reports);
                     let rssi_delta = Some(s.rssi - old.rssi).filter(|d| d.abs() >= 0.05);
                     self.scanner_deltas.insert(
                         s.room.clone(),

@@ -1,0 +1,148 @@
+# Home Arbitrator Changes
+
+Running log of recent fixes, optimizations, and UX changes so both the owner
+and future AI assistants picking up this repo can quickly see what changed and
+why. For the overall design and current state, see
+[Home_Arbitrator.md](Home_Arbitrator.md).
+
+## 2026-12-20: App review, fixes, optimizations, and UX redesign
+
+### Phase 1: Code review fixes and optimizations
+
+**Android JNI lifecycle and Kotlin shell**
+- `crates/arbitrator-app/src/android.rs`: Replaced `OnceLock<AndroidApp>` with
+  `Mutex<Option<AndroidApp>>` plus a drop guard in `android_main`, so recreating
+  `MainActivity` updates the stored handle instead of keeping a dead pointer.
+  `with_activity()` clones the handle and drops the lock before invoking JNI to
+  prevent re-entrant deadlocks. Switched `files_dir()` to `OnceLock<PathBuf>` so
+  a transient early `None` does not poison the cache.
+- `android/app/src/main/java/com/enoch/arbitrator/BleBeaconService.kt`:
+  Serialized `BleBeacon.register()` on a single-thread executor so rapid name
+  changes execute in order. Marshaled `NetworkCallback` state updates and the
+  `awayJob` mutation of `wasOnHomeWifi` onto the main thread with a `destroyed`
+  guard, and removed the duplicate `registerWifiWatch()` call in `onCreate()`.
+- `android/app/src/main/java/com/enoch/arbitrator/MotionWatcher.kt`: Switched
+  walking/still timestamps from `System.currentTimeMillis()` to monotonic
+  `SystemClock.elapsedRealtime()`.
+- `android/app/src/main/java/com/enoch/arbitrator/Speech.kt`: Dispatched
+  `UtteranceProgressListener` cleanup (`doneSpeaking()`) onto the main thread,
+  called `doneSpeaking()` during `shutdown()` to restore media volume and
+  abandon audio focus, and called `recognizer?.cancel()` on
+  `ERROR_RECOGNIZER_BUSY` so retries recover.
+- `android/app/src/main/java/com/enoch/arbitrator/PresenceApi.kt`: Drained and
+  closed the HTTP response/error stream in `post()` so `HttpURLConnection` can
+  reuse keep-alive connections cleanly.
+
+**Rust state, speech, and performance**
+- `crates/arbitrator-app/src/view.rs`: Extracted `status_and_active()` and
+  `is_active()`. Updated `floors()` to count devices/active state in a single
+  pass over visible devices and compute `can_up`/`can_down` once from
+  `floor_order()` instead of building full `Tile` structs and calling
+  `move_floor()` twice per floor.
+- `crates/arbitrator-app/src/debug.rs`: Replaced manual checked subtraction with
+  `s.reports.saturating_sub(old.reports)` to fix the Clippy
+  `implicit_saturating_sub` warning.
+- `crates/arbitrator-app/src/speech/desktop.rs`: Passed the input device's
+  sample rate into `input()` so high-rate microphones (96/192 kHz) are capped at
+  30 s of actual rate instead of 48 kHz * 30 s. Cached `default_voice` and
+  `last_voice` on `Speaker` to avoid re-enumerating voices on every utterance
+  and to properly restore the default voice when switching back to "System
+  default".
+- `crates/arbitrator-app/src/speech/model.rs`: Cleaned up `.bin.part` on any
+  I/O error during model download, not only length mismatches.
+- `crates/arbitrator-app/src/worker.rs`: Extracted `emit_presence()` to remove
+  duplicated presence timing blocks. Added `changed: bool` to `Event::Voice`
+  when a voice reply carried out an action (`r.ok && !r.action.is_empty()`).
+- `crates/arbitrator-app/src/lib.rs`:
+  - Cached `last_by_room` in `Screen` so live presence polls skip rebuilding
+    the `floors` model when nobody changed rooms.
+  - Added `close_settings_on_home` so "Find new devices" and unhiding a device
+    do not close Settings (only saving connection settings closes it).
+  - Reloaded the home (single ETag-backed fetch) after a voice command reports
+    `changed: true`.
+  - Debounced `person_name` and `home_ssid` text saves (400 ms), skipped no-op
+    saves, updated `my_room` immediately when `person_name` changes, and flushed
+    pending saves when Settings closes or the app exits.
+  - Added `ThreadLocalGuard` to clear thread-locals when `run()` returns.
+- `crates/arbitrator-app/examples/screenshot.rs`: Added `..Default::default()`
+  to the `Screen` literal.
+
+**Functional Slint UI fixes**
+- `crates/arbitrator-app/ui/widgets.slint`: Clamped negative values in
+  `Labels.ago()`, aligned the fan-light slider's `enabled` state with its
+  switch (`!busy`), added bottom scroll clearance for the desktop floating mic
+  button, and added an empty-room message in `DeviceGrid`.
+- `crates/arbitrator-app/ui/app.slint`: Wired `busy`, `here`, `forget`, and
+  `rename` into `DebugPanel` (fixing dead `PersonCard` buttons there). Clamped
+  device menu modal height and wrapped `menu-mates` in a bounded `Flickable`.
+  Added Enter-to-save on server URL/token fields and wired `prefs-text-changed`
+  and `settings-closed`.
+
+### Phase 2: UX and visual redesign ("Warm Modern Smart-Home Dark")
+
+- **Design system (`crates/arbitrator-app/ui/theme.slint`)**: Replaced the cool
+  slate palette with deep obsidian/charcoal surfaces (`#0b0d12`, `#10131a`,
+  `#161a23`), subtle warm amber-tinted active card surfaces (`#241f18` with
+  `#f5a623` accent), clean sky-blue navigation/presence accents (`#5ea8ff`),
+  emerald live status (`#34d399`), and dark violet LLM card surfaces
+  (`#1d1a2e` / `#2c2448`) for readable contrast.
+- **Vector icon set (`crates/arbitrator-app/ui/icons.slint`)**: Added 24x24
+  SVG `Path` icons (`Icons`), `VectorIcon` (using `tint` instead of deprecated
+  `Rectangle.color`), and `DeviceBadge` so every device kind (light, fan,
+  thermostat, blinds, garage door, lock/unlock, scene, automation, sensor) and
+  navigation item renders crisply without font glyph fallbacks.
+- **Custom controls and redesigned tiles (`crates/arbitrator-app/ui/widgets.slint`)**:
+  - Replaced stock cyan/greenish `fluent-dark` `Button`, `Switch`, and `Slider`
+    controls with custom `ActionButton`, `IconButton`, `ToggleSwitch`, and
+    `DimmerSlider` components matching the app palette.
+  - Note on Slint bindings: `ToggleSwitch` and `DimmerSlider` expose a
+    `controlled` property. Use `controlled: true` with one-way bindings (e.g.
+    device tiles) so clicks/drags only emit callbacks without breaking reactive
+    bindings; use `controlled: false` with two-way bindings (e.g. Settings).
+  - Kept `ActionButton` and `IconButton` at `horizontal-stretch: 0` and
+    `max-width: self.min-width` so `HorizontalLayout`s never stretch pills.
+  - Redesigned `DeviceTile` with `DeviceBadge`, amber active glow/border, hero
+    values for thermostats (`20.5°` with circular `−` / `+` steppers) and
+    sensors (`21.4 °C`), warm dimmer sliders, white/hue swatch separator, and
+    clean divider bars for built-in fan/garage lights.
+  - Made `DeviceGrid` adaptive: natural-height vertical card stack on narrow
+    phones (`narrow: true`), multi-column fixed-height grid on desktop with
+    bottom clearance for the floating mic button.
+  - Upgraded `RoomRow` (left active indicator bar + amber count pill),
+    `RoomChip`, and `PersonCard`.
+- **Talk screen (`crates/arbitrator-app/ui/voice.slint`)**: Fixed low-contrast
+  red/muted text on violet LLM cards, replaced the missing `✦` glyph with
+  `Icons.sparkle`, updated `MicButton` colors, wrapped the command input bar in
+  a card, and switched to `ActionButton`.
+- **Navigation, Settings, Debug, and Modals (`crates/arbitrator-app/ui/app.slint`)**:
+  - Desktop (`>= 640px`): clean `Header` with vertically centered icon/text
+    controls, `236px` room sidebar with chevron floor arrows, room header with
+    presence pill and `Edit room`, floating `MicButton`, and centered `People`
+    modal.
+  - Phone (`< 640px`): uncluttered `Header` (title, room subtitle, Refresh and
+    Settings icon buttons), pinned `Edit room` button next to scrollable room
+    chips, full-bleed `PeopleContent` view, and a 4-tab `BottomNav` bar (`Home`,
+    `People` with count badge, `Talk`, `Debug` with live dot) blending into
+    Android `safe-area-insets.bottom`.
+  - Settings: centered `max-width: 660px` grouped `SettingsCard` sections with
+    subtle dividers, Whisper download progress bar, and a compact dark-bordered
+    `AboutSlint` card.
+  - Modals: close buttons, section dividers, chevron icons, destructive
+    confirmations in coral-red, and subtle drop shadows.
+  - Resolved both Slint compiler warnings (`narrow` binding loop via explicit
+    root `VerticalLayout` bounds, and `padding-bottom` on `Text`).
+
+### Standing conventions and verification commands
+
+- Never use em dashes in code comments, docs, or UI strings.
+- Never commit real IP addresses, hostnames, or port numbers.
+- Keep every user-visible Slint string wrapped in `@tr(...)`.
+- Keep `AboutSlint` in Settings.
+- Keep network traffic minimal: pull on open and manual refresh only (People
+  and Debug panels are the only views that refresh on an interval while open).
+- Useful commands:
+  - `cargo clippy -p arbitrator-app --all-targets`
+  - `cargo test -p arbitrator-app --lib`
+  - `cargo run -p arbitrator-app --example screenshot -- target/shots`
+  - `ANDROID_HOME=<sdk> ANDROID_NDK_HOME=<sdk>/ndk/29.0.13846066 JAVA_HOME=<jdk> cargo ndk -t arm64-v8a --platform 28 check -p arbitrator-app --lib --release`
+  - `cd android && JAVA_HOME=<jdk> ./gradlew :app:compileDebugKotlin -x cargoBuild --offline`

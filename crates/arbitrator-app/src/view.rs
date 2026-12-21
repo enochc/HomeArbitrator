@@ -115,14 +115,53 @@ fn visible(home: &Home) -> impl Iterator<Item = &Device> {
     home.devices.iter().filter(|d| !d.hidden)
 }
 
+/// Compute the status code and whether the entity counts as "active" (on,
+/// open, opening, unlocked, or heating/cooling climate).
+fn status_and_active(e: &Entity) -> (&'static str, bool) {
+    let can = |a: &str| e.actions.iter().any(|x| x == a);
+    let can_run = (matches!(e.domain.as_str(), "scene" | "script") && can("turn_on"))
+        || (e.domain == "automation" && can("trigger"));
+    let raw = e.state.as_ref().map(|s| s.value.as_str()).unwrap_or("unknown");
+    let status = match (e.domain.as_str(), raw) {
+        (_, "unavailable") => "unavailable",
+        (_, "unknown") if !can_run => "unknown",
+        ("scene" | "script", _) => "scene",
+        ("climate", _) => "climate",
+        ("cover", "open") => "open",
+        ("cover", "closed") => "closed",
+        ("cover", "opening") => "opening",
+        ("cover", "closing") => "closing",
+        ("lock", "locked") => "locked",
+        ("lock", "unlocked") => "unlocked",
+        (_, "on") => "on",
+        (_, "off") => "off",
+        _ => "value",
+    };
+    let active = matches!(status, "on" | "open" | "opening" | "unlocked")
+        || (status == "climate" && !matches!(raw, "off" | "unavailable"));
+    (status, active)
+}
+
+fn is_active(d: &Device) -> bool {
+    main_entity(d).is_some_and(|e| status_and_active(e).1)
+}
+
 /// Rooms of one house grouped by floor, top floor first (highest level, as
 /// people picture a house; floors with no level after, in the server's
 /// order). Rooms on no floor come after, then devices with no room, then
 /// automations, scripts and scenes in a section of their own.
 pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
+    let mut counts: HashMap<i64, (usize, usize)> = HashMap::new();
+    for d in visible(home) {
+        let entry = counts.entry(group(d)).or_insert((0, 0));
+        entry.0 += 1;
+        if is_active(d) {
+            entry.1 += 1;
+        }
+    }
     let room_view = |id: i64, name: &str| {
-        let tiles: Vec<Tile> = visible(home).filter(|d| group(d) == id).map(tile).collect();
-        RoomView { id, name: name.to_string(), devices: tiles.len(), active: tiles.iter().filter(|t| t.on).count() }
+        let (devices, active) = counts.get(&id).copied().unwrap_or((0, 0));
+        RoomView { id, name: name.to_string(), devices, active }
     };
     let rooms_on = |floor: Option<i64>| {
         let mut rooms: Vec<RoomView> = home
@@ -135,24 +174,35 @@ pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
         rooms
     };
 
+    let order = floor_order(home, house);
+    let n = order.len();
+    let move_flags: HashMap<i64, (bool, bool)> = order
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.id, (i + 1 < n, i > 0)))
+        .collect();
+
     let mut house_floors: Vec<&arbitrator_api::Floor> = home.floors.iter().filter(|f| f.house_id == house).collect();
     house_floors.sort_by_key(|f| (f.level.is_none(), std::cmp::Reverse(f.level.unwrap_or(0))));
     let mut out: Vec<FloorView> = house_floors
         .into_iter()
-        .map(|f| FloorView {
-            id: Some(f.id),
-            name: f.name.clone(),
-            routines: false,
-            can_up: !move_floor(home, f.id, true).is_empty(),
-            can_down: !move_floor(home, f.id, false).is_empty(),
-            rooms: rooms_on(Some(f.id)),
+        .map(|f| {
+            let (can_up, can_down) = move_flags.get(&f.id).copied().unwrap_or((false, false));
+            FloorView {
+                id: Some(f.id),
+                name: f.name.clone(),
+                routines: false,
+                can_up,
+                can_down,
+                rooms: rooms_on(Some(f.id)),
+            }
         })
         .filter(|f| !f.rooms.is_empty())
         .collect();
     let mut loose = rooms_on(None);
     // Devices with no room belong to no house yet; show them with the first.
     let first_house = home.houses.first().map(|h| h.id).unwrap_or(1);
-    let has = |id: i64| house == first_house && visible(home).any(|d| group(d) == id);
+    let has = |id: i64| house == first_house && counts.get(&id).is_some_and(|c| c.0 > 0);
     if has(NO_ROOM) {
         loose.push(room_view(NO_ROOM, ""));
     }
@@ -307,19 +357,9 @@ pub fn tile(d: &Device) -> Tile {
     t.can_run = (matches!(e.domain.as_str(), "scene" | "script") && can("turn_on"))
         || (e.domain == "automation" && can("trigger"));
 
-    t.status = match (e.domain.as_str(), raw) {
-        (_, "unavailable") => "unavailable",
-        (_, "unknown") if !t.can_run => "unknown",
-        ("scene" | "script", _) => "scene",
-        ("climate", _) => "climate",
-        ("cover", s @ ("open" | "closed" | "opening" | "closing")) => s,
-        ("lock", s @ ("locked" | "unlocked")) => s,
-        (_, s @ ("on" | "off")) => s,
-        _ => "value",
-    }
-    .to_string();
-    t.on = matches!(t.status.as_str(), "on" | "open" | "opening" | "unlocked")
-        || (t.status == "climate" && !matches!(raw, "off" | "unavailable"));
+    let (status, active) = status_and_active(e);
+    t.status = status.to_string();
+    t.on = active;
 
     match e.domain.as_str() {
         "light" => {

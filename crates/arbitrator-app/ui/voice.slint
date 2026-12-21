@@ -1,8 +1,10 @@
 // Push-to-talk: the mic button, the conversation, and the typed box.
 // The same screen on desktop and phone; only how speech gets in differs.
 
-import { Button, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
+import { LineEdit, ScrollView, Spinner } from "std-widgets.slint";
+import { Icons, VectorIcon } from "icons.slint";
 import { Theme } from "theme.slint";
+import { ActionButton } from "widgets.slint";
 
 export struct ExchangeItem {
     you: string,
@@ -23,36 +25,38 @@ export component MicButton inherits Rectangle {
 
     property <bool> listening: root.phase == "listening";
     property <bool> working: root.phase == "transcribing" || root.phase == "thinking" || root.phase == "refreshing";
-    property <color> accent: root.listening ? #f87171 : root.working ? #fcd34d : #67e8f9;
+    property <color> halo-accent: root.listening ? Theme.danger : root.working ? Theme.active : Theme.accent;
 
-    width: 168px;
+    width: 164px;
     height: self.width;
 
     // Halo: grows with the voice while listening.
     halo := Rectangle {
         property <float> grow: root.listening ? 1 + root.level * 0.22 : 1;
-        width: root.width * 0.95 * self.grow;
+        width: root.width * 0.96 * self.grow;
         height: self.width;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         border-radius: self.width / 2;
-        background: root.accent.with-alpha(root.listening ? 0.24 : 0.12);
+        background: root.halo-accent.with-alpha(root.listening ? 0.22 : 0.12);
         border-width: 1.5px;
-        border-color: root.accent.with-alpha(root.listening ? 0.7 : 0.35);
+        border-color: root.halo-accent.with-alpha(root.listening ? 0.65 : 0.35);
         animate width { duration: 90ms; }
     }
 
     face := Rectangle {
-        width: root.width * 0.81;
+        width: root.width * 0.80;
         height: self.width;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         border-radius: self.width / 2;
-        background: @linear-gradient(135deg, #2e1065 0%, #3730a3 50%, #0e7490 100%);
+        background: root.listening
+            ? @linear-gradient(135deg, #7f1d1d 0%, #b91c1c 50%, #f87171 100%)
+            : @linear-gradient(135deg, #1e1b4b 0%, #312e81 48%, #0284c7 100%);
         border-width: 1.5px;
-        border-color: #67e8f9.with-alpha(touch.has-hover && root.enabled ? 0.9 : 0.55);
-        drop-shadow-blur: 10px;
-        drop-shadow-color: #00000080;
+        border-color: root.halo-accent.with-alpha(touch.has-hover && root.enabled ? 0.9 : 0.55);
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000090;
         opacity: root.enabled ? 1 : 0.6;
 
         Rectangle {
@@ -61,18 +65,13 @@ export component MicButton inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: self.width / 2;
-            background: #ffffff12;
+            background: #ffffff14;
         }
 
-        if !root.working: Path {
-            width: parent.width * 0.42;
-            height: self.width;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            viewbox-width: 24;
-            viewbox-height: 24;
-            fill: white;
-            commands: "M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z";
+        if !root.working: VectorIcon {
+            icon-size: parent.width * 0.42;
+            tint: #ffffff;
+            commands: Icons.mic;
         }
         if root.working: Spinner {
             indeterminate: true;
@@ -85,6 +84,7 @@ export component MicButton inherits Rectangle {
 
     touch := TouchArea {
         enabled: root.enabled && !root.working;
+        mouse-cursor: root.enabled && !root.working ? pointer : default;
         clicked => { root.clicked(); }
     }
 }
@@ -94,8 +94,8 @@ component ExchangeCard inherits Rectangle {
     in property <bool> can-retry;
     callback retry(string);
 
-    // A card the model answered arrives bright violet and fades to a light
-    // tint, so a reply that went to the model stands out as it lands.
+    // A card the model answered arrives with a stronger dark-violet tint and
+    // settles to a subtle one, keeping all text high contrast throughout.
     property <bool> settled: false;
     fade := Timer {
         interval: 60ms;
@@ -103,56 +103,73 @@ component ExchangeCard inherits Rectangle {
         triggered => { root.settled = true; }
     }
     background: !item.from-model ? Theme.surface
-        : root.settled ? Theme.model.mix(Theme.surface, 0.14)
-        : Theme.model.mix(Theme.surface, 0.6);
+        : root.settled ? Theme.model-surface
+        : Theme.model-flash;
     border-radius: Theme.radius;
-    border-width: item.from-model ? 1px : 0px;
-    border-color: Theme.model.with-alpha(root.settled ? 0.5 : 1.0);
-    animate background, border-color { duration: 1600ms; easing: ease-out; }
+    border-width: 1px;
+    border-color: item.from-model ? Theme.model.with-alpha(root.settled ? 0.45 : 0.9) : Theme.border;
+    animate background, border-color { duration: 1400ms; easing: ease-out; }
     VerticalLayout {
-        padding: 12px;
-        spacing: 4px;
+        padding: 14px;
+        spacing: 6px;
         if item.from-model: HorizontalLayout {
             alignment: start;
             Rectangle {
-                background: Theme.model.with-alpha(0.22);
+                background: Theme.model.with-alpha(0.18);
                 border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.model.with-alpha(0.32);
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 8px;
-                    padding-top: 2px;
-                    padding-bottom: 2px;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+                    spacing: 5px;
+                    VerticalLayout {
+                        alignment: center;
+                        VectorIcon {
+                            commands: Icons.sparkle;
+                            tint: Theme.model;
+                            icon-size: 12px;
+                        }
+                    }
                     Text {
-                        text: @tr("✦ Answered by the language model");
-                        color: Theme.model;
+                        text: @tr("Answered by the language model");
+                        color: #ddd6fe;
                         font-size: 11px;
                         font-weight: 600;
+                        vertical-alignment: center;
                     }
                 }
             }
         }
         if item.you != "": Text {
             text: @tr("You: {}", item.you);
-            color: Theme.text;
-            font-weight: 600;
+            color: Theme.text-secondary;
+            font-size: 13px;
+            font-weight: 500;
             wrap: word-wrap;
         }
         Text {
             text: item.reply;
-            color: item.ok ? Theme.text : Theme.danger;
+            color: item.ok ? Theme.text : (item.from-model ? #fca5a5 : Theme.danger);
             font-size: 15px;
+            font-weight: 500;
             wrap: word-wrap;
         }
         Text {
             text: item.detail;
-            color: Theme.muted;
+            color: item.from-model ? #b8b0d6 : Theme.muted;
             font-size: 11px;
             wrap: word-wrap;
         }
         if item.can-refresh && item.you != "" && root.can-retry: HorizontalLayout {
             alignment: start;
-            Button {
+            padding-top: 2px;
+            ActionButton {
                 text: @tr("Refresh devices and try again");
+                icon: Icons.refresh;
+                compact: true;
                 clicked => { root.retry(item.you); }
             }
         }
@@ -191,6 +208,7 @@ export component VoicePanel inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: center;
+                    padding-top: 6px;
                     MicButton {
                         phase: root.phase;
                         level: root.level;
@@ -202,38 +220,54 @@ export component VoicePanel inherits Rectangle {
                 }
 
                 Text {
-                    text: root.phase == "listening" ? (root.partial != "" ? root.partial : @tr("Listening… tap to stop"))
-                        : root.phase == "transcribing" ? @tr("Working out what you said…")
+                    text: root.phase == "listening" ? (root.partial != "" ? root.partial : @tr("Listening... tap to stop"))
+                        : root.phase == "transcribing" ? @tr("Working out what you said...")
                         : root.phase == "thinking" ? @tr("“{}” · thinking", root.partial)
-                        : root.phase == "refreshing" ? @tr("Refreshing devices…")
+                        : root.phase == "refreshing" ? @tr("Refreshing devices...")
                         : root.can-listen ? @tr("Tap to talk, or type below.") : root.speech-note;
-                    color: Theme.muted;
+                    color: root.phase == "listening" ? Theme.text : Theme.muted;
+                    font-size: 13px;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
 
                 if !root.can-listen && root.idle: HorizontalLayout {
                     alignment: center;
-                    Button {
+                    ActionButton {
                         text: @tr("Open Settings");
+                        icon: Icons.settings;
                         clicked => { root.open-settings(); }
                     }
                 }
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    typed := LineEdit {
-                        placeholder-text: @tr("Type a command, like “turn on the porch light”");
-                        enabled: root.idle;
-                        accepted(t) => {
-                            if t != "" { root.send(t); self.text = ""; }
+                Rectangle {
+                    background: Theme.surface;
+                    border-radius: Theme.radius;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    height: composer.preferred-height;
+                    composer := HorizontalLayout {
+                        padding: 8px;
+                        spacing: 8px;
+                        typed := LineEdit {
+                            horizontal-stretch: 1;
+                            placeholder-text: @tr("Type a command, like “lights on”");
+                            enabled: root.idle;
+                            accepted(t) => {
+                                if t != "" { root.send(t); self.text = ""; }
+                            }
                         }
-                    }
-                    Button {
-                        text: @tr("Send");
-                        primary: true;
-                        enabled: root.idle && typed.text != "";
-                        clicked => { root.send(typed.text); typed.text = ""; }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            ActionButton {
+                                text: @tr("Send");
+                                icon: Icons.send;
+                                variant: "primary";
+                                enabled: root.idle && typed.text != "";
+                                clicked => { root.send(typed.text); typed.text = ""; }
+                            }
+                        }
                     }
                 }
 

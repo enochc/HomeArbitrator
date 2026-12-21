@@ -159,7 +159,7 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
 
     private fun onMotion(source: String, eventNs: Long) {
         if (!running) return
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         lastMotionMs = now
         wakeLock?.let { runCatching { it.acquire(STILL_AFTER_MS + 5_000L) } }
         if (!moving) {
@@ -176,7 +176,7 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
         if (stillJob?.isActive != true) {
             stillJob = scope.launch(Dispatchers.Main) {
                 while (isActive) {
-                    val quietFor = System.currentTimeMillis() - lastMotionMs
+                    val quietFor = SystemClock.elapsedRealtime() - lastMotionMs
                     if (quietFor >= STILL_AFTER_MS) break
                     delay(STILL_AFTER_MS - quietFor)
                 }
@@ -198,7 +198,7 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
 
     /** Send the latest state; a newer state cancels an older one still retrying. */
     private fun send(state: Boolean?) {
-        lastSentMs = System.currentTimeMillis()
+        lastSentMs = SystemClock.elapsedRealtime()
         val climb = if (state != null && barometer != null) stairs.climbM() else null
         lastSentClimb = climb
         if (climb != null && moving) statusText = "Moving (%+.1f m)".format(climb)

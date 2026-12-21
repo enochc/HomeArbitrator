@@ -121,10 +121,10 @@ fn record(stop: &AtomicBool, emit: &impl Fn(SpeechEvent)) -> Result<Option<Vec<f
     let channels = config.channels() as usize;
     let buf = Arc::new(Mutex::new(Vec::<f32>::with_capacity(rate as usize * 10)));
     let stream = match config.sample_format() {
-        SampleFormat::F32 => input::<f32>(&device, &config.into(), channels, buf.clone()),
-        SampleFormat::I16 => input::<i16>(&device, &config.into(), channels, buf.clone()),
-        SampleFormat::I32 => input::<i32>(&device, &config.into(), channels, buf.clone()),
-        SampleFormat::U16 => input::<u16>(&device, &config.into(), channels, buf.clone()),
+        SampleFormat::F32 => input::<f32>(&device, &config.into(), channels, rate, buf.clone()),
+        SampleFormat::I16 => input::<i16>(&device, &config.into(), channels, rate, buf.clone()),
+        SampleFormat::I32 => input::<i32>(&device, &config.into(), channels, rate, buf.clone()),
+        SampleFormat::U16 => input::<u16>(&device, &config.into(), channels, rate, buf.clone()),
         other => {
             log::warn!("microphone sample format {other} isn't handled");
             return Err("mic_failed");
@@ -172,6 +172,7 @@ fn input<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     channels: usize,
+    rate: u32,
     buf: Arc<Mutex<Vec<f32>>>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
@@ -179,12 +180,13 @@ where
     f32: FromSample<T>,
 {
     let channels = channels.max(1);
+    let max_samples = 30 * (rate.max(RATE) as usize);
     device.build_input_stream::<T, _, _>(
         *config,
         move |data: &[T], _| {
             let mut b = buf.lock().unwrap_or_else(|p| p.into_inner());
             // Cap at 30 s so a stuck stop can never grow without bound.
-            if b.len() > 30 * 48_000 {
+            if b.len() > max_samples {
                 return;
             }
             for frame in data.chunks(channels) {
@@ -320,6 +322,8 @@ fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
 /// thread; speaking returns at once.
 pub struct Speaker {
     tts: Option<tts::Tts>,
+    default_voice: Option<tts::Voice>,
+    last_voice: String,
 }
 
 impl Default for Speaker {
@@ -331,7 +335,8 @@ impl Default for Speaker {
 impl Speaker {
     pub fn new() -> Self {
         let tts = tts::Tts::default().map_err(|e| log::warn!("no system voice: {e}")).ok();
-        Speaker { tts }
+        let default_voice = tts.as_ref().and_then(|t| t.voice().ok().flatten());
+        Speaker { tts, default_voice, last_voice: String::new() }
     }
 
     pub fn available(&self) -> bool {
@@ -358,10 +363,15 @@ impl Speaker {
     /// the default) at `volume` percent, cutting off anything still playing.
     pub fn speak(&mut self, text: &str, voice: &str, volume: u8) {
         let Some(tts) = &mut self.tts else { return };
-        if !voice.is_empty() {
-            if let Some(v) = tts.voices().unwrap_or_default().into_iter().find(|v| v.id() == voice) {
+        if voice != self.last_voice {
+            if voice.is_empty() {
+                if let Some(v) = &self.default_voice {
+                    let _ = tts.set_voice(v);
+                }
+            } else if let Some(v) = tts.voices().unwrap_or_default().into_iter().find(|v| v.id() == voice) {
                 let _ = tts.set_voice(&v);
             }
+            self.last_voice = voice.to_string();
         }
         if tts.supported_features().volume {
             let (lo, hi) = (tts.min_volume(), tts.max_volume());

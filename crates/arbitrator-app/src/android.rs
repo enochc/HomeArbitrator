@@ -16,7 +16,7 @@ use slint::android::AndroidApp;
 
 use crate::speech::SpeechEvent;
 
-static APP: OnceLock<AndroidApp> = OnceLock::new();
+static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
 /// Where speech news from Kotlin goes (set by `speech::Listener::spawn`).
 static SPEECH: Mutex<Option<SpeechSink>> = Mutex::new(None);
 
@@ -28,7 +28,14 @@ static LISTEN: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("arbitrator"));
-    let _ = APP.set(app.clone());
+    *APP.lock().unwrap_or_else(|p| p.into_inner()) = Some(app.clone());
+    struct AppGuard;
+    impl Drop for AppGuard {
+        fn drop(&mut self) {
+            *APP.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+    }
+    let _app_guard = AppGuard;
     // Look up the files folder now, while the activity is alive: once Android
     // destroys and rebuilds NativeActivity, internalDataPath is gone.
     let _ = files_dir();
@@ -49,24 +56,32 @@ fn android_main(app: AndroidApp) {
 /// settings with nowhere to go. Asked of the activity over JNI first, with
 /// `internal_data_path()` as the fallback.
 pub fn files_dir() -> Option<PathBuf> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let from_java = with_activity(|env, activity| {
-            let file = env.call_method(activity, "getFilesDir", "()Ljava/io/File;", &[])?.l()?;
-            let path = env.call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])?.l()?;
-            let path: String = env.get_string(&JString::from(path))?.into();
-            Ok(PathBuf::from(path))
-        });
-        let dir = from_java.or_else(|| APP.get().and_then(|a| a.internal_data_path()));
-        log::info!("settings folder: {dir:?}");
-        dir
-    })
-    .clone()
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(dir) = DIR.get() {
+        return Some(dir.clone());
+    }
+    let from_java = with_activity(|env, activity| {
+        let file = env.call_method(activity, "getFilesDir", "()Ljava/io/File;", &[])?.l()?;
+        let path = env.call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])?.l()?;
+        let path: String = env.get_string(&JString::from(path))?.into();
+        Ok(PathBuf::from(path))
+    });
+    let dir = from_java.or_else(|| {
+        APP.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|a| a.internal_data_path())
+    });
+    log::info!("settings folder: {dir:?}");
+    if let Some(ref d) = dir {
+        let _ = DIR.set(d.clone());
+    }
+    dir
 }
 
 /// Run `f` with a JNI environment and the activity object.
 fn with_activity<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {
-    let app = APP.get()?;
+    let app = APP.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
     // SAFETY: android-activity hands out the process's JavaVM and a global
     // reference to the activity, both valid for the activity's lifetime.
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut jni::sys::JavaVM) }.ok()?;

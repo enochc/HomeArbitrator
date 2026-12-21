@@ -73,6 +73,7 @@ fn main() {
         presence_note: String::new(),
         telemetry,
         debug_filter: "all".into(),
+        ..Default::default()
     };
     ui.set_live_active(true);
     ui.set_poll_interval_s(2);

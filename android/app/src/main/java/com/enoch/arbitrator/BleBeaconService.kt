@@ -26,7 +26,9 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -39,8 +41,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.Executors
 
 /**
  * Per-phone BLE beacon identity and service controller.
@@ -141,20 +145,22 @@ object BleBeacon {
         return out
     }
 
+    private val registerExecutor = Executors.newSingleThreadExecutor()
+
     /**
      * Tell the server this phone's beacon belongs to the person named in
-     * Settings, so the scanners' sightings carry a name. Off the main thread;
-     * does nothing without a name or a login.
+     * Settings, so the scanners' sightings carry a name. Runs in order off the
+     * main thread; does nothing without a name or a login.
      */
     fun register(context: Context) {
         val app = context.applicationContext
-        Thread {
+        registerExecutor.execute {
             val name = AppSettings.load(app).personName
             val api = PresenceApi.from(app)
-            if (name.isEmpty() || api == null) return@Thread
+            if (name.isEmpty() || api == null) return@execute
             runCatching { api.register(id(app), name) }
                 .onFailure { Log.w("ArbitratorBLE", "beacon register failed: ${it.message}") }
-        }.start()
+        }
     }
 
     /** Start, refresh, or stop the foreground advertiser to match saved settings and permissions. */
@@ -183,6 +189,8 @@ object BleBeacon {
  * blank), pausing automatically whenever on another network or away.
  */
 class BleBeaconService : Service() {
+    private val main = Handler(Looper.getMainLooper())
+    private var destroyed = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var advertiser: BluetoothLeAdvertiser? = null
     private var advertising = false
@@ -231,7 +239,6 @@ class BleBeaconService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        registerWifiWatch()
         ContextCompat.registerReceiver(
             this,
             btReceiver,
@@ -273,6 +280,8 @@ class BleBeaconService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+        main.removeCallbacksAndMessages(null)
         awayJob?.cancel()
         scope.cancel()
         stopAdvertising()
@@ -300,32 +309,58 @@ class BleBeaconService : Service() {
         val cb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BleBeacon.hasFineLocation(this)) {
             object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
                 override fun onAvailable(network: Network) {
-                    onWifi = true
-                    updateAdvertising()
+                    main.post {
+                        if (destroyed) return@post
+                        onWifi = true
+                        updateAdvertising()
+                    }
                 }
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    rememberWifiInfo(caps.transportInfo as? WifiInfo)
-                    updateAdvertising()
+                    val hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    val info = caps.transportInfo as? WifiInfo
+                    main.post {
+                        if (destroyed) return@post
+                        onWifi = hasWifi
+                        rememberWifiInfo(info)
+                        updateAdvertising()
+                    }
                 }
 
-                override fun onLost(network: Network) = handleLost(cm)
+                override fun onLost(network: Network) {
+                    main.post {
+                        if (destroyed) return@post
+                        handleLost(cm)
+                    }
+                }
             }
         } else {
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    onWifi = true
-                    updateAdvertising()
+                    main.post {
+                        if (destroyed) return@post
+                        onWifi = true
+                        updateAdvertising()
+                    }
                 }
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    rememberWifiInfo(caps.transportInfo as? WifiInfo)
-                    updateAdvertising()
+                    val hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    val info = caps.transportInfo as? WifiInfo
+                    main.post {
+                        if (destroyed) return@post
+                        onWifi = hasWifi
+                        rememberWifiInfo(info)
+                        updateAdvertising()
+                    }
                 }
 
-                override fun onLost(network: Network) = handleLost(cm)
+                override fun onLost(network: Network) {
+                    main.post {
+                        if (destroyed) return@post
+                        handleLost(cm)
+                    }
+                }
             }
         }
         val req = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
@@ -454,11 +489,14 @@ class BleBeaconService : Service() {
      */
     private fun scheduleAwayReportIfNeeded() {
         if (!wasOnHomeWifi || awayJob?.isActive == true) return
-        awayJob = scope.launch {
+        awayJob = scope.launch(Dispatchers.Main) {
             delay(90_000L)
+            if (destroyed) return@launch
             wasOnHomeWifi = false
-            runCatching { PresenceApi.from(this@BleBeaconService)?.away(BleBeacon.id(this@BleBeaconService)) }
-                .onFailure { Log.w(TAG, "away report failed: ${it.message}") }
+            withContext(Dispatchers.IO) {
+                runCatching { PresenceApi.from(this@BleBeaconService)?.away(BleBeacon.id(this@BleBeaconService)) }
+                    .onFailure { Log.w(TAG, "away report failed: ${it.message}") }
+            }
         }
     }
 

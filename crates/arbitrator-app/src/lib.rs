@@ -48,6 +48,13 @@ pub struct Screen {
     /// Live poll telemetry, per-poll deltas, and bounded debug event feed.
     pub telemetry: debug::PresenceTelemetry,
     pub debug_filter: String,
+    /// Cached room occupancy map so presence ticks skip rebuilding the floor
+    /// and room list when nobody changed rooms.
+    pub last_by_room: Option<std::collections::HashMap<i64, Vec<String>>>,
+    /// Whether the next `Event::Home` should close Settings (only after
+    /// saving connection settings, not when clicking "Find new devices" or
+    /// unhiding a device).
+    pub close_settings_on_home: bool,
 }
 
 impl Default for Screen {
@@ -61,6 +68,8 @@ impl Default for Screen {
             presence_note: String::new(),
             telemetry: debug::PresenceTelemetry::new(),
             debug_filter: "all".into(),
+            last_by_room: None,
+            close_settings_on_home: false,
         }
     }
 }
@@ -68,34 +77,41 @@ impl Default for Screen {
 impl Screen {
     /// Update only presence, scanner, and debug telemetry UI models without
     /// rebuilding device tiles or open device menus.
-    pub fn render_presence(&self, ui: &AppWindow) {
+    pub fn render_presence(&mut self, ui: &AppWindow) {
+        self.render_presence_inner(ui, false);
+    }
+
+    fn render_presence_inner(&mut self, ui: &AppWindow, force_floors: bool) {
         let by_room = match (&self.home, &self.presence) {
             (Some(home), Some(p)) => view::people_by_room(home, p),
             _ => Default::default(),
         };
         let here = |id: i64| by_room.get(&id).map(|n| n.join(", ")).unwrap_or_default();
         if let Some(home) = &self.home {
-            let house = view::current_house(home, self.house);
-            let floors = view::floors(home, house);
-            ui.set_floors(model(floors.iter().map(|f| FloorItem {
-                id: f.id.unwrap_or(0) as i32,
-                name: f.name.as_str().into(),
-                routines: f.routines,
-                can_up: f.can_up,
-                can_down: f.can_down,
-                rooms: model(f.rooms.iter().map(|r| RoomItem {
-                    id: r.id as i32,
-                    name: r.name.as_str().into(),
-                    devices: r.devices as i32,
-                    active: r.active as i32,
-                    people: here(r.id).into(),
-                })),
-            })));
+            if force_floors || self.last_by_room.as_ref() != Some(&by_room) {
+                let house = view::current_house(home, self.house);
+                let floors = view::floors(home, house);
+                ui.set_floors(model(floors.iter().map(|f| FloorItem {
+                    id: f.id.unwrap_or(0) as i32,
+                    name: f.name.as_str().into(),
+                    routines: f.routines,
+                    can_up: f.can_up,
+                    can_down: f.can_down,
+                    rooms: model(f.rooms.iter().map(|r| RoomItem {
+                        id: r.id as i32,
+                        name: r.name.as_str().into(),
+                        devices: r.devices as i32,
+                        active: r.active as i32,
+                        people: here(r.id).into(),
+                    })),
+                })));
+            }
             let room = self.room.unwrap_or(view::NO_ROOM);
             ui.set_room_people(here(room).into());
         } else {
             ui.set_room_people("".into());
         }
+        self.last_by_room = Some(by_room);
 
         let p = self.presence.as_ref();
         ui.set_people(model(
@@ -155,7 +171,7 @@ impl Screen {
     pub fn render(&mut self, ui: &AppWindow) {
         let Some(home) = &self.home else {
             ui.set_loaded(false);
-            self.render_presence(ui);
+            self.render_presence_inner(ui, true);
             return;
         };
         let house = view::current_house(home, self.house);
@@ -188,7 +204,7 @@ impl Screen {
         ui.set_hidden_devices(model(
             view::hidden(home).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
         ));
-        self.render_presence(ui);
+        self.render_presence_inner(ui, true);
         // Keep an open device menu current (a route change reloads the home).
         if ui.get_menu_open() {
             self.open_menu(ui, ui.get_menu_device() as i64);
@@ -354,6 +370,16 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }));
     SCREEN.with(|s| *s.borrow_mut() = Some(screen.clone()));
     WORKER.with(|w| *w.borrow_mut() = Some(worker.clone()));
+    struct ThreadLocalGuard;
+    impl Drop for ThreadLocalGuard {
+        fn drop(&mut self) {
+            SCREEN.with(|s| *s.borrow_mut() = None);
+            TALK.with(|t| *t.borrow_mut() = None);
+            WORKER.with(|w| *w.borrow_mut() = None);
+            TALK_START.with(|t| *t.borrow_mut() = None);
+        }
+    }
+    let _tl_guard = ThreadLocalGuard;
 
     let talk = Rc::new(Talk::new());
     talk.show_prefs(&ui);
@@ -383,7 +409,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.set_token(login.as_ref().map(|l| l.token.as_str()).unwrap_or("").into());
     match login {
         // Pull once on open; after that only when asked.
-        Some(l) => worker.send(Command::SetLogin(l)),
+        Some(l) => {
+            screen.borrow_mut().close_settings_on_home = true;
+            worker.send(Command::SetLogin(l));
+        }
         None => {
             ui.set_error_code("no_server".into());
             ui.set_settings_open(true);
@@ -684,13 +713,49 @@ pub fn run() -> Result<(), slint::PlatformError> {
             }
         }
     });
-    ui.on_prefs_changed({
-        let (ui_w, talk) = (ui.as_weak(), talk.clone());
+    let prefs_timer = Rc::new(slint::Timer::default());
+    let prefs_dirty = Rc::new(RefCell::new(false));
+    let flush_prefs = {
+        let (ui_w, talk, prefs_timer, prefs_dirty) =
+            (ui.as_weak(), talk.clone(), prefs_timer.clone(), prefs_dirty.clone());
         move || {
+            prefs_timer.stop();
+            if *prefs_dirty.borrow() {
+                *prefs_dirty.borrow_mut() = false;
+                if let Some(ui) = ui_w.upgrade() {
+                    talk.save_prefs(&ui);
+                }
+            }
+        }
+    };
+    ui.on_prefs_changed({
+        let (ui_w, talk, prefs_timer, prefs_dirty) =
+            (ui.as_weak(), talk.clone(), prefs_timer.clone(), prefs_dirty.clone());
+        move || {
+            prefs_timer.stop();
+            *prefs_dirty.borrow_mut() = false;
             if let Some(ui) = ui_w.upgrade() {
                 talk.save_prefs(&ui);
             }
         }
+    });
+    ui.on_prefs_text_changed({
+        let (ui_w, talk, prefs_timer, prefs_dirty) =
+            (ui.as_weak(), talk.clone(), prefs_timer.clone(), prefs_dirty.clone());
+        move || {
+            *prefs_dirty.borrow_mut() = true;
+            let (ui_w, talk, prefs_dirty) = (ui_w.clone(), talk.clone(), prefs_dirty.clone());
+            prefs_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(400), move || {
+                *prefs_dirty.borrow_mut() = false;
+                if let Some(ui) = ui_w.upgrade() {
+                    talk.save_prefs(&ui);
+                }
+            });
+        }
+    });
+    ui.on_settings_closed({
+        let flush_prefs = flush_prefs.clone();
+        move || flush_prefs()
     });
     ui.on_test_voice({
         let talk = talk.clone();
@@ -708,7 +773,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
 
     ui.on_save_settings({
-        let (ui, worker, stored) = (ui.as_weak(), worker.clone(), stored.clone());
+        let (ui, worker, stored, screen) = (ui.as_weak(), worker.clone(), stored.clone(), screen.clone());
         move |url, token| {
             let Some(ui) = ui.upgrade() else { return };
             let login = Login { url: url.trim().to_string(), token: token.trim().to_string() };
@@ -723,6 +788,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     *stored.borrow_mut() = Some(login.clone());
                 }
             }
+            screen.borrow_mut().close_settings_on_home = true;
             worker.send(Command::SetLogin(login));
         }
     });
@@ -777,7 +843,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
 
-    ui.run()
+    let res = ui.run();
+    flush_prefs();
+    res
 }
 
 /// Push-to-talk state that lives on the UI thread: settings, the system
@@ -828,20 +896,43 @@ impl Talk {
     }
 
     fn save_prefs(&self, ui: &AppWindow) {
+        let next = Prefs {
+            person_name: ui.get_person_name().trim().to_string(),
+            speak_replies: ui.get_speak_replies(),
+            listen_on_open: ui.get_listen_on_open(),
+            reply_volume: ui.get_reply_volume().round().clamp(0.0, 100.0) as u8,
+            voice: usize::try_from(ui.get_voice_index() - 1)
+                .ok()
+                .and_then(|i| self.voices.borrow().get(i).cloned())
+                .map(|v| v.id.clone())
+                .unwrap_or_default(),
+            ble_beacon: ui.get_ble_beacon(),
+            ble_fast: ui.get_ble_fast(),
+            home_ssid: ui.get_home_ssid().trim().to_string(),
+        };
         let mut p = self.prefs.borrow_mut();
-        p.person_name = ui.get_person_name().trim().to_string();
-        p.speak_replies = ui.get_speak_replies();
-        p.listen_on_open = ui.get_listen_on_open();
-        p.reply_volume = ui.get_reply_volume().round().clamp(0.0, 100.0) as u8;
-        p.voice = usize::try_from(ui.get_voice_index() - 1)
-            .ok()
-            .and_then(|i| self.voices.borrow().get(i).cloned())
-            .map(|v| v.id.clone())
-            .unwrap_or_default();
-        p.ble_beacon = ui.get_ble_beacon();
-        p.ble_fast = ui.get_ble_fast();
-        p.home_ssid = ui.get_home_ssid().trim().to_string();
-        if let Err(e) = p.save() {
+        if *p == next {
+            return;
+        }
+        let name_changed = p.person_name != next.person_name;
+        *p = next;
+        let save_res = p.save();
+        let person_name = p.person_name.clone();
+        drop(p);
+        if name_changed {
+            SCREEN.with(|s| {
+                if let Some(screen) = s.borrow().as_ref() {
+                    let my_room = screen
+                        .borrow()
+                        .presence
+                        .as_ref()
+                        .and_then(|pr| voice::room_for(pr, &person_name))
+                        .unwrap_or_default();
+                    ui.set_my_room(my_room.as_str().into());
+                }
+            });
+        }
+        if let Err(e) = save_res {
             ui.set_error_detail(e.into());
             ui.set_error_code("prefs_failed".into());
         }
@@ -938,11 +1029,18 @@ impl Talk {
     fn worker_event(&self, ui: &AppWindow, event: Event) {
         match event {
             Event::VoiceStatus(phase) => ui.set_voice_phase(phase.into()),
-            Event::Voice { cards, say } => {
+            Event::Voice { cards, say, changed } => {
                 cards.into_iter().for_each(|c| self.add(c));
                 ui.set_voice_phase("idle".into());
                 ui.set_voice_partial("".into());
                 self.say(&say, false);
+                if changed {
+                    WORKER.with(|w| {
+                        if let Some(w) = w.borrow().as_ref() {
+                            w.send(Command::Load);
+                        }
+                    });
+                }
             }
             _ => {}
         }
@@ -1027,8 +1125,11 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             screen.home = Some(*home);
             screen.duplicates = duplicates;
             screen.render(ui);
-            if ui.get_settings_open() && screen.home.is_some() {
-                ui.set_settings_open(false);
+            if screen.close_settings_on_home {
+                screen.close_settings_on_home = false;
+                if ui.get_settings_open() {
+                    ui.set_settings_open(false);
+                }
             }
         }
         Event::Unchanged => {}

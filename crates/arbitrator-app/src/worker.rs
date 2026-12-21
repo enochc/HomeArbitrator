@@ -79,8 +79,9 @@ pub enum Event {
     Error(String),
     /// The voice thread moved on to a slower step ("refreshing").
     VoiceStatus(&'static str),
-    /// A voice command finished: cards to add, newest last, and what to say.
-    Voice { cards: Vec<Exchange>, say: String },
+    /// A voice command finished: cards to add, newest last, what to say, and
+    /// whether the reply carried out an action (so devices should reload).
+    Voice { cards: Vec<Exchange>, say: String, changed: bool },
     /// Whether the model may answer any question; None when the server
     /// couldn't say.
     Gate(Option<bool>),
@@ -183,30 +184,15 @@ impl Worker {
                             None => Err(no_server()),
                         },
                         Command::SetPresenceRoom { beacon, room } => match &client {
-                            Some(c) => c.set_presence_room(&beacon, &room).map(|_| {
-                                let started = Instant::now();
-                                let result = c.presence().map_err(|e| (e.code, e.detail));
-                                let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-                                emit(Event::Presence { result, latency_ms });
-                            }),
+                            Some(c) => c.set_presence_room(&beacon, &room).map(|_| emit_presence(c, &emit, false)),
                             None => Err(no_server()),
                         },
                         Command::ForgetPerson { beacon } => match &client {
-                            Some(c) => c.forget_person(&beacon).map(|_| {
-                                let started = Instant::now();
-                                let result = c.presence().map_err(|e| (e.code, e.detail));
-                                let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-                                emit(Event::Presence { result, latency_ms });
-                            }),
+                            Some(c) => c.forget_person(&beacon).map(|_| emit_presence(c, &emit, false)),
                             None => Err(no_server()),
                         },
                         Command::RenamePerson { beacon, name } => match &client {
-                            Some(c) => c.rename_person(&beacon, &name).map(|_| {
-                                let started = Instant::now();
-                                let result = c.presence().map_err(|e| (e.code, e.detail));
-                                let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-                                emit(Event::Presence { result, latency_ms });
-                            }),
+                            Some(c) => c.rename_person(&beacon, &name).map(|_| emit_presence(c, &emit, false)),
                             None => Err(no_server()),
                         },
                         Command::SetLevels(levels) => match &client {
@@ -266,22 +252,23 @@ fn spawn_voice(emit: impl Fn(Event) + Send + 'static) -> Sender<Command> {
                 match cmd {
                     Command::SetLogin(login) => client = Client::new(&login.url, &login.token).ok(),
                     Command::Voice { text, person } => {
-                        let cards = vec![ask(client.as_ref(), &text, &person, &emit)];
-                        let say = cards[0].reply.clone();
-                        emit(Event::Voice { cards, say });
+                        let (card, changed) = ask(client.as_ref(), &text, &person, &emit);
+                        let say = card.reply.clone();
+                        emit(Event::Voice { cards: vec![card], say, changed });
                     }
                     Command::VoiceRefreshRetry { text, person } => {
                         emit(Event::VoiceStatus("refreshing"));
                         let refreshed = client.as_ref().ok_or_else(no_server).and_then(|c| c.voice_refresh());
-                        let cards = match refreshed {
+                        let (cards, changed) = match refreshed {
                             Ok(r) => {
                                 emit(Event::VoiceStatus("thinking"));
-                                vec![Exchange::note(voice::refresh_summary(&r)), ask(client.as_ref(), &text, &person, &emit)]
+                                let (card, changed) = ask(client.as_ref(), &text, &person, &emit);
+                                (vec![Exchange::note(voice::refresh_summary(&r)), card], changed)
                             }
-                            Err(e) => vec![Exchange::error("", voice_error(&e.code), &e.code)],
+                            Err(e) => (vec![Exchange::error("", voice_error(&e.code), &e.code)], false),
                         };
                         let say = cards.last().map(|c| c.reply.clone()).unwrap_or_default();
-                        emit(Event::Voice { cards, say });
+                        emit(Event::Voice { cards, say, changed });
                     }
                     _ => {}
                 }
@@ -291,8 +278,8 @@ fn spawn_voice(emit: impl Fn(Event) + Send + 'static) -> Sender<Command> {
     tx
 }
 
-fn ask(client: Option<&Client>, text: &str, person: &str, emit: &impl Fn(Event)) -> Exchange {
-    let Some(c) = client else { return Exchange::error(text, voice_error("no_server"), "no_server") };
+fn ask(client: Option<&Client>, text: &str, person: &str, emit: &impl Fn(Event)) -> (Exchange, bool) {
+    let Some(c) = client else { return (Exchange::error(text, voice_error("no_server"), "no_server"), false) };
     // Presence failing is fine: the command just goes without a room. A
     // fresh reading also updates the room shown in the header, for free.
     let room = if person.trim().is_empty() {
@@ -310,11 +297,12 @@ fn ask(client: Option<&Client>, text: &str, person: &str, emit: &impl Fn(Event))
     match c.voice(text, room.as_deref()) {
         Ok(r) => {
             log::info!("voice reply: ok={} source={} say={:?}", r.ok, r.source, r.say);
-            Exchange::from_reply(text, &r, room.as_deref())
+            let changed = r.ok && !r.action.is_empty();
+            (Exchange::from_reply(text, &r, room.as_deref()), changed)
         }
         Err(e) => {
             log::warn!("voice failed: {} ({})", e.code, e.detail);
-            Exchange::error(text, voice_error(&e.code), &e.code)
+            (Exchange::error(text, voice_error(&e.code), &e.code), false)
         }
     }
 }
@@ -335,6 +323,18 @@ fn no_server() -> crate::client::ClientError {
     crate::client::ClientError { code: "no_server".into(), detail: "no server set".into() }
 }
 
+fn emit_presence(client: &Client, emit: &impl Fn(Event), log_err: bool) {
+    let started = Instant::now();
+    let result = client.presence().map_err(|e| {
+        if log_err {
+            log::info!("no room presence: {}", e.code);
+        }
+        (e.code, e.detail)
+    });
+    let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+    emit(Event::Presence { result, latency_ms });
+}
+
 fn load(client: Option<&Client>, etag: &mut Option<String>, emit: &impl Fn(Event)) -> Result<(), crate::client::ClientError> {
     let client = client.ok_or_else(no_server)?;
     match client.home(etag.as_deref())? {
@@ -350,12 +350,6 @@ fn load(client: Option<&Client>, etag: &mut Option<String>, emit: &impl Fn(Event
         }
         HomeReply::Unchanged => emit(Event::Unchanged),
     }
-    let started = Instant::now();
-    let result = client.presence().map_err(|e| {
-        log::info!("no room presence: {}", e.code);
-        (e.code, e.detail)
-    });
-    let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    emit(Event::Presence { result, latency_ms });
+    emit_presence(client, emit, true);
     Ok(())
 }

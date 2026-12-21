@@ -37,6 +37,9 @@ class PresenceApi(private val login: Login) {
             conn.setRequestProperty("Content-Type", "application/json")
             conn.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = conn.responseCode
+            runCatching {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() }
+            }
             if (code !in 200..299) error("HTTP $code from $path")
         } finally {
             conn.disconnect()

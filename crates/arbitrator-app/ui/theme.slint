@@ -1,21 +1,36 @@
 export global Theme {
-    out property <color> bg: #0e1116;
-    out property <color> surface: #171c24;
-    out property <color> surface-alt: #202734;
-    out property <color> border: #2a3443;
-    out property <color> text: #e8edf3;
-    out property <color> muted: #8d99a6;
+    // Canvas and layered dark surfaces (warm-modern smart-home obsidian/charcoal).
+    out property <color> bg: #0b0d12;
+    out property <color> sidebar: #10131a;
+    out property <color> surface: #161a23;
+    out property <color> surface-alt: #1e2432;
+    out property <color> surface-hover: #252c3d;
+    // Subtle warm charcoal-amber tint for active/on device cards.
+    out property <color> surface-active: #241f18;
+    out property <color> border: #283042;
+    out property <color> border-subtle: #1c2230;
 
-    // Warm for "on": lights, heat, open covers.
-    out property <color> active: #f2b33d;
-    out property <color> accent: #58a6ff;
-    out property <color> ok: #3fb950;
-    out property <color> danger: #f85149;
-    // Replies the language model wrote.
-    out property <color> model: #b392f0;
+    // Typography inks.
+    out property <color> text: #f3f5f8;
+    out property <color> text-secondary: #c1c8d6;
+    out property <color> muted: #848ea3;
 
-    out property <length> radius: 14px;
+    // Semantic accents.
+    // Warm amber-gold for "on": lights, heat, open covers, dimmer fills.
+    out property <color> active: #f5a623;
+    // Clean sky blue for selection, presence indicators, and primary actions.
+    out property <color> accent: #5ea8ff;
+    out property <color> ok: #34d399;
+    out property <color> danger: #f87171;
+    // Replies the language model wrote: dark surfaces keep text crisp.
+    out property <color> model: #a78bfa;
+    out property <color> model-surface: #1d1a2e;
+    out property <color> model-flash: #2c2448;
+
+    // Geometry tokens.
+    out property <length> radius: 16px;
+    out property <length> radius-sm: 10px;
     out property <length> gap: 12px;
-    out property <length> tile-width: 250px;
-    out property <length> tile-height: 164px;
+    out property <length> tile-width: 260px;
+    out property <length> tile-height: 144px;
 }

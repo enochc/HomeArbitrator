@@ -6,6 +6,8 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -22,6 +24,7 @@ import kotlin.math.ceil
  */
 class Speech(private val context: Context) {
 
+    private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
@@ -41,10 +44,10 @@ class Speech(private val context: Context) {
             tts?.setAudioAttributes(SPEECH)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
-                override fun onDone(utteranceId: String?) = doneSpeaking()
+                override fun onDone(utteranceId: String?) { main.post { doneSpeaking() } }
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) = doneSpeaking()
-                override fun onStop(utteranceId: String?, interrupted: Boolean) = doneSpeaking()
+                override fun onError(utteranceId: String?) { main.post { doneSpeaking() } }
+                override fun onStop(utteranceId: String?, interrupted: Boolean) { main.post { doneSpeaking() } }
             })
             voices = loadVoices()
             MainActivity.nativeVoicesReady()
@@ -101,6 +104,8 @@ class Speech(private val context: Context) {
     fun voiceList(): List<Pair<String, String>> = voices
 
     fun shutdown() {
+        main.removeCallbacksAndMessages(null)
+        doneSpeaking()
         recognizer?.destroy()
         tts?.shutdown()
     }
@@ -150,7 +155,10 @@ class Speech(private val context: Context) {
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> MainActivity.nativeSpeech(ERROR, "mic_permission", 0f)
                 SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                     MainActivity.nativeSpeech(ERROR, "recognizer_network", 0f)
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> MainActivity.nativeSpeech(ERROR, "recognizer_busy", 0f)
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                    recognizer?.cancel()
+                    MainActivity.nativeSpeech(ERROR, "recognizer_busy", 0f)
+                }
                 else -> MainActivity.nativeSpeech(ERROR, "recognizer_error_$error", 0f)
             }
         }
