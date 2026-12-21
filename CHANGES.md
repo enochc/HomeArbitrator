@@ -25,6 +25,8 @@ needed. Each floor can now carry its height up to the next floor.
   stairs, stand still for 30 s (the app counts it), press Done, and the
   difference is saved as that floor's height. `altimeter.rs` is the
   per-platform piece; only Android (`FloorMeter.kt`) has one so far.
+- The height editor has a "Next: <floor> up" button that moves on to the
+  flight above, so the whole house can be measured in one walk.
 
 ## 2026-12-21: Quicker Android rebuilds
 

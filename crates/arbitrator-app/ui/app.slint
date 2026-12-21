@@ -1569,13 +1569,15 @@ export component AppWindow inherits Window {
     // Stairs height editor in the room menu: the floor whose stairs up are
     // being set (0 while closed), and the barometer measure on phones.
     in-out property <int> height-floor;
+    // Its row in room-menu-floors (top floor first).
+    in-out property <int> height-index;
     in-out property <string> height-floor-label;
     in-out property <string> height-edit;
     in property <bool> can-measure-height;
     // 0 not measuring, 1 reading the starting height, 2 walking.
     in property <int> measure-state;
     in property <string> measure-status;
-    in property <string> height-note;
+    in-out property <string> height-note;
 
     // Automations view & editor wizard (room-id == -1).
     in property <string> automations-note;
@@ -1661,6 +1663,14 @@ export component AppWindow inherits Window {
     // Floor id and the height as typed (metres; empty forgets it).
     callback save-floor-height(int, string);
     callback measure-start();
+    // Open the height editor on row `i` of room-menu-floors.
+    function open-height(i: int) {
+        root.height-index = i;
+        root.height-floor = root.room-menu-floors[i].id;
+        root.height-floor-label = @tr("Stairs from {} up to {}", root.room-menu-floors[i].name, root.room-menu-floors[i].above);
+        root.height-edit = root.room-menu-floors[i].height;
+        root.height-note = "";
+    }
     callback measure-done();
     callback measure-cancel();
     // Merge room `from` (second) into room `into` (first).
@@ -2481,7 +2491,7 @@ export component AppWindow inherits Window {
                 }
                 if root.height-floor == 0: VerticalLayout {
                 spacing: 10px;
-                for f in root.room-menu-floors: HorizontalLayout {
+                for f[i] in root.room-menu-floors: HorizontalLayout {
                     spacing: 6px;
                     Text {
                         text: f.current ? @tr("● {}", f.name) : f.name;
@@ -2498,11 +2508,7 @@ export component AppWindow inherits Window {
                         variant: "ghost";
                         compact: true;
                         enabled: !root.busy;
-                        clicked => {
-                            root.height-floor = f.id;
-                            root.height-floor-label = @tr("Stairs from {} up to {}", f.name, f.above);
-                            root.height-edit = f.height;
-                        }
+                        clicked => { root.open-height(i); }
                     }
                     if !f.current: ActionButton {
                         text: @tr("Put here");
@@ -2621,7 +2627,7 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                     }
                     HorizontalLayout {
-                        alignment: start;
+                        alignment: space-between;
                         ActionButton {
                             text: @tr("Back to floors");
                             variant: "ghost";
@@ -2630,6 +2636,13 @@ export component AppWindow inherits Window {
                                 root.measure-cancel();
                                 root.height-floor = 0;
                             }
+                        }
+                        // Floors come top first, so the next flight up is the row above.
+                        if root.height-index > 0 && root.room-menu-floors[root.height-index - 1].above != "": ActionButton {
+                            text: @tr("Next: {} up ↑", root.room-menu-floors[root.height-index - 1].name);
+                            compact: true;
+                            enabled: root.measure-state == 0;
+                            clicked => { root.open-height(root.height-index - 1); }
                         }
                     }
                 }

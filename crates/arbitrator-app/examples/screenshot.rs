@@ -117,7 +117,29 @@ fn main() {
     screen.open_room_menu(&ui, 3);
     shot(&window, &ui, 1000, 640, &dir.join("room-menu.png"));
     shot(&window, &ui, 400, 820, &dir.join("room-menu-phone.png"));
+    // A house with a basement: every floor below the top offers a height.
+    let mut three = sample::home();
+    three.floors.insert(0, arbitrator_api::Floor { id: 3, house_id: 1, name: "Basement".into(), level: Some(-1), height_m: Some(2.43) });
+    three.rooms.iter_mut().find(|r| r.id == 4).unwrap().floor_id = Some(3);
+    let mut basement = Screen { home: Some(three), house: None, room: Some(2), ..Default::default() };
+    basement.render(&ui);
+    basement.open_room_menu(&ui, 2);
+    shot(&window, &ui, 400, 820, &dir.join("room-menu-three-phone.png"));
+    // Basement's stairs saved: Next moves on to Main's.
+    ui.set_height_index(2);
+    ui.set_height_floor(3);
+    ui.set_height_floor_label("Stairs from Basement up to Main".into());
+    ui.set_height_edit("2.43".into());
+    ui.set_height_note("Measured 2.43 m and saved.".into());
+    ui.set_can_measure_height(true);
+    shot(&window, &ui, 400, 820, &dir.join("floor-height-next-phone.png"));
+    ui.set_height_floor(0);
+    ui.set_height_note("".into());
+    ui.set_room_menu_open(false);
+    screen.render(&ui);
+    screen.open_room_menu(&ui, 3);
     // The stairs height editor, measuring on a phone.
+    ui.set_height_index(1);
     ui.set_height_floor(1);
     ui.set_height_floor_label("Stairs from Main up to Upstairs".into());
     ui.set_height_edit("2.60".into());
