@@ -178,7 +178,7 @@ On desktop the same Slint app runs with no shell. Talk uses Whisper on the compu
 
 Notifications are not asked for; the beacon runs without them.
 
-**Screens:** the home by floor and room with device controls, device and room editing, duplicates, People, Debug (live presence telemetry and event feed), Talk and Settings. Facts and Activity screens are not built yet. Data loads on open and on Refresh (and once after a voice command changes a device), using the ETag.
+**Screens:** the home by floor and room with device controls (defaulting to your current presence room when placed, matched by your name in Settings), device and room editing, duplicates, People, Debug (live presence telemetry and event feed), Talk and Settings. Facts and Activity screens are not built yet. Data loads on open and on Refresh (and once after a voice command changes a device), using the ETag.
 
 **UI and navigation:** custom warm-modern dark theme (`ui/theme.slint`) with crisp 24x24 vector icons (`ui/icons.slint`) and custom switches, sliders, and buttons (`ui/widgets.slint`) replacing stock `fluent-dark` styling. Active lights, heat, and open covers glow warm amber, while navigation and presence accents use sky blue and LLM replies use high-contrast dark violet cards. On desktop (`>= 640px`) a room sidebar sits beside a multi-column tile grid with a floating Talk shortcut and a centered People modal. On phones (`< 640px`) a compact header pairs with a 4-tab bottom navigation bar (`Home`, `People`, `Talk`, `Debug`), pinned room-edit button, natural-height vertical device cards, and a full-bleed People view. Settings are organized into centered grouped cards, including a compact `AboutSlint` card.
 

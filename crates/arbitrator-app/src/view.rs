@@ -535,6 +535,21 @@ pub fn match_room(home: &Home, name: &str) -> Option<i64> {
         .map(|r| r.id)
 }
 
+/// The `(house_id, room_id)` for the room `person` is currently placed in,
+/// verified to be renderable by [`floors`].
+pub fn person_room(home: &Home, presence: &Presence, person: &str) -> Option<(i64, i64)> {
+    let room_name = crate::voice::room_for(presence, person)?;
+    let room_id = match_room(home, &room_name)?;
+    let room = home.rooms.iter().find(|r| r.id == room_id)?;
+    let house_ok = home.houses.iter().any(|h| h.id == room.house_id);
+    let floor_ok = room.floor_id.is_none_or(|fid| home.floors.iter().any(|f| f.id == fid && f.house_id == room.house_id));
+    if house_ok && floor_ok {
+        Some((room.house_id, room.id))
+    } else {
+        None
+    }
+}
+
 /// What to call a tracked phone: its person's name, else its beacon id.
 pub fn person_label(p: &PersonPresence) -> String {
     p.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| p.beacon.clone())
@@ -760,5 +775,39 @@ mod tests {
         assert_eq!(by_room.len(), 2, "a scanner room Arbitrator doesn't know lands nowhere");
         let order: Vec<String> = people_list(&presence).into_iter().map(person_label).collect();
         assert_eq!(order, ["Enoch", "Guest", "Sarah", "5555-6666", "Away"]);
+    }
+
+    #[test]
+    fn person_room_resolves_house_and_room_by_name_or_alias() {
+        use arbitrator_api::PersonPresence;
+        let mut h = home();
+        let living = h.rooms.iter().position(|r| r.name == "Living Room").unwrap();
+        h.rooms[living].aliases = vec!["Den".into()];
+        let living_id = h.rooms[living].id;
+        let kitchen_id = h.rooms.iter().find(|r| r.name == "Kitchen").unwrap().id;
+        let person = |name: Option<&str>, beacon: &str, room: Option<&str>| PersonPresence {
+            beacon: beacon.into(),
+            name: name.map(str::to_string),
+            room: room.map(str::to_string),
+            ..Default::default()
+        };
+        let presence = Presence {
+            people: vec![
+                person(Some("Sarah"), "3333-4444", Some("den")),
+                person(Some("Enoch"), "1111-2222", Some("living room")),
+                person(Some("Alex"), "2222-3333", Some("KITCHEN")),
+                person(Some("Guest"), "7777-8888", Some("Attic")),
+                person(Some("Away"), "9999-0000", None),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(person_room(&h, &presence, "enoch"), Some((1, living_id)));
+        assert_eq!(person_room(&h, &presence, "Sarah"), Some((1, living_id)));
+        assert_eq!(person_room(&h, &presence, "  alex "), Some((1, kitchen_id)));
+        assert_eq!(person_room(&h, &presence, "Guest"), None);
+        assert_eq!(person_room(&h, &presence, "Away"), None);
+        assert_eq!(person_room(&h, &presence, "Nobody"), None);
+        assert_eq!(person_room(&h, &presence, ""), None);
+        assert_eq!(person_room(&h, &presence, "   "), None);
     }
 }

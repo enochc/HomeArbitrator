@@ -165,6 +165,28 @@ why. For the overall design and current state, see
   fixed the `SignalBar` stretch and RSSI/age column widths, so the winning room
   row aligns cleanly with the other scanner rows.
 
+### Default Home view to current presence room
+
+- `crates/arbitrator-app/src/view.rs`: Added `person_room(home, presence, person)`
+  to resolve a person's current presence room (via `voice::room_for` and
+  `match_room`) to a renderable `(house_id, room_id)`, with unit test
+  `person_room_resolves_house_and_room_by_name_or_alias`.
+- `crates/arbitrator-app/src/lib.rs`: Added `room_picked_by_user` and
+  `presence_room_applied` on `Screen` plus `Screen::select_user_room()`. On
+  initial load (both `Event::Home` and the first `Event::Presence`) and on
+  `go-home` navigation, Home defaults to the user's current room (matched by
+  `person_name` from Settings) when placed in a known room. Manual room/house
+  selection and room merges pin the choice so periodic presence polls never
+  jump rooms. Changing `person_name` in Settings also re-centers Home when the
+  user hasn't pinned another room.
+- `crates/arbitrator-app/ui/app.slint`: Added `go-home()` callback invoked by
+  the phone `BottomNav` Home tab, desktop `Done` from Talk/Debug, and tapping
+  the `"In <room>"` header indicator (`my-room-clicked()`). On narrow phones,
+  gave the room chips full width and added a compact room header row below
+  them showing the active room title, `"<people> here"` badge, and `Edit room`
+  button so the auto-selected room is always visible even when its chip is
+  scrolled off-screen.
+
 ### Standing conventions and verification commands
 
 - Never use em dashes in code comments, docs, or UI strings.

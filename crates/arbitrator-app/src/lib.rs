@@ -55,6 +55,10 @@ pub struct Screen {
     /// saving connection settings, not when clicking "Find new devices" or
     /// unhiding a device).
     pub close_settings_on_home: bool,
+    /// Whether the user explicitly picked a room or house since entering Home.
+    pub room_picked_by_user: bool,
+    /// Whether presence has already chosen the default room for this Home visit.
+    pub presence_room_applied: bool,
 }
 
 impl Default for Screen {
@@ -70,11 +74,28 @@ impl Default for Screen {
             debug_filter: "all".into(),
             last_by_room: None,
             close_settings_on_home: false,
+            room_picked_by_user: false,
+            presence_room_applied: false,
         }
     }
 }
 
 impl Screen {
+    /// Select the room the user is currently placed in (by `person_name`), if
+    /// known and renderable. Returns `true` when the active house or room
+    /// changed.
+    pub fn select_user_room(&mut self, ui: &AppWindow) -> bool {
+        let me = ui.get_person_name();
+        let Some((house, room)) = self.home.as_ref().zip(self.presence.as_ref()).and_then(|(h, p)| view::person_room(h, p, &me))
+        else {
+            return false;
+        };
+        self.presence_room_applied = true;
+        let changed = self.house != Some(house) || self.room != Some(room);
+        self.house = Some(house);
+        self.room = Some(room);
+        changed
+    }
     /// Update only presence, scanner, and debug telemetry UI models without
     /// rebuilding device tiles or open device menus.
     pub fn render_presence(&mut self, ui: &AppWindow) {
@@ -536,6 +557,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let mut s = screen.borrow_mut();
             s.house = s.home.as_ref().and_then(|h| h.houses.get(index as usize)).map(|h| h.id);
             s.room = None;
+            s.room_picked_by_user = true;
             s.render(&ui);
         }
     });
@@ -545,7 +567,20 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let Some(ui) = ui.upgrade() else { return };
             let mut s = screen.borrow_mut();
             s.room = Some(id as i64);
+            s.room_picked_by_user = true;
             s.render(&ui);
+        }
+    });
+    ui.on_go_home({
+        let (ui, screen) = (ui.as_weak(), screen.clone());
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            s.room_picked_by_user = false;
+            s.presence_room_applied = false;
+            if s.select_user_room(&ui) {
+                s.render(&ui);
+            }
         }
     });
     ui.on_device_action({
@@ -612,7 +647,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let (ui, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
         move |into, from| {
             // Show the room that stays once the merge reloads the home.
-            screen.borrow_mut().room = Some(into as i64);
+            let mut s = screen.borrow_mut();
+            s.room = Some(into as i64);
+            s.room_picked_by_user = true;
+            drop(s);
             if let Some(ui) = ui.upgrade() {
                 ui.set_room_menu_merge_into(0);
                 ui.set_room_menu_open(false);
@@ -922,13 +960,19 @@ impl Talk {
         if name_changed {
             SCREEN.with(|s| {
                 if let Some(screen) = s.borrow().as_ref() {
-                    let my_room = screen
-                        .borrow()
+                    let mut s = screen.borrow_mut();
+                    let my_room = s
                         .presence
                         .as_ref()
                         .and_then(|pr| voice::room_for(pr, &person_name))
                         .unwrap_or_default();
                     ui.set_my_room(my_room.as_str().into());
+                    if !s.room_picked_by_user {
+                        s.presence_room_applied = false;
+                        if s.select_user_room(ui) {
+                            s.render(ui);
+                        }
+                    }
                 }
             });
         }
@@ -1124,6 +1168,9 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
         Event::Home(home, duplicates) => {
             screen.home = Some(*home);
             screen.duplicates = duplicates;
+            if !screen.room_picked_by_user && !screen.presence_room_applied {
+                screen.select_user_room(ui);
+            }
             screen.render(ui);
             if screen.close_settings_on_home {
                 screen.close_settings_on_home = false;
@@ -1141,18 +1188,26 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
         }
         Event::Presence { result, latency_ms } => {
             let now = Instant::now();
+            let mut switched_room = false;
             match result {
                 Ok(p) => {
                     screen.telemetry.record_ok(&p, latency_ms, now);
                     screen.presence = Some(p);
                     screen.presence_note.clear();
+                    if !screen.room_picked_by_user && !screen.presence_room_applied {
+                        switched_room = screen.select_user_room(ui);
+                    }
                 }
                 Err((code, detail)) => {
                     screen.telemetry.record_err(&code, &detail, latency_ms, now);
                     screen.presence_note = code;
                 }
             }
-            screen.render_presence(ui);
+            if switched_room {
+                screen.render(ui);
+            } else {
+                screen.render_presence(ui);
+            }
         }
         Event::Device(device) => {
             if let Some(d) = screen.home.as_mut().and_then(|h| h.devices.iter_mut().find(|d| d.id == device.id)) {

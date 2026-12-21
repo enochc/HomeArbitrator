@@ -870,6 +870,7 @@ component Header inherits Rectangle {
     in property <string> my-room;
     callback house-chosen(int);
     callback voice-done();
+    callback my-room-clicked();
     callback refresh();
     callback settings();
     callback people();
@@ -929,7 +930,9 @@ component Header inherits Rectangle {
                     height: 22px;
                     width: my-room-row.preferred-width;
                     border-radius: 11px;
-                    background: Theme.accent.with-alpha(0.14);
+                    background: my-room-touch.pressed ? Theme.accent.with-alpha(0.28)
+                        : my-room-touch.has-hover ? Theme.accent.with-alpha(0.22)
+                        : Theme.accent.with-alpha(0.14);
                     border-width: 1px;
                     border-color: Theme.accent.with-alpha(0.28);
                     my-room-row := HorizontalLayout {
@@ -953,6 +956,10 @@ component Header inherits Rectangle {
                             vertical-alignment: center;
                         }
                     }
+                    my-room-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.my-room-clicked(); }
+                    }
                 }
             }
             Rectangle { horizontal-stretch: 1; }
@@ -968,11 +975,20 @@ component Header inherits Rectangle {
                 font-weight: 700;
                 overflow: elide;
             }
-            if root.my-room != "": Text {
-                text: @tr("In {}", root.my-room);
-                color: Theme.accent;
-                font-size: 11px;
-                overflow: elide;
+            if root.my-room != "": Rectangle {
+                height: narrow-my-room.preferred-height;
+                background: transparent;
+                narrow-my-room := Text {
+                    width: parent.width;
+                    text: @tr("In {}", root.my-room);
+                    color: Theme.accent;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.my-room-clicked(); }
+                }
             }
         }
 
@@ -1558,6 +1574,7 @@ export component AppWindow inherits Window {
     callback refresh-sources();
     callback select-house(int);
     callback select-room(int);
+    callback go-home();
     callback device-action(int, string, string, float);
     callback save-settings(string, string);
     callback open-menu(int);
@@ -1639,7 +1656,17 @@ export component AppWindow inherits Window {
             people-count: root.people-count;
             my-room: root.my-room;
             house-chosen(i) => { root.select-house(i); }
-            voice-done => { root.voice-open = false; }
+            voice-done => {
+                root.voice-open = false;
+                root.go-home();
+            }
+            my-room-clicked => {
+                root.settings-open = false;
+                root.people-open = false;
+                root.voice-open = false;
+                root.debug-open = false;
+                root.go-home();
+            }
             refresh => { root.refresh(); }
             settings => {
                 if !root.settings-open { root.debug-open = false; }
@@ -1651,6 +1678,7 @@ export component AppWindow inherits Window {
                 root.people-open = false;
                 root.voice-open = false;
                 root.debug-open = !root.debug-open;
+                if !root.debug-open { root.go-home(); }
             }
         }
 
@@ -1809,35 +1837,78 @@ export component AppWindow inherits Window {
             if !settings-open && !voice-open && !debug-open && !(narrow && people-open) && loaded && narrow: VerticalLayout {
                 width: parent.width;
                 height: parent.height;
-                HorizontalLayout {
-                    height: 52px;
-                    padding-right: 10px;
-                    spacing: 6px;
-                    Flickable {
-                        horizontal-stretch: 1;
-                        content-width: chips.preferred-width;
-                        chips := HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 4px;
-                            padding-top: 9px;
-                            padding-bottom: 9px;
+                Flickable {
+                    height: 50px;
+                    content-width: chips.preferred-width;
+                    chips := HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 9px;
+                        padding-bottom: 7px;
+                        spacing: 8px;
+                        for f in root.floors: HorizontalLayout {
                             spacing: 8px;
-                            for f in root.floors: HorizontalLayout {
-                                spacing: 8px;
-                                for r in f.rooms: RoomChip {
-                                    room: r;
-                                    selected: r.id == root.room-id;
-                                    clicked => { root.select-room(r.id); }
+                            for r in f.rooms: RoomChip {
+                                room: r;
+                                selected: r.id == root.room-id;
+                                clicked => { root.select-room(r.id); }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    padding-bottom: 4px;
+                    spacing: 8px;
+                    Text {
+                        text: Labels.room(root.room-id, root.room-title);
+                        color: Theme.text;
+                        font-size: 17px;
+                        font-weight: 700;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    if root.room-people != "": VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Rectangle {
+                            height: 22px;
+                            width: narrow-room-people-row.preferred-width;
+                            border-radius: 11px;
+                            background: Theme.accent.with-alpha(0.14);
+                            border-width: 1px;
+                            border-color: Theme.accent.with-alpha(0.28);
+                            narrow-room-people-row := HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 9px;
+                                spacing: 5px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: Theme.accent;
+                                    }
+                                }
+                                Text {
+                                    text: @tr("{} here", root.room-people);
+                                    color: Theme.accent;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
                                 }
                             }
                         }
                     }
+                    Rectangle { horizontal-stretch: 1; }
                     if root.room-id > 0: VerticalLayout {
                         alignment: center;
                         IconButton {
                             icon: Icons.edit;
                             icon-size: 16px;
-                            button-size: 34px;
+                            button-size: 32px;
                             enabled: !root.busy;
                             clicked => { root.open-room-menu(root.room-id); }
                         }
@@ -2041,6 +2112,7 @@ export component AppWindow inherits Window {
                 root.people-open = false;
                 root.voice-open = false;
                 root.debug-open = false;
+                root.go-home();
             }
             select-people => {
                 root.voice-open = false;
