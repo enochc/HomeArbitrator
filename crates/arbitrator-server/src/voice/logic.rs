@@ -61,7 +61,7 @@ pub fn action_for(i: &Intent, entities: &[Entity]) -> Option<Action> {
     if NEEDS_VALUE.contains(&i.action.as_str()) && i.value.is_none() {
         return None;
     }
-    Some(Action { external_id: i.entity_id.clone(), action: i.action.clone(), value: i.value, saturation: None })
+    Some(Action { external_id: i.entity_id.clone(), action: i.action.clone(), value: i.value, saturation: None, option: None })
 }
 
 /// What the model (or the phrase matcher) decided to do.

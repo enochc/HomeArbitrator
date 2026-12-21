@@ -114,7 +114,51 @@ pub struct Entity {
     /// Hue bulb Home Assistant reaches through Control4. Empty when unknown.
     #[serde(default)]
     pub via: Vec<String>,
+    /// What the entity's actions accept: the choices for each action that
+    /// takes an `option`, and the range for each that takes a `value`.
+    /// Empty when the entity's actions need nothing beyond their names.
+    #[serde(default, skip_serializing_if = "Controls::is_empty")]
+    pub controls: Controls,
     pub state: Option<State>,
+}
+
+/// The details behind an entity's actions, in Arbitrator's action words.
+/// Keys are action names (`set_preset`, `set_mode`, `set_speed`, ...), so a
+/// client renders a control for any action it finds here without knowing
+/// which source the entity came from. Option values are the source's own
+/// words (`auto`, `heat_cool`, `sleep`); clients may translate the ones they
+/// know and show the rest as they are.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Controls {
+    /// Choices for actions that take an `option`, in the source's order.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: std::collections::BTreeMap<String, Vec<String>>,
+    /// Limits for actions that take a `value`, where they differ from the
+    /// action's usual range (percent actions are 0 to 100 unless listed).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ranges: std::collections::BTreeMap<String, ValueRange>,
+}
+
+impl Controls {
+    pub fn is_empty(&self) -> bool {
+        self.options.is_empty() && self.ranges.is_empty()
+    }
+
+    /// The choices for `action`, empty when it has none.
+    pub fn options_for(&self, action: &str) -> &[String] {
+        self.options.get(action).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+/// The values an action accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ValueRange {
+    pub min: f64,
+    pub max: f64,
+    /// The smallest change that means something, e.g. a fan with three
+    /// speeds steps by 33.33 percent. Left out: any value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,13 +280,23 @@ pub struct ActionRequest {
     /// `turn_on`, `turn_off`, `toggle`, `set_brightness` (percent),
     /// `set_temperature` (degrees), `set_volume` (percent), `set_color` (hue,
     /// 0 to 360, with `saturation`), `set_color_temp` (kelvin), `open`,
-    /// `close`, `lock`, `unlock`, `trigger`.
+    /// `close`, `stop`, `set_position` and `set_tilt` (percent open), `lock`,
+    /// `unlock`, `trigger`, `set_speed` (fan percent), `oscillate` and
+    /// `mute` (value 1 on, 0 off), `set_humidity` (percent), `play_pause`,
+    /// `next`, `previous`, and the actions that take an `option` from the
+    /// entity's [`Controls`]: `set_preset`, `set_direction`, `set_mode`,
+    /// `set_fan_mode`, `set_swing_mode`, `set_effect`, `select_source`,
+    /// `set_sound_mode`.
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<f64>,
     /// Saturation percent for `set_color`; full when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saturation: Option<f64>,
+    /// The choice, for actions that take one (one of the entity's
+    /// `controls.options` for the action).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
     /// Which of the device's entities. Left out, the one that matches the
     /// device's kind and accepts the action is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]

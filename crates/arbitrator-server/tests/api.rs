@@ -50,6 +50,7 @@ impl Connector for Fake {
                 actions: vec!["turn_on".into(), "turn_off".into()],
                 via: vec![],
                 hidden: false,
+                controls: None,
                 state: Some(EntityState { value: "on".into(), attributes: Default::default(), changed: None }),
             }],
         })

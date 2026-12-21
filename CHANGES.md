@@ -41,6 +41,30 @@ needed. Each floor can now carry its height up to the next floor.
   stairs, stand still for 30 s (the app counts it), press Done, and the
   difference is saved as that floor's height. `altimeter.rs` is the
   per-platform piece; only Android (`FloorMeter.kt`) has one so far.
+- The height editor has a "Next: <floor> up" button that moves on to the
+  flight above, so the whole house can be measured in one walk.
+- Room menu floor rows now use two lines: name and order arrows, then
+  bordered "Stairs up" and "Put here" buttons. The old grey "↑ Height" was
+  easy to miss, and long floor names got cut off on phones.
+- A floor whose stairs have no height yet shows an amber "Stairs up: set
+  height" button (new `attention` button style), since presence falls back
+  to 2.8 m there. "No floor" is now a bordered "Remove from floor" button.
+- The room menu scrolls as a whole when it is taller than the screen. On a
+  360 dp phone with three floors and five rooms to merge into, its footer
+  buttons used to hang below the box; the merge list no longer has its own
+  small scroll area.
+- Room menu floors are one row each again: a grip and the name (drag it to
+  reorder, replacing the up/down arrows), the height ("2.43 m", or an amber
+  "Set floor height"), and "Move here" (was "Put here"). The menu doesn't
+  scroll while a floor is being dragged. `view::place_floor` turns a drop
+  into level changes, same rules as the old arrows.
+- Floor drag fixes: the drag was measured on the moving row, so each step
+  ate into the finger's distance and it felt like it resisted. It is now
+  measured on the row's resting place, and the rows it passes slide out of
+  the way so the list re-sorts while dragging. Flickable `viewport-*`
+  (deprecated) is now `content-*`.
+- The room merge list waits behind a "Merge into another room" button
+  (with Cancel), since merging is a once-in-a-while fix.
 
 ## 2026-12-21: Quicker Android rebuilds
 

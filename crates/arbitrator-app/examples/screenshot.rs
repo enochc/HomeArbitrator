@@ -89,6 +89,24 @@ fn main() {
     screen.room = Some(3);
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("fan.png"));
+    // Every control a device offers, in its menu.
+    screen.open_menu(&ui, 13);
+    shot(&window, &ui, 1000, 640, &dir.join("controls-fan.png"));
+    shot(&window, &ui, 400, 820, &dir.join("controls-fan-phone.png"));
+    screen.open_menu(&ui, 7);
+    shot(&window, &ui, 1000, 640, &dir.join("controls-blinds.png"));
+    ui.set_menu_open(false);
+    screen.room = Some(2);
+    screen.render(&ui);
+    shot(&window, &ui, 1000, 760, &dir.join("living.png"));
+    screen.open_menu(&ui, 4);
+    shot(&window, &ui, 1000, 760, &dir.join("controls-thermostat.png"));
+    screen.open_menu(&ui, 17);
+    shot(&window, &ui, 1000, 760, &dir.join("controls-tv.png"));
+    shot(&window, &ui, 360, 600, &dir.join("controls-tv-short-phone.png"));
+    ui.set_menu_open(false);
+    screen.room = Some(3);
+    screen.render(&ui);
 
     // The garage: the door offers Open when closed, Close and Stop while opening.
     screen.room = Some(4);
@@ -117,7 +135,39 @@ fn main() {
     screen.open_room_menu(&ui, 3);
     shot(&window, &ui, 1000, 640, &dir.join("room-menu.png"));
     shot(&window, &ui, 400, 820, &dir.join("room-menu-phone.png"));
+    // A house with a basement: every floor below the top offers a height.
+    let mut three = sample::home();
+    three.floors.insert(0, arbitrator_api::Floor { id: 3, house_id: 1, name: "Basement".into(), level: Some(-1), height_m: Some(2.43) });
+    three.rooms.iter_mut().find(|r| r.id == 4).unwrap().floor_id = Some(3);
+    // Main's stairs not measured yet: its button asks for it.
+    three.floors.iter_mut().find(|f| f.id == 1).unwrap().height_m = None;
+    let mut basement = Screen { home: Some(three), house: None, room: Some(2), ..Default::default() };
+    basement.render(&ui);
+    basement.open_room_menu(&ui, 2);
+    shot(&window, &ui, 400, 820, &dir.join("room-menu-three-phone.png"));
+    // Dragging Basement up a row.
+    ui.set_drag_index(2);
+    ui.set_drag_dy(-40.0);
+    shot(&window, &ui, 360, 780, &dir.join("room-menu-drag-phone.png"));
+    ui.set_drag_index(-1);
+    ui.set_drag_dy(0.0);
+    // A short phone screen: the menu scrolls instead of spilling out.
+    shot(&window, &ui, 360, 600, &dir.join("room-menu-short-phone.png"));
+    // Basement's stairs saved: Next moves on to Main's.
+    ui.set_height_index(2);
+    ui.set_height_floor(3);
+    ui.set_height_floor_label("Stairs from Basement up to Main".into());
+    ui.set_height_edit("2.43".into());
+    ui.set_height_note("Measured 2.43 m and saved.".into());
+    ui.set_can_measure_height(true);
+    shot(&window, &ui, 400, 820, &dir.join("floor-height-next-phone.png"));
+    ui.set_height_floor(0);
+    ui.set_height_note("".into());
+    ui.set_room_menu_open(false);
+    screen.render(&ui);
+    screen.open_room_menu(&ui, 3);
     // The stairs height editor, measuring on a phone.
+    ui.set_height_index(1);
     ui.set_height_floor(1);
     ui.set_height_floor_label("Stairs from Main up to Upstairs".into());
     ui.set_height_edit("2.60".into());
@@ -137,6 +187,7 @@ fn main() {
 
     // Merging: pick the room to merge into, then confirm.
     screen.open_room_menu(&ui, 2);
+    ui.set_room_menu_merging(true);
     shot(&window, &ui, 1000, 760, &dir.join("room-merge.png"));
     ui.set_room_menu_merge_into(1);
     ui.set_room_menu_merge_name("Kitchen".into());

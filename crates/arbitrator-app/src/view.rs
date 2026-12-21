@@ -98,6 +98,21 @@ pub struct Tile {
     pub warmth: Option<(i32, i32)>,
     /// A light built into a device of another kind (a ceiling fan's light).
     pub light: Option<PartLight>,
+    /// The action of the tile's percent slider when it isn't a dimmer:
+    /// `set_speed` (fan), `set_position` (blinds) or `set_volume` (media).
+    /// `level` holds the value. Empty for none.
+    pub slider: String,
+    /// A fan with a few set speeds (Low, Medium, High): how many. The tile
+    /// shows one button per speed instead of a slider. 0: any speed.
+    pub speeds: i32,
+    /// Which of those speeds it runs at, 1 to `speeds`; 0 when off.
+    pub speed: i32,
+    /// Thermostat setpoint limits and step, from the entity's controls.
+    pub temp_min: f32,
+    pub temp_max: f32,
+    pub temp_step: f32,
+    /// How many controls the device menu shows beyond the tile's own.
+    pub more: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -106,6 +121,36 @@ pub struct PartLight {
     pub on: bool,
     pub level: Option<i32>,
     pub can_dim: bool,
+    /// Hold to dim: the device's buttons that start the light ramping bright
+    /// to dim and back, and stop it (a Bond fan remote). Both or neither.
+    pub hold: Option<(String, String)>,
+    /// The device's button that steps the light to its next white.
+    pub white: Option<String>,
+}
+
+/// A light built into a device of another kind (a ceiling fan's light),
+/// for the tile's light row.
+fn part_light_view(d: &Device) -> Option<PartLight> {
+    part_light(d).map(|l| {
+        let on = l.state.as_ref().is_some_and(|s| s.value == "on");
+        PartLight {
+            entity_id: l.id.clone(),
+            on,
+            level: num(l, "brightness").filter(|_| on).map(|b| (b / 255.0 * 100.0).round() as i32),
+            can_dim: l.actions.iter().any(|a| a == "set_brightness"),
+            hold: button_for(d, "start_dimming").zip(button_for(d, "stop_dimming")),
+            white: button_for(d, "cycle_white"),
+        }
+    })
+}
+
+/// The device's first button entity that does `action`.
+fn button_for(d: &Device, action: &str) -> Option<String> {
+    d.entities
+        .iter()
+        .find(|b| b.domain == "button" && b.actions.iter().any(|a| a == action))
+        .filter(|b| b.state.as_ref().is_none_or(|s| s.value != "unavailable"))
+        .map(|b| b.id.clone())
 }
 
 /// The house to show: the chosen one if it exists, else the first.
@@ -136,11 +181,15 @@ fn status_and_active(e: &Entity) -> (&'static str, bool) {
         ("cover", "closing") => "closing",
         ("lock", "locked") => "locked",
         ("lock", "unlocked") => "unlocked",
+        ("media_player", "playing") => "playing",
+        ("media_player", "paused") => "paused",
+        ("media_player", "idle" | "buffering") => "on",
+        ("media_player", "standby") => "off",
         (_, "on") => "on",
         (_, "off") => "off",
         _ => "value",
     };
-    let active = matches!(status, "on" | "open" | "opening" | "unlocked")
+    let active = matches!(status, "on" | "open" | "opening" | "unlocked" | "playing" | "paused")
         || (status == "climate" && !matches!(raw, "off" | "unavailable"));
     (status, active)
 }
@@ -306,16 +355,30 @@ fn floor_order(home: &Home, house: i64) -> Vec<&arbitrator_api::Floor> {
 /// even when the source never said. Returns `(floor id, new level)` for the
 /// floors whose level changes; empty when it can't move.
 pub fn move_floor(home: &Home, floor: i64, up: bool) -> Vec<(i64, i64)> {
+    reorder_floor(home, floor, |i, _| if up { i + 1 } else { i.wrapping_sub(1) })
+}
+
+/// The level changes that put `floor` at row `row` of the room menu's list
+/// (top floor first), as a drag and drop leaves it. Same rules as
+/// [`move_floor`].
+pub fn place_floor(home: &Home, floor: i64, row: usize) -> Vec<(i64, i64)> {
+    reorder_floor(home, floor, |_, n| n.saturating_sub(1).saturating_sub(row))
+}
+
+/// Move `floor` to the bottom-up position `to(its position, floor count)`
+/// and give every floor of its house a distinct level.
+fn reorder_floor(home: &Home, floor: i64, to: impl Fn(usize, usize) -> usize) -> Vec<(i64, i64)> {
     let Some(f) = home.floors.iter().find(|f| f.id == floor) else { return Vec::new() };
     let mut order: Vec<(i64, Option<i64>)> = floor_order(home, f.house_id).iter().map(|f| (f.id, f.level)).collect();
     let Some(i) = order.iter().position(|(id, _)| *id == floor) else { return Vec::new() };
-    let j = if up { i + 1 } else { i.wrapping_sub(1) };
-    if j >= order.len() {
+    let j = to(i, order.len());
+    if j >= order.len() || j == i {
         return Vec::new();
     }
     let below_ground = order.iter().filter(|(_, l)| l.is_some_and(|l| l < 0)).count() as i64;
     let old: HashMap<i64, Option<i64>> = order.iter().copied().collect();
-    order.swap(i, j);
+    let moved = order.remove(i);
+    order.insert(j, moved);
     order
         .iter()
         .enumerate()
@@ -364,26 +427,28 @@ pub fn tile(d: &Device) -> Tile {
     // the fan a brightness slider. Its own controls follow below.
     let can = |a: &str| e.actions.iter().any(|x| x == a);
     if e.domain != "light" {
-        t.light = d
-            .entities
-            .iter()
-            .filter(|l| l.domain == "light" && l.actions.iter().any(|a| a == "turn_on"))
-            .find(|l| l.state.as_ref().is_none_or(|s| s.value != "unavailable"))
-            .map(|l| {
-                let on = l.state.as_ref().is_some_and(|s| s.value == "on");
-                PartLight {
-                    entity_id: l.id.clone(),
-                    on,
-                    level: num(l, "brightness").filter(|_| on).map(|b| (b / 255.0 * 100.0).round() as i32),
-                    can_dim: l.actions.iter().any(|a| a == "set_brightness"),
-                }
-            });
+        t.light = part_light_view(d);
     }
     let raw = e.state.as_ref().map(|s| s.value.as_str()).unwrap_or("unknown");
     t.can_toggle = can("turn_on") && can("turn_off") && !matches!(e.domain.as_str(), "climate" | "scene" | "script");
     t.can_dim = can("set_brightness");
     t.can_lock = can("lock") && can("unlock");
     t.can_set_temp = can("set_temperature");
+    t.slider = match e.domain.as_str() {
+        "fan" if can("set_speed") => "set_speed",
+        "cover" if can("set_position") => "set_position",
+        "media_player" if can("set_volume") => "set_volume",
+        _ => "",
+    }
+    .into();
+    let temps = e.controls.ranges.get("set_temperature");
+    t.temp_min = temps.map(|r| r.min as f32).unwrap_or(-100.0);
+    t.temp_max = temps.map(|r| r.max as f32).unwrap_or(100.0);
+    t.temp_step = temps.and_then(|r| r.step).map(|s| s as f32).unwrap_or(0.5);
+    t.more = controls(d)
+        .iter()
+        .filter(|r| r.part || (r.action != t.slider && !(r.action == "set_temperature" && t.can_set_temp)))
+        .count();
     // An automation runs its actions with `trigger`; its switch turns the
     // automation itself on and off.
     t.can_run = (matches!(e.domain.as_str(), "scene" | "script") && can("turn_on"))
@@ -433,6 +498,23 @@ pub fn tile(d: &Device) -> Tile {
             t.target = num(e, "temperature").map(|v| v as f32);
             t.current = num(e, "current_temperature").map(|v| v as f32);
         }
+        "fan" => {
+            t.level = num(e, "percentage").filter(|_| t.on).map(|p| p.round() as i32);
+            if can("set_speed") {
+                t.speeds = fan_speeds(e);
+                t.speed = t.level.filter(|_| t.speeds > 0).map(|p| speed_of(p as f64, t.speeds)).unwrap_or(0);
+            }
+        }
+        "media_player" => {
+            t.level = num(e, "volume_level").map(|v| (v * 100.0).round() as i32);
+            t.value = e
+                .state
+                .as_ref()
+                .and_then(|s| s.attributes.get("media_title").or_else(|| s.attributes.get("source")))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+        }
         _ => {}
     }
     if t.status == "value" {
@@ -444,6 +526,260 @@ pub fn tile(d: &Device) -> Tile {
         };
     }
     t
+}
+
+/// Most speeds a fan can have for the app to show one button each.
+const MAX_SPEED_BUTTONS: i32 = 6;
+
+/// How many set speeds a fan has, from its `set_speed` step (a fan with
+/// three speeds steps by 33.33 percent). 0 for any speed, or too many to
+/// show as buttons.
+pub fn fan_speeds(e: &Entity) -> i32 {
+    let Some(step) = e.controls.ranges.get("set_speed").and_then(|r| r.step).filter(|s| *s > 0.0) else { return 0 };
+    let n = (100.0 / step).round() as i32;
+    if (2..=MAX_SPEED_BUTTONS).contains(&n) {
+        n
+    } else {
+        0
+    }
+}
+
+/// The speed (1 to `speeds`) nearest a percentage; 0 when stopped.
+pub fn speed_of(percent: f64, speeds: i32) -> i32 {
+    if percent <= 0.0 {
+        return 0;
+    }
+    ((percent * speeds as f64 / 100.0).round() as i32).clamp(1, speeds)
+}
+
+/// The percentage to send for speed `n` of `speeds`.
+pub fn speed_percent(n: i32, speeds: i32) -> f64 {
+    (n as f64 * 100.0 / speeds.max(1) as f64).round()
+}
+
+/// One control in the device menu, for any action the main entity offers
+/// beyond what its tile shows. Built from the entity's actions and controls,
+/// so a new kind of choice from the server shows up without app changes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ControlRow {
+    pub entity_id: String,
+    pub action: String,
+    pub kind: ControlKind,
+    /// For a light built into a device of another kind (a ceiling fan's
+    /// light), not the device itself.
+    pub part: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ControlKind {
+    /// Pick one of `options` (the source's words); `current` is the one in use.
+    Choice { options: Vec<String>, current: Option<String> },
+    /// A value between `min` and `max`, moving by `step` (0: any).
+    Slider { value: Option<f64>, min: f64, max: f64, step: f64, unit: &'static str },
+    /// On or off.
+    Toggle { on: bool },
+    /// Previous, play or pause, next: whichever the entity has.
+    Transport { previous: bool, play_pause: bool, next: bool, playing: bool },
+    /// Buttons of the device's own (a remote's extra commands, like a Bond
+    /// fan's Start dimmer): (entity id, action, label), each pressed on its own.
+    Buttons { buttons: Vec<(String, String, String)> },
+    /// A fan's set speeds, one button each; `current` 1 to `count`, 0 off.
+    Speeds { count: i32, current: i32 },
+    /// White light from `warm` to `cool` kelvin (`set_color_temp`).
+    Warmth { warm: i32, cool: i32 },
+    /// A hue (`set_color`).
+    Hue,
+}
+
+fn text<'a>(e: &'a Entity, key: &str) -> Option<&'a str> {
+    e.state.as_ref()?.attributes.get(key).and_then(Value::as_str)
+}
+
+fn flag(e: &Entity, key: &str) -> bool {
+    e.state.as_ref().and_then(|s| s.attributes.get(key)).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// The attribute that holds an option action's current choice. The state
+/// value itself for a thermostat's mode.
+fn current_choice(e: &Entity, action: &str) -> Option<String> {
+    let key = match action {
+        "set_mode" => return e.state.as_ref().map(|s| s.value.clone()),
+        "set_preset" => "preset_mode",
+        "set_direction" => "direction",
+        "set_fan_mode" => "fan_mode",
+        "set_swing_mode" => "swing_mode",
+        "set_effect" => "effect",
+        "select_source" => "source",
+        "set_sound_mode" => "sound_mode",
+        _ => return None,
+    };
+    text(e, key).map(str::to_string)
+}
+
+/// The controls for the device menu, in a steady order: what the device
+/// does first (speed, position, mode), then the finer settings.
+pub fn controls(d: &Device) -> Vec<ControlRow> {
+    let Some(e) = main_entity(d) else { return vec![] };
+    let can = |a: &str| e.actions.iter().any(|x| x == a);
+    let row = |action: &str, kind: ControlKind| ControlRow { entity_id: e.id.clone(), action: action.into(), kind, part: false };
+    let range = |action: &str, min: f64, max: f64, step: f64| {
+        e.controls.ranges.get(action).map(|r| (r.min, r.max, r.step.unwrap_or(step))).unwrap_or((min, max, step))
+    };
+    let slider = |action: &str, value: Option<f64>, (min, max, step): (f64, f64, f64), unit: &'static str| {
+        row(action, ControlKind::Slider { value, min, max, step, unit })
+    };
+    let mut out = Vec::new();
+    for action in ["set_speed", "set_position", "set_tilt", "set_temperature", "set_humidity", "set_volume"] {
+        if !can(action) {
+            continue;
+        }
+        out.push(match action {
+            "set_speed" if fan_speeds(e) > 0 => {
+                let count = fan_speeds(e);
+                let on = e.state.as_ref().is_some_and(|s| s.value == "on");
+                let current = num(e, "percentage").filter(|_| on).map(|p| speed_of(p, count)).unwrap_or(0);
+                row(action, ControlKind::Speeds { count, current })
+            }
+            "set_speed" => slider(action, num(e, "percentage"), range(action, 0.0, 100.0, 1.0), "%"),
+            "set_position" => slider(action, num(e, "current_position"), (0.0, 100.0, 1.0), "%"),
+            "set_tilt" => slider(action, num(e, "current_tilt_position"), (0.0, 100.0, 1.0), "%"),
+            "set_temperature" => slider(action, num(e, "temperature"), range(action, 7.0, 35.0, 0.5), "°"),
+            "set_humidity" => slider(action, num(e, "humidity"), range(action, 0.0, 100.0, 1.0), "%"),
+            _ => slider(action, num(e, "volume_level").map(|v| v * 100.0), (0.0, 100.0, 1.0), "%"),
+        });
+    }
+    if can("play_pause") || can("next") || can("previous") {
+        let playing = e.state.as_ref().is_some_and(|s| s.value == "playing");
+        out.push(row(
+            "play_pause",
+            ControlKind::Transport { previous: can("previous"), play_pause: can("play_pause"), next: can("next"), playing },
+        ));
+    }
+    for action in [
+        "set_mode",
+        "set_preset",
+        "set_fan_mode",
+        "set_swing_mode",
+        "set_direction",
+        "set_effect",
+        "select_source",
+        "set_sound_mode",
+    ] {
+        let options = e.controls.options_for(action);
+        if can(action) && !options.is_empty() {
+            out.push(row(action, ControlKind::Choice { options: options.to_vec(), current: current_choice(e, action) }));
+        }
+    }
+    if can("oscillate") {
+        out.push(row("oscillate", ControlKind::Toggle { on: flag(e, "oscillating") }));
+    }
+    if can("mute") {
+        out.push(row("mute", ControlKind::Toggle { on: flag(e, "is_volume_muted") }));
+    }
+    // Covers and locks keep their buttons out of the menu: a garage opener's
+    // "Toggle door" must not sit one careless tap away. Buttons the tile's
+    // light row already works (hold to dim, next white) aren't repeated.
+    let secure = matches!(d.kind.as_str(), "cover" | "lock");
+    let light = if e.domain == "light" { None } else { part_light_view(d) };
+    let handled: Vec<String> = light
+        .iter()
+        .flat_map(|l| l.hold.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).chain(l.white.clone()))
+        .collect();
+    const BUTTON_ACTIONS: [&str; 4] = ["press", "start_dimming", "stop_dimming", "cycle_white"];
+    let buttons: Vec<(String, String, String)> = d
+        .entities
+        .iter()
+        .filter(|_| !secure)
+        .filter(|b| b.domain == "button" && !handled.contains(&b.id))
+        .filter(|b| b.state.as_ref().is_none_or(|s| s.value != "unavailable"))
+        .filter_map(|b| {
+            let action = b.actions.iter().find(|a| BUTTON_ACTIONS.contains(&a.as_str()))?;
+            Some((b.id.clone(), action.clone(), button_label(&b.name, &[&d.name, &e.name])))
+        })
+        .collect();
+    if !buttons.is_empty() {
+        out.push(ControlRow { entity_id: String::new(), action: "press".into(), kind: ControlKind::Buttons { buttons }, part: false });
+    }
+    if e.domain != "light" {
+        if let Some(l) = part_light(d) {
+            out.extend(light_rows(l).into_iter().map(|mut r| {
+                r.part = true;
+                r
+            }));
+        }
+    }
+    out
+}
+
+/// A button's name without the device name in front: "Bedroom fan Start
+/// dimmer" on the "Bedroom fan" reads "Start dimmer".
+fn button_label(name: &str, prefixes: &[&str]) -> String {
+    for p in prefixes {
+        let p = p.trim();
+        if p.is_empty() || name.len() <= p.len() {
+            continue;
+        }
+        if name.get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p)) {
+            let rest = name[p.len()..].trim_start();
+            if !rest.is_empty() {
+                let mut c: Vec<char> = rest.chars().collect();
+                c[0] = c[0].to_uppercase().next().unwrap_or(c[0]);
+                return c.into_iter().collect();
+            }
+        }
+    }
+    name.to_string()
+}
+
+/// The light built into a device of another kind, as the tile's light row
+/// picks it: one that turns on and isn't unavailable.
+fn part_light(d: &Device) -> Option<&Entity> {
+    d.entities
+        .iter()
+        .filter(|l| l.domain == "light" && l.actions.iter().any(|a| a == "turn_on"))
+        .find(|l| l.state.as_ref().is_none_or(|s| s.value != "unavailable"))
+}
+
+/// A light's white, color and effect controls. A fan's light has no tile of
+/// its own for them, so they go in the device menu.
+fn light_rows(l: &Entity) -> Vec<ControlRow> {
+    let can = |a: &str| l.actions.iter().any(|x| x == a);
+    let row = |action: &str, kind: ControlKind| ControlRow { entity_id: l.id.clone(), action: action.into(), kind, part: false };
+    let modes: Vec<&str> = l
+        .state
+        .as_ref()
+        .and_then(|s| s.attributes.get("supported_color_modes"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    if can("set_color_temp") && modes.iter().any(|m| matches!(*m, "color_temp" | "rgbww")) {
+        let r = l.controls.ranges.get("set_color_temp");
+        let warm = r.map(|r| r.min).or_else(|| num(l, "min_color_temp_kelvin")).unwrap_or(2700.0) as i32;
+        let cool = r.map(|r| r.max).or_else(|| num(l, "max_color_temp_kelvin")).unwrap_or(6500.0) as i32;
+        out.push(row("set_color_temp", ControlKind::Warmth { warm: warm.min(cool), cool: cool.max(warm) }));
+    }
+    if can("set_color") && modes.iter().any(|m| matches!(*m, "hs" | "xy" | "rgb" | "rgbw" | "rgbww")) {
+        out.push(row("set_color", ControlKind::Hue));
+    }
+    let effects = l.controls.options_for("set_effect");
+    if can("set_effect") && !effects.is_empty() {
+        out.push(row("set_effect", ControlKind::Choice { options: effects.to_vec(), current: current_choice(l, "set_effect") }));
+    }
+    out
+}
+
+/// A source's option word as a label, when the app has no translation for
+/// it: `heat_cool` reads "Heat cool", `Spotify` stays as it is.
+pub fn pretty_option(word: &str) -> String {
+    if !word.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit()) {
+        return word.to_string();
+    }
+    let mut c: Vec<char> = word.replace('_', " ").chars().collect();
+    if let Some(f) = c.first_mut() {
+        *f = f.to_ascii_uppercase();
+    }
+    c.into_iter().collect()
 }
 
 /// One way the device can be reached, as people read it.
@@ -996,7 +1332,7 @@ mod tests {
         assert_eq!((f[2].id, f[2].can_up), (None, false));
         assert_eq!(f[1].rooms.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Kitchen", "Living Room"]);
         let living = &f[1].rooms[1];
-        assert_eq!((living.devices, living.active), (5, 3), "hidden devices are left out; heating counts as active");
+        assert_eq!((living.devices, living.active), (6, 4), "hidden devices are left out; heating and playing count as active");
         assert_eq!(f[2].rooms.last().unwrap().id, NO_ROOM);
         assert_eq!(current_room(&f, None), Some(f[0].rooms[0].id));
         assert_eq!(current_room(&f, Some(999)), Some(f[0].rooms[0].id));
@@ -1054,6 +1390,10 @@ mod tests {
         let mut h = home();
         assert_eq!(move_floor(&h, 1, true), vec![(2, 0), (1, 1)]);
         assert!(move_floor(&h, 2, true).is_empty(), "already on top");
+        // Dropped on the top row (rows are top first): Main goes above Upstairs.
+        assert_eq!(place_floor(&h, 1, 0), vec![(2, 0), (1, 1)]);
+        assert!(place_floor(&h, 2, 0).is_empty(), "already there");
+        assert_eq!(place_floor(&h, 2, 9), vec![(2, 0), (1, 1)], "past the end is the bottom");
         // A floor added by hand has no level yet, so it starts on top.
         h.floors.push(arbitrator_api::Floor { id: 3, house_id: 1, name: "Den".into(), level: None, height_m: None });
         h.floors[0].level = Some(-1);
@@ -1087,7 +1427,7 @@ mod tests {
         assert_eq!(living.last().unwrap().status, "value", "sensors sort after controls");
 
         let blinds = tile(h.devices.iter().find(|d| d.name == "Blinds").unwrap());
-        assert_eq!((blinds.show_open, blinds.show_close, blinds.show_stop), (true, true, false));
+        assert_eq!((blinds.show_open, blinds.show_close, blinds.show_stop), (true, true, true), "these blinds report stop");
     }
 
     #[test]
@@ -1279,5 +1619,111 @@ mod tests {
         living.name = "Lounge".into();
         living.aliases = vec!["Living Room".into()];
         assert_eq!(format_condition_label(&empty("living room"), &h), "Nobody else is in Lounge");
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+    use crate::sample::home;
+
+    fn dev(id: i64) -> Device {
+        home().devices.into_iter().find(|d| d.id == id).unwrap()
+    }
+
+    #[test]
+    fn a_fan_with_presets_gets_every_control_in_its_menu() {
+        let rows = controls(&dev(13));
+        let actions: Vec<&str> = rows.iter().map(|r| r.action.as_str()).collect();
+        assert_eq!(actions, ["set_speed", "set_preset", "set_direction", "oscillate", "press", "set_color_temp"]);
+        // Three set speeds: Low, Medium, High buttons, Medium in use (66%).
+        assert_eq!(rows[0].kind, ControlKind::Speeds { count: 3, current: 2 });
+        assert_eq!(
+            rows[1].kind,
+            ControlKind::Choice { options: vec!["breeze".into(), "sleep".into(), "nature".into()], current: Some("breeze".into()) }
+        );
+        assert_eq!(rows[3].kind, ControlKind::Toggle { on: false });
+        // The fan's rows act on the fan; its light's whites come last, on the light.
+        assert!(rows[..4].iter().all(|r| r.entity_id == "fan.loft" && !r.part));
+        assert_eq!(
+            (rows[5].entity_id.as_str(), rows[5].part, &rows[5].kind),
+            ("light.loft_fan_light", true, &ControlKind::Warmth { warm: 2700, cool: 5000 })
+        );
+        let t = tile(&dev(13));
+        assert_eq!((t.slider.as_str(), t.level, t.more), ("set_speed", Some(66), 5));
+        assert_eq!((t.speeds, t.speed), (3, 2));
+    }
+
+    #[test]
+    fn fan_speeds_come_from_the_step() {
+        assert_eq!((speed_of(33.0, 3), speed_of(47.0, 3), speed_of(66.0, 3), speed_of(100.0, 3)), (1, 1, 2, 3));
+        assert_eq!(speed_of(0.0, 3), 0);
+        assert_eq!((speed_percent(1, 3), speed_percent(2, 3), speed_percent(3, 3)), (33.0, 67.0, 100.0));
+        let mut fan = dev(13).entities.remove(0);
+        fan.controls.ranges.get_mut("set_speed").unwrap().step = Some(1.0);
+        assert_eq!(fan_speeds(&fan), 0, "a hundred speeds is a slider");
+        fan.controls.ranges.get_mut("set_speed").unwrap().step = None;
+        assert_eq!(fan_speeds(&fan), 0);
+    }
+
+    #[test]
+    fn a_thermostat_mode_comes_from_its_state_and_limits_from_controls() {
+        let rows = controls(&dev(4));
+        let mode = rows.iter().find(|r| r.action == "set_mode").unwrap();
+        assert!(matches!(&mode.kind, ControlKind::Choice { current: Some(c), .. } if c == "heat"));
+        let t = tile(&dev(4));
+        assert_eq!((t.temp_min, t.temp_max, t.temp_step), (7.0, 32.0, 0.5));
+        assert_eq!(t.more, 3, "mode, preset and fan mode wait in the menu");
+    }
+
+    #[test]
+    fn a_media_player_shows_volume_on_the_tile_and_playback_in_the_menu() {
+        let t = tile(&dev(17));
+        assert_eq!((t.status.as_str(), t.on, t.slider.as_str(), t.level), ("playing", true, "set_volume", Some(25)));
+        assert_eq!(t.value, "Song");
+        let rows = controls(&dev(17));
+        assert!(rows.iter().any(|r| matches!(
+            r.kind,
+            ControlKind::Transport { previous: true, play_pause: true, next: true, playing: true }
+        )));
+    }
+
+    #[test]
+    fn a_plain_switch_has_no_menu_controls() {
+        assert!(controls(&dev(2)).is_empty());
+        assert_eq!(tile(&dev(2)).slider, "");
+    }
+
+    #[test]
+    fn a_bond_fan_holds_to_dim_and_lists_its_other_buttons() {
+        let t = tile(&dev(13));
+        let light = t.light.unwrap();
+        assert_eq!(light.hold, Some(("button.loft_fan_start_dimmer".into(), "button.loft_fan_stop_actions".into())));
+        assert_eq!(light.white.as_deref(), Some("button.loft_fan_toggle_light_temp"));
+        // The light row works dim and white; the menu keeps only the rest.
+        let rows = controls(&dev(13));
+        let buttons = rows.iter().find(|r| r.action == "press").unwrap();
+        assert_eq!(
+            buttons.kind,
+            ControlKind::Buttons {
+                buttons: vec![("button.loft_fan_toggle_power".into(), "press".into(), "Toggle power".into())]
+            }
+        );
+        // A garage opener's buttons never reach the menu.
+        let mut garage = dev(16);
+        let mut b = garage.entities[0].clone();
+        b.id = "button.garage_toggle_door".into();
+        b.domain = "button".into();
+        b.actions = vec!["press".into()];
+        garage.entities.push(b);
+        assert!(controls(&garage).iter().all(|r| r.action != "press"));
+        assert_eq!(button_label("Toggle light temp", &["Bedroom fan"]), "Toggle light temp");
+    }
+
+    #[test]
+    fn option_words_read_as_labels() {
+        assert_eq!(pretty_option("heat_cool"), "Heat cool");
+        assert_eq!(pretty_option("Spotify"), "Spotify");
+        assert_eq!(pretty_option("HDMI 1"), "HDMI 1");
     }
 }

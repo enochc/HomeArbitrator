@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub use arbitrator_api::{Controls, ValueRange};
+
 /// Everything one source exposes, from a full discovery run.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Discovery {
@@ -47,6 +49,10 @@ pub struct DiscoveredEntity {
     /// The source hides it. New devices made only of hidden entities start hidden.
     pub hidden: bool,
     pub state: Option<EntityState>,
+    /// The choices and ranges behind its actions. `None` keeps what is
+    /// stored: a source that can't say right now (the entity is unavailable
+    /// and reports nothing) must not wipe what it said before.
+    pub controls: Option<arbitrator_api::Controls>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -186,19 +192,21 @@ pub struct MovedEntity {
 }
 
 /// One command for one entity, in Arbitrator's action vocabulary.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Action {
     pub external_id: String,
-    /// `turn_on`, `turn_off`, `toggle`, `set_brightness`, `set_temperature`,
-    /// `set_volume`, `set_color`, `set_color_temp`, `open`, `close`, `lock`,
-    /// `unlock`, `trigger`.
+    /// The words of [`arbitrator_api::ActionRequest::action`].
     pub action: String,
-    /// Percent for brightness and volume, degrees for temperature, hue
-    /// (0 to 360) for `set_color`, kelvin for `set_color_temp`.
+    /// Percent for brightness, volume, fan speed, position, tilt and
+    /// humidity, degrees for temperature, hue (0 to 360) for `set_color`,
+    /// kelvin for `set_color_temp`, 1 or 0 for `oscillate` and `mute`.
     pub value: Option<f64>,
     /// Saturation percent for `set_color`; full when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saturation: Option<f64>,
+    /// The choice for actions that take one (`set_preset`, `set_mode`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -217,7 +225,8 @@ pub fn device_kind<'a>(domains: impl IntoIterator<Item = &'a str>) -> String {
         .iter()
         .find(|p| domains.contains(p))
         .map(|s| s.to_string())
-        .or_else(|| domains.first().map(|s| s.to_string()))
+        // A button is a remote's extra command, never what a device is.
+        .or_else(|| domains.iter().find(|d| **d != "button").or(domains.first()).map(|s| s.to_string()))
         .unwrap_or_else(|| "unknown".into())
 }
 
@@ -230,6 +239,7 @@ mod traffic_tests {
         assert_eq!(device_kind(["light", "cover", "lock", "binary_sensor"]), "cover");
         assert_eq!(device_kind(["light", "fan"]), "fan");
         assert_eq!(device_kind(["sensor", "light"]), "light");
+        assert_eq!(device_kind(["button", "sensor"]), "sensor");
     }
 
     #[test]

@@ -390,7 +390,7 @@ pub fn normalize_spec(spec: &AutomationSpec, home: &Home) -> Result<AutomationSp
                 if !eid.contains('.') || act.is_empty() {
                     return Err(codes::INVALID_REQUEST);
                 }
-                let probe = Action { external_id: eid.clone(), action: act.clone(), value: *value, saturation: None };
+                let probe = Action { external_id: eid.clone(), action: act.clone(), value: *value, saturation: None, option: None };
                 if home_assistant::service_for(&probe).is_none() {
                     return Err(codes::UNSUPPORTED_ACTION);
                 }
@@ -668,7 +668,7 @@ pub fn compile_ha_config(
     for a in &spec.actions {
         let v = match a {
             AutomationAction::DeviceAction { entity_id, action, value, .. } => {
-                let probe = Action { external_id: entity_id.clone(), action: action.clone(), value: *value, saturation: None };
+                let probe = Action { external_id: entity_id.clone(), action: action.clone(), value: *value, saturation: None, option: None };
                 let (domain, service, data) = home_assistant::service_for(&probe).ok_or(codes::UNSUPPORTED_ACTION)?;
                 let mut obj = Map::new();
                 obj.insert("action".into(), json!(format!("{domain}.{service}")));
@@ -1163,6 +1163,7 @@ mod tests {
                         domain: "light".into(),
                         actions: vec!["turn_on".into(), "turn_off".into()],
                         via: vec![],
+                        controls: Default::default(),
                         state: None,
                     }],
                 },
@@ -1180,6 +1181,7 @@ mod tests {
                         domain: "light".into(),
                         actions: vec!["turn_on".into(), "turn_off".into(), "set_brightness".into()],
                         via: vec![],
+                        controls: Default::default(),
                         state: None,
                     }],
                 },
