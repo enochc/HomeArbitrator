@@ -1566,6 +1566,16 @@ export component AppWindow inherits Window {
     in property <[HiddenItem]> room-menu-merge-choices;
     in-out property <int> room-menu-merge-into;
     in-out property <string> room-menu-merge-name;
+    // Stairs height editor in the room menu: the floor whose stairs up are
+    // being set (0 while closed), and the barometer measure on phones.
+    in-out property <int> height-floor;
+    in-out property <string> height-floor-label;
+    in-out property <string> height-edit;
+    in property <bool> can-measure-height;
+    // 0 not measuring, 1 reading the starting height, 2 walking.
+    in property <int> measure-state;
+    in property <string> measure-status;
+    in property <string> height-note;
 
     // Automations view & editor wizard (room-id == -1).
     in property <string> automations-note;
@@ -1648,6 +1658,11 @@ export component AppWindow inherits Window {
     callback set-room-floor(int, int);
     callback move-floor(int, bool);
     callback add-floor(int, string);
+    // Floor id and the height as typed (metres; empty forgets it).
+    callback save-floor-height(int, string);
+    callback measure-start();
+    callback measure-done();
+    callback measure-cancel();
     // Merge room `from` (second) into room `into` (first).
     callback merge-room(int, int);
     // "This person (beacon) is in this scanner room."
@@ -2456,7 +2471,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 Rectangle { height: 1px; background: Theme.border-subtle; }
-                Text {
+                if root.height-floor == 0: Text {
                     text: root.room-menu-floors.length > 0
                         ? @tr("Floor, top floor first. Keep them in order: room presence uses it to tell up the stairs from down.")
                         : @tr("This house has no floors yet. Add one:");
@@ -2464,6 +2479,8 @@ export component AppWindow inherits Window {
                     font-size: 12px;
                     wrap: word-wrap;
                 }
+                if root.height-floor == 0: VerticalLayout {
+                spacing: 10px;
                 for f in root.room-menu-floors: HorizontalLayout {
                     spacing: 6px;
                     Text {
@@ -2474,6 +2491,18 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
+                    }
+                    // The stairs up from this floor: how high, for presence.
+                    if f.above != "": ActionButton {
+                        text: f.height != "" ? @tr("↑ {} m", f.height) : @tr("↑ Height");
+                        variant: "ghost";
+                        compact: true;
+                        enabled: !root.busy;
+                        clicked => {
+                            root.height-floor = f.id;
+                            root.height-floor-label = @tr("Stairs from {} up to {}", f.name, f.above);
+                            root.height-edit = f.height;
+                        }
                     }
                     if !f.current: ActionButton {
                         text: @tr("Put here");
@@ -2496,7 +2525,8 @@ export component AppWindow inherits Window {
                         clicked => { root.move-floor(f.id, false); }
                     }
                 }
-                HorizontalLayout {
+                }
+                if root.height-floor == 0: HorizontalLayout {
                     spacing: 8px;
                     LineEdit {
                         text <=> root.room-menu-new-floor;
@@ -2513,14 +2543,104 @@ export component AppWindow inherits Window {
                 }
                 // One room known by two names ("Living Room" and "Family
                 // Room"): fold this one into the other.
-                if root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Rectangle { height: 1px; background: Theme.border-subtle; }
-                if root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Text {
+                if root.height-floor != 0: VerticalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: root.height-floor-label;
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: @tr("Room presence uses this to count flights of stairs. A floor without one counts as 2.8 m.");
+                        color: Theme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            text <=> root.height-edit;
+                            placeholder-text: @tr("Metres, e.g. 2.6");
+                            input-type: decimal;
+                            horizontal-stretch: 1;
+                            accepted => { root.save-floor-height(root.height-floor, self.text); }
+                        }
+                        ActionButton {
+                            text: @tr("Save");
+                            variant: "primary";
+                            enabled: !root.busy && root.measure-state == 0;
+                            clicked => { root.save-floor-height(root.height-floor, root.height-edit); }
+                        }
+                    }
+                    if root.can-measure-height && root.measure-state == 0: HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: @tr("Or measure it: press Start at one end of the stairs, walk to the other floor, stand still for 30 seconds, then press Done.");
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        ActionButton {
+                            text: @tr("Start");
+                            enabled: !root.busy;
+                            clicked => { root.measure-start(); }
+                        }
+                    }
+                    if root.measure-state != 0: HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: root.measure-status;
+                            color: Theme.text;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        ActionButton {
+                            text: @tr("Cancel");
+                            variant: "ghost";
+                            compact: true;
+                            clicked => { root.measure-cancel(); }
+                        }
+                        ActionButton {
+                            text: @tr("Done");
+                            variant: "primary";
+                            compact: true;
+                            enabled: root.measure-state == 2;
+                            clicked => { root.measure-done(); }
+                        }
+                    }
+                    if root.height-note != "": Text {
+                        text: root.height-note;
+                        color: Theme.accent;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            text: @tr("Back to floors");
+                            variant: "ghost";
+                            compact: true;
+                            clicked => {
+                                root.measure-cancel();
+                                root.height-floor = 0;
+                            }
+                        }
+                    }
+                }
+                if root.height-floor == 0 && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Rectangle { height: 1px; background: Theme.border-subtle; }
+                if root.height-floor == 0 && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Text {
                     text: @tr("Same room as another? Merge it in: its devices move there, its name becomes another name for that room, and this room is removed (in Home Assistant too, when room changes sync there).");
                     color: Theme.muted;
                     font-size: 12px;
                     wrap: word-wrap;
                 }
-                if root.room-menu-merge-into == 0: Flickable {
+                if root.height-floor == 0 && root.room-menu-merge-into == 0: Flickable {
                     height: Math.min(merge-list.preferred-height, 150px);
                     content-height: merge-list.preferred-height;
                     merge-list := VerticalLayout {

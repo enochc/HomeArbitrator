@@ -5,6 +5,27 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-21: Measured floor heights
+
+The stairs check assumed every storey is 2.8 m, but the phone logged a 2.4 m
+flight, so two real flights could fall short of the 4.6 m that two floors
+needed. Each floor can now carry its height up to the next floor.
+
+- Migration 0007 adds `floors.height_m`. Arbitrator's own value: no source
+  sets it and sync leaves it alone. `PATCH /v1/floors/{id}` and
+  `POST /v1/floors` take `height_m` (1 to 10 m, `null` forgets it);
+  `GET /v1/home` returns it. A change reloads the presence floors at once.
+- `presence/tracker.rs`: a flight counts when the climb reaches 1.8/2.8 of
+  that flight's height; reaching a floor two away needs every flight in
+  between in full plus that share of the last one. Floors without a height
+  count as 2.8 m, so nothing changes until heights are set.
+- App: in the room menu, each floor with one above gets an "↑ Height" button.
+  It opens a box to type the height in. On a phone with a barometer it also
+  offers Start / Done: Start reads the height where you stand, walk the
+  stairs, stand still for 30 s (the app counts it), press Done, and the
+  difference is saved as that floor's height. `altimeter.rs` is the
+  per-platform piece; only Android (`FloorMeter.kt`) has one so far.
+
 ## 2026-12-21: Quicker Android rebuilds
 
 Every Android build ran the Rust side with the release profile (thin LTO, one

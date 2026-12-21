@@ -32,11 +32,13 @@ pub fn load_houses(conn: &Connection) -> Result<Vec<House>> {
 
 pub fn load_floors(conn: &Connection) -> Result<Vec<Floor>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, house_id, name, level FROM floors
+        "SELECT id, house_id, name, level, height_m FROM floors
          ORDER BY house_id, level IS NULL, level, name COLLATE NOCASE, id",
     )?;
     let floors = stmt
-        .query_map([], |r| Ok(Floor { id: r.get(0)?, house_id: r.get(1)?, name: r.get(2)?, level: r.get(3)? }))?
+        .query_map([], |r| {
+            Ok(Floor { id: r.get(0)?, house_id: r.get(1)?, name: r.get(2)?, level: r.get(3)?, height_m: r.get(4)? })
+        })?
         .collect();
     floors
 }

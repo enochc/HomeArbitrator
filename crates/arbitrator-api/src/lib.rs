@@ -61,6 +61,10 @@ pub struct Floor {
     pub name: String,
     /// 0 ground, 1 up, -1 basement. None when the source doesn't say.
     pub level: Option<i64>,
+    /// Metres from this floor up to the next one, measured or typed in.
+    /// Room presence uses it to tell how many flights a phone climbed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_m: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -166,6 +170,9 @@ pub struct FloorPatch {
     pub name: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
     pub level: Option<Option<i64>>,
+    /// Metres up to the next floor ([FLOOR_HEIGHT_M]); `null` forgets it.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub height_m: Option<Option<f64>>,
     /// Only for `POST`: which house. Defaults to the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub house_id: Option<i64>,
@@ -177,6 +184,9 @@ pub struct HousePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
+
+/// The floor heights (metres, floor to next floor) a server accepts.
+pub const FLOOR_HEIGHT_M: std::ops::RangeInclusive<f64> = 1.0..=10.0;
 
 fn first_house() -> i64 {
     1
@@ -560,6 +570,8 @@ pub mod codes {
     pub const UNKNOWN_ENTITY: &str = "unknown_entity";
     pub const SAME_DEVICE: &str = "same_device";
     pub const SAME_ROOM: &str = "same_room";
+    /// A floor height outside [super::FLOOR_HEIGHT_M].
+    pub const BAD_HEIGHT: &str = "bad_height";
     /// `GET /v1/presence` on an older server with no presence source set up.
     pub const PRESENCE_OFF: &str = "presence_off";
     /// Automation changes require Home Assistant REST access on the server.

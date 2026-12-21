@@ -496,7 +496,7 @@ mod edit_tests {
     use super::*;
     use crate::db::open_in_memory;
     use crate::edit::{merge_rooms, patch_device, patch_room, EditError};
-    use crate::home::{load_device, load_home};
+    use crate::home::{load_device, load_floor, load_home};
     use crate::edit::{add_floor, patch_floor};
     use crate::model::{DiscoveredArea, DiscoveredDevice, DiscoveredFloor};
     use arbitrator_api::{DevicePatch, FloorPatch, RoomPatch};
@@ -775,7 +775,7 @@ mod edit_tests {
         assert_eq!(home.rooms[0].floor_id, Some(main.id));
 
         // A floor a person adds, and a room moved onto it, survive sync.
-        let up = add_floor(&c, &FloorPatch { name: Some(Some("Upstairs".into())), level: Some(Some(1)), house_id: None }).unwrap();
+        let up = add_floor(&c, &FloorPatch { name: Some(Some("Upstairs".into())), level: Some(Some(1)), ..Default::default() }).unwrap();
         let r = patch_room(&mut c, room, &RoomPatch { floor_id: Some(Some(up.id)), ..Default::default() }).unwrap();
         assert_eq!(r.floor.as_deref(), Some("Upstairs"));
         apply_discovery(&mut c, "ha_main", &discovery("Hue", &[]), 2).unwrap();
@@ -787,6 +787,15 @@ mod edit_tests {
         patch_floor(&mut c, main.id, &FloorPatch { level: Some(Some(5)), ..Default::default() }).unwrap();
         apply_discovery(&mut c, "ha_main", &discovery("Hue", &[]), 3).unwrap();
         assert_eq!(load_home(&c, false).unwrap().floors[1].level, Some(5));
+
+        // A height is Arbitrator's own: kept through sync, checked, clearable.
+        patch_floor(&mut c, main.id, &FloorPatch { height_m: Some(Some(2.437)), ..Default::default() }).unwrap();
+        apply_discovery(&mut c, "ha_main", &discovery("Hue", &[]), 4).unwrap();
+        assert_eq!(load_floor(&c, main.id).unwrap().unwrap().height_m, Some(2.44));
+        let bad = patch_floor(&mut c, main.id, &FloorPatch { height_m: Some(Some(0.2)), ..Default::default() });
+        assert_eq!(bad.unwrap_err().code(), "bad_height");
+        patch_floor(&mut c, main.id, &FloorPatch { height_m: Some(None), ..Default::default() }).unwrap();
+        assert_eq!(load_floor(&c, main.id).unwrap().unwrap().height_m, None);
 
         let bad = patch_room(&mut c, room, &RoomPatch { floor_id: Some(Some(999)), ..Default::default() });
         assert_eq!(bad.unwrap_err().code(), "unknown_floor");

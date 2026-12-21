@@ -23,6 +23,7 @@ class MainActivity : NativeActivity() {
 
     private lateinit var speech: Speech
     private lateinit var secrets: SecretStore
+    private lateinit var floorMeter: FloorMeter
     /** A listen request waiting on the microphone permission prompt. */
     private var pendingListen = false
     /** A permission prompt is up. Android refuses a second one until it is answered. */
@@ -36,6 +37,7 @@ class MainActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         speech = Speech(this)
         secrets = SecretStore(this)
+        floorMeter = FloorMeter(this)
         listenOnStart = intent?.action == ACTION_LISTEN
         super.onCreate(savedInstanceState)
         lastSsid = AppSettings.load(this).homeSsid
@@ -49,6 +51,7 @@ class MainActivity : NativeActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(askForPresence)
+        floorMeter.cancel()
         speech.shutdown()
         super.onDestroy()
     }
@@ -104,6 +107,18 @@ class MainActivity : NativeActivity() {
         val note = if (missing.isEmpty()) "" else " Not allowed yet: ${missing.joinToString(", ")}."
         return "Beacon: ${BleBeacon.statusText}. Motion: ${MotionWatcher.statusText}.$note"
     }
+
+    // Measuring a floor's height with the barometer (no permission needed).
+
+    fun floorMeterAvailable(): Boolean = floorMeter.available
+
+    fun floorMeterStart(): Boolean = floorMeter.start()
+
+    fun floorMeterClimb(): Float = floorMeter.climb()
+
+    fun floorMeterFinish(): Float = floorMeter.finish()
+
+    fun floorMeterCancel() = floorMeter.cancel()
 
     // ---------- Permissions ----------
     //

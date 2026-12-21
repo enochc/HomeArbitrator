@@ -245,6 +245,10 @@ pub struct FloorChoice {
     /// Whether "up" / "down" can move it in the house's order.
     pub can_up: bool,
     pub can_down: bool,
+    /// The floor right above, whose stairs [height_m] measures. `None` on top.
+    pub above: Option<String>,
+    /// Metres up to the floor above, when measured or typed in.
+    pub height_m: Option<f64>,
 }
 
 /// Every floor of `room`'s house, top floor first (how people picture a
@@ -263,8 +267,29 @@ pub fn floor_choices(home: &Home, room: i64) -> Vec<FloorChoice> {
             current: r.floor_id == Some(f.id),
             can_up: i + 1 < n,
             can_down: i > 0,
+            above: order.get(i + 1).map(|a| a.name.clone()),
+            height_m: f.height_m,
         })
         .collect()
+}
+
+/// A floor height as typed: metres, with a comma or a point, an optional
+/// "m". `Ok(None)` for an empty box (forget the height); `Err` for anything
+/// that isn't a sensible height.
+pub fn parse_height(text: &str) -> Result<Option<f64>, ()> {
+    let t = text.trim().trim_end_matches('m').trim().replace(',', ".");
+    if t.is_empty() {
+        return Ok(None);
+    }
+    match t.parse::<f64>() {
+        Ok(h) if arbitrator_api::FLOOR_HEIGHT_M.contains(&h) => Ok(Some(h)),
+        _ => Err(()),
+    }
+}
+
+/// A height for the box and labels: "2.43".
+pub fn height_text(h: f64) -> String {
+    format!("{h:.2}")
 }
 
 /// A house's floors from the bottom up: by level (floors with no level
@@ -1005,6 +1030,15 @@ mod tests {
     }
 
     #[test]
+    fn heights_parse_as_people_type_them() {
+        assert_eq!(parse_height(" 2.45 m"), Ok(Some(2.45)));
+        assert_eq!(parse_height("2,6"), Ok(Some(2.6)));
+        assert_eq!(parse_height(""), Ok(None));
+        assert!(parse_height("0.3").is_err() && parse_height("tall").is_err());
+        assert_eq!(height_text(2.437), "2.44");
+    }
+
+    #[test]
     fn floor_choices_list_top_floor_first() {
         let h = home();
         let c = floor_choices(&h, 3);
@@ -1013,6 +1047,8 @@ mod tests {
         assert!(c[0].current && !c[1].current);
         assert!(!c[0].can_up && c[0].can_down);
         assert!(c[1].can_up && !c[1].can_down);
+        assert_eq!((c[0].above.as_deref(), c[1].above.as_deref()), (None, Some("Upstairs")));
+        assert_eq!(c[1].height_m, Some(2.6));
         assert!(floor_choices(&h, 999).is_empty());
     }
 
@@ -1022,7 +1058,7 @@ mod tests {
         assert_eq!(move_floor(&h, 1, true), vec![(2, 0), (1, 1)]);
         assert!(move_floor(&h, 2, true).is_empty(), "already on top");
         // A floor added by hand has no level yet, so it starts on top.
-        h.floors.push(arbitrator_api::Floor { id: 3, house_id: 1, name: "Den".into(), level: None });
+        h.floors.push(arbitrator_api::Floor { id: 3, house_id: 1, name: "Den".into(), level: None, height_m: None });
         h.floors[0].level = Some(-1);
         h.floors[1].level = Some(0);
         // Down once: below Upstairs. Levels become -1, 0, 1 bottom up.

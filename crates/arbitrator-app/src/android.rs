@@ -210,6 +210,29 @@ pub fn presence_status() -> String {
     .unwrap_or_default()
 }
 
+/// The barometer floor meter (`FloorMeter.kt`), see `altimeter.rs`.
+pub fn floor_meter_available() -> bool {
+    with_activity(|env, a| env.call_method(a, "floorMeterAvailable", "()Z", &[])?.z()).unwrap_or(false)
+}
+
+pub fn floor_meter_start() -> bool {
+    with_activity(|env, a| env.call_method(a, "floorMeterStart", "()Z", &[])?.z()).unwrap_or(false)
+}
+
+/// Metres climbed so far; `None` while the starting height is being read.
+pub fn floor_meter_climb() -> Option<f32> {
+    with_activity(|env, a| env.call_method(a, "floorMeterClimb", "()F", &[])?.f()).filter(|m| m.is_finite())
+}
+
+/// Stops the meter: metres from the start to now, `None` if it couldn't tell.
+pub fn floor_meter_finish() -> Option<f32> {
+    with_activity(|env, a| env.call_method(a, "floorMeterFinish", "()F", &[])?.f()).filter(|m| m.is_finite())
+}
+
+pub fn floor_meter_cancel() {
+    with_activity(|env, a| env.call_method(a, "floorMeterCancel", "()V", &[]).map(|_| ()));
+}
+
 /// What to do when the widget is tapped while the app is open.
 pub fn set_listen_sink(f: Box<dyn Fn() + Send>) {
     *LISTEN.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);

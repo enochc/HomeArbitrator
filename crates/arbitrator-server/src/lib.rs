@@ -262,7 +262,8 @@ fn edit_error(e: edit::EditError) -> Response {
         | edit::EditError::UnknownEntity
         | edit::EditError::SameDevice
         | edit::EditError::SameRoom
-        | edit::EditError::IncompatibleDevices => StatusCode::UNPROCESSABLE_ENTITY,
+        | edit::EditError::IncompatibleDevices
+        | edit::EditError::BadHeight => StatusCode::UNPROCESSABLE_ENTITY,
         edit::EditError::Db(ref err) => return internal(err),
     };
     error(status, e.code())
@@ -489,7 +490,7 @@ async fn post_floor(State(app): State<Arc<App>>, body: Result<Json<FloorPatch>, 
     }
 }
 
-/// `PATCH /v1/floors/{id}`: name, level. Returns the floor.
+/// `PATCH /v1/floors/{id}`: name, level, height_m. Returns the floor.
 async fn patch_floor(
     State(app): State<Arc<App>>,
     Path(id): Path<i64>,
@@ -502,6 +503,9 @@ async fn patch_floor(
     let sent = p.clone();
     match app.db(move |c| Ok(edit::patch_floor(c, id, &p))).await {
         Ok(Ok(f)) => {
+            if sent.height_m.is_some() {
+                presence::load_floors(&app).await;
+            }
             layout::floor_changed(&app, id, &sent).await;
             Json(f).into_response()
         }

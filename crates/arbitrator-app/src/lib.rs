@@ -4,6 +4,7 @@
 
 #[cfg(target_os = "android")]
 pub mod android;
+pub mod altimeter;
 pub mod client;
 pub mod debug;
 pub mod prefs;
@@ -640,6 +641,8 @@ impl Screen {
             ui.set_room_menu_edit_name(r.name.as_str().into());
             ui.set_room_menu_new_floor("".into());
             ui.set_room_menu_merge_into(0);
+            ui.set_height_floor(0);
+            ui.set_height_note("".into());
         }
         ui.set_room_menu_room(room as i32);
         ui.set_room_menu_name(r.name.as_str().into());
@@ -651,6 +654,8 @@ impl Screen {
             current: f.current,
             can_up: f.can_up,
             can_down: f.can_down,
+            above: f.above.unwrap_or_default().into(),
+            height: f.height_m.map(view::height_text).unwrap_or_default().into(),
         })));
         ui.set_room_menu_merge_choices(model(
             view::merge_choices(home, room).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
@@ -1289,6 +1294,24 @@ pub fn run() -> Result<(), slint::PlatformError> {
             worker.send(Command::AddFloor { name, house, room: room as i64 });
         }
     });
+    ui.on_save_floor_height({
+        let (ui, worker) = (ui.as_weak(), worker.clone());
+        move |floor, text| {
+            let Some(ui) = ui.upgrade() else { return };
+            match view::parse_height(&text) {
+                Ok(height) => {
+                    ui.set_height_note(match height {
+                        Some(h) => format!("Saved {} m.", view::height_text(h)),
+                        None => "Cleared: this flight counts as 2.8 m.".to_string(),
+                    }
+                    .into());
+                    worker.send(Command::SetFloorHeight { floor: floor as i64, height });
+                }
+                Err(()) => ui.set_height_note("Type the height in metres, between 1 and 10.".into()),
+            }
+        }
+    });
+    wire_measure(&ui, &worker);
     ui.on_set_presence_room({
         let worker = worker.clone();
         move |beacon, room| worker.send(Command::SetPresenceRoom { beacon: beacon.to_string(), room: room.to_string() })
@@ -1515,6 +1538,7 @@ impl Talk {
         ui.set_ble_fast(p.ble_fast);
         ui.set_home_ssid(p.home_ssid.as_str().into());
         ui.set_is_android(cfg!(target_os = "android"));
+        ui.set_can_measure_height(altimeter::available());
         ui.set_speech_out(self.speaker.borrow().available());
         drop(p);
         self.show_voices(ui);
@@ -1693,6 +1717,100 @@ impl Talk {
 const MODEL_MB: u32 = speech::model::SIZE_MB;
 #[cfg(target_os = "android")]
 const MODEL_MB: u32 = 0;
+
+/// The barometer measure in the stairs height editor: Start reads the height
+/// here, a timer shows the climb while walking (and how long it has held
+/// steady, for the half minute standing still), Done saves the difference as
+/// the floor's height without asking. Closing the editor or the room menu
+/// stops the barometer.
+fn wire_measure(ui: &AppWindow, worker: &Rc<Worker>) {
+    /// A climb that moves less than this counts as standing still.
+    const STEADY_M: f32 = 0.3;
+    struct Steady {
+        at: f32,
+        since: Instant,
+    }
+    let timer = Rc::new(slint::Timer::default());
+    let steady: Rc<RefCell<Option<Steady>>> = Rc::new(RefCell::new(None));
+    let stop = {
+        let timer = timer.clone();
+        move |ui: &AppWindow| {
+            timer.stop();
+            altimeter::cancel();
+            ui.set_measure_state(0);
+        }
+    };
+    ui.on_measure_start({
+        let (ui, timer, steady, stop) = (ui.as_weak(), timer.clone(), steady.clone(), stop.clone());
+        move || {
+            let Some(w) = ui.upgrade() else { return };
+            if !altimeter::start() {
+                w.set_height_note("This device has no barometer to measure with.".into());
+                return;
+            }
+            *steady.borrow_mut() = None;
+            w.set_height_note("".into());
+            w.set_measure_state(1);
+            w.set_measure_status("Reading the starting height. Hold still a moment.".into());
+            let (ui, steady, stop) = (ui.clone(), steady.clone(), stop.clone());
+            timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
+                let Some(w) = ui.upgrade() else { return };
+                if !w.get_room_menu_open() || w.get_height_floor() == 0 {
+                    stop(&w);
+                    return;
+                }
+                let Some(climb) = altimeter::climb() else { return };
+                let now = Instant::now();
+                let mut s = steady.borrow_mut();
+                match &*s {
+                    Some(st) if (climb - st.at).abs() < STEADY_M => {}
+                    _ => *s = Some(Steady { at: climb, since: now }),
+                }
+                let still = s.as_ref().map(|st| now.saturating_duration_since(st.since).as_secs()).unwrap_or(0);
+                w.set_measure_state(2);
+                w.set_measure_status(
+                    if climb.abs() < 1.0 {
+                        format!("{climb:+.1} m. Walk the stairs to the other floor.")
+                    } else if still < 30 {
+                        format!("{climb:+.1} m. Stand still: {still} of 30 s.")
+                    } else {
+                        format!("{climb:+.1} m, steady for {still} s. Press Done.")
+                    }
+                    .into(),
+                );
+            });
+        }
+    });
+    ui.on_measure_done({
+        let (ui, worker, timer) = (ui.as_weak(), worker.clone(), timer.clone());
+        move || {
+            let Some(w) = ui.upgrade() else { return };
+            timer.stop();
+            w.set_measure_state(0);
+            let floor = w.get_height_floor() as i64;
+            let Some(climb) = altimeter::finish() else {
+                w.set_height_note("Not enough readings to tell. Try again, and wait a few seconds before Done.".into());
+                return;
+            };
+            let h = (climb.abs() as f64 * 100.0).round() / 100.0;
+            if !arbitrator_api::FLOOR_HEIGHT_M.contains(&h) || floor == 0 {
+                w.set_height_note(format!("Measured {h:.2} m, too little for a flight of stairs. Not saved.").into());
+                return;
+            }
+            w.set_height_edit(view::height_text(h).into());
+            w.set_height_note(format!("Measured {} m and saved.", view::height_text(h)).into());
+            worker.send(Command::SetFloorHeight { floor, height: Some(h) });
+        }
+    });
+    ui.on_measure_cancel({
+        let ui = ui.as_weak();
+        move || {
+            if let Some(w) = ui.upgrade() {
+                stop(&w);
+            }
+        }
+    });
+}
 
 fn set_can_listen(ui: &AppWindow, ready: bool) {
     ui.set_model_ready(ready);

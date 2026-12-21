@@ -46,6 +46,8 @@ pub enum Command {
     AddFloor { name: String, house: i64, room: i64 },
     /// Set several floors' levels (reordering), then reload.
     SetLevels(Vec<(i64, i64)>),
+    /// Set (or with `None` forget) a floor's height to the next floor, then reload.
+    SetFloorHeight { floor: i64, height: Option<f64> },
     /// Put a person in a room by hand, then refresh presence.
     SetPresenceRoom { beacon: String, room: String },
     /// Drop a stale phone from the People list.
@@ -218,6 +220,12 @@ impl Worker {
                                 .try_for_each(|(id, level)| {
                                     c.patch_floor(*id, &FloorPatch { level: Some(Some(*level)), ..Default::default() }).map(|_| ())
                                 })
+                                .and_then(|_| load(Some(c), &mut etag, &emit)),
+                            None => Err(no_server()),
+                        },
+                        Command::SetFloorHeight { floor, height } => match &client {
+                            Some(c) => c
+                                .patch_floor(floor, &FloorPatch { height_m: Some(height), ..Default::default() })
                                 .and_then(|_| load(Some(c), &mut etag, &emit)),
                             None => Err(no_server()),
                         },

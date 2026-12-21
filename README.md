@@ -141,7 +141,7 @@ ever read from the environment.
 | `PATCH /v1/rooms/{id}` | bearer | Set `name`, `aliases`, `floor_id`, same rules |
 | `POST /v1/rooms/{id}/merge` | bearer | `{"from": 7}`: one room known by two names. `from`'s devices move into this room, its name and aliases become aliases here, it takes `from`'s floor if it had none, and `from` is deleted. Later syncs put anything still in `from`'s source area here. With layout write-back on, Home Assistant gets the same merge: devices and entities move to the kept area, the old name joins its aliases, and the old area is deleted. |
 | `POST /v1/floors` | bearer | Add a floor: `name`, optional `level` (0 ground, 1 up, -1 basement) and `house_id` |
-| `PATCH /v1/floors/{id}` | bearer | Set `name`, `level`. Values set here win over the source. |
+| `PATCH /v1/floors/{id}` | bearer | Set `name`, `level`, `height_m` (metres up to the next floor, for room presence). Values set here win over the source. |
 | `PATCH /v1/houses/{id}` | bearer | Rename a house |
 | `GET`, `PUT /v1/facts` | bearer | House facts as a list, `{"facts": [...]}`, 4000 characters at most in all |
 | `GET /v1/push/traffic` | bearer | What each push subscription has received since the service started, per entity, busiest first: `received`, `bytes`, `kept` (written), `dropped` (unwanted domain, or only unkept attributes changed), `last_at`. The busiest entities of each hour are also logged as `push traffic, last hour`. |

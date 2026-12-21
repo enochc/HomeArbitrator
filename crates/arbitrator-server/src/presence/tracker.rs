@@ -22,6 +22,8 @@
 //! to a room on another floor: above it after climbing, below it after going
 //! down, when the floors' levels are known. The climb also has to be enough
 //! for the number of floors: one flight never skips the floor in between.
+//! Each floor's height to the next comes from the database (measured with a
+//! phone's barometer, or typed in); a floor without one counts as [STOREY_M].
 //! Stairs still count when the "still" report is what tells of them.
 //!
 //! After a restart a saved phone's motion is unknown until it next reports.
@@ -75,11 +77,13 @@ const MAX_CHANGES: usize = 30;
 /// minute while the person keeps walking and sends "still" when they stop, so
 /// this only matters when that "still" report is lost.
 const MOVING_EXPIRES: Duration = Duration::from_secs(150);
-/// Climbing at least this far (in metres, either way) counts as taking the
-/// stairs. A storey is about 3 m; the phone may miss the first steps.
+/// Climbing at least this far (in metres, either way) counts as taking a
+/// flight of [STOREY_M]. The phone may miss the first steps.
 const FLOOR_CHANGE_M: f64 = 1.8;
-/// One storey's climb. Each floor past the first needs this much more.
+/// One storey's climb, for a floor whose height isn't known.
 const STOREY_M: f64 = 2.8;
+/// The share of a flight's height that counts as taking it (1.8 m of 2.8 m).
+const FLIGHT_SHARE: f64 = FLOOR_CHANGE_M / STOREY_M;
 /// A room this much louder than the current one (or heard at all while the
 /// current room isn't) for [OVERRIDE_FOR] wins even past the motion and floor
 /// gates, so a wrong room or floor corrects itself. Far above the few dB of
@@ -102,6 +106,66 @@ const MAX_FLOOR_ROOMS: usize = 128;
 pub struct FloorInfo {
     pub id: String,
     pub level: Option<i64>,
+}
+
+/// Each floor's height up to the next one, by level (0 ground, -1 basement).
+/// A level not listed is [STOREY_M] high.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Storeys(HashMap<i64, f64>);
+
+impl Storeys {
+    /// From (level, height up to the next level) pairs; bad heights are dropped.
+    pub fn new(heights: impl IntoIterator<Item = (i64, f64)>) -> Self {
+        Storeys(heights.into_iter().filter(|(_, h)| arbitrator_api::FLOOR_HEIGHT_M.contains(h)).collect())
+    }
+
+    /// How high the floor at `level` is, up to the next one.
+    fn height(&self, level: i64) -> f64 {
+        self.0.get(&level).copied().unwrap_or(STOREY_M)
+    }
+
+    /// The climb from level `from` to level `to` (negative going down).
+    fn between(&self, from: i64, to: i64) -> f64 {
+        if to >= from {
+            (from..to).map(|l| self.height(l)).sum()
+        } else {
+            -(to..from).map(|l| self.height(l)).sum::<f64>()
+        }
+    }
+
+    /// The climb that counts as getting from `from` to `to`: every flight on
+    /// the way in full, but only [FLIGHT_SHARE] of the last one.
+    fn needed(&self, from: i64, to: i64) -> f64 {
+        let last = if to > from { self.height(to - 1) } else { self.height(to) };
+        self.between(from, to).abs() - last * (1.0 - FLIGHT_SHARE)
+    }
+
+    /// The climb that counts as one flight from `level`, up or down. With the
+    /// level unknown, the shortest flight in the house.
+    fn one_flight(&self, level: Option<i64>, up: bool) -> f64 {
+        match level {
+            Some(l) => self.needed(l, if up { l + 1 } else { l - 1 }),
+            None => self.shortest_flight(),
+        }
+    }
+
+    fn shortest_flight(&self) -> f64 {
+        self.0.values().fold(STOREY_M, |a, &b| a.min(b)) * FLIGHT_SHARE
+    }
+}
+
+/// Which floor each room is on, and how high the floors are.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Floors {
+    /// Room name (or alias) -> its floor.
+    pub rooms: HashMap<String, FloorInfo>,
+    pub storeys: Storeys,
+}
+
+impl From<HashMap<String, FloorInfo>> for Floors {
+    fn from(rooms: HashMap<String, FloorInfo>) -> Self {
+        Floors { rooms, storeys: Storeys::default() }
+    }
 }
 
 /// What the phone last said about its own motion.
@@ -184,8 +248,8 @@ struct StateInner {
     custom: HashSet<String>,
     /// scanner room -> its last report.
     scanners: HashMap<String, ScannerStat>,
-    /// Lower-case room name -> its floor.
-    floors: HashMap<String, FloorInfo>,
+    /// Lower-case room name -> its floor, and the floors' heights.
+    floors: Floors,
     /// Name changes not saved yet (see [Presence::take_writes]).
     writes: Vec<PhoneWrite>,
     /// Recent room changes, oldest first.
@@ -369,12 +433,13 @@ impl Presence {
                 return false;
             }
         }
+        let flight = st.floors.storeys.shortest_flight();
         let t = st.beacons.entry(b).or_default();
         let before = t.motion.map(|m| m.moving);
         let was_moving = t.motion.is_some_and(|m| m.allows_switch(now));
         let climb = climb.filter(|c| c.is_finite() && c.abs() < 100.0);
         // Stairs taken on the last walk that no room change has used yet.
-        let unused = t.climbed().filter(|d| d.abs() >= FLOOR_CHANGE_M).unwrap_or(0.0);
+        let unused = t.climbed().filter(|d| d.abs() >= flight).unwrap_or(0.0);
         t.unsure = false;
         t.motion = moving.map(|moving| Motion { moving, at: now, climb });
         if moving == Some(true) && !was_moving {
@@ -389,10 +454,13 @@ impl Presence {
         before != moving
     }
 
-    /// Replace the room -> floor map (names matched without case).
-    pub fn set_floors(&self, floors: HashMap<String, FloorInfo>) {
+    /// Replace the room -> floor map (names matched without case) and the
+    /// floors' heights.
+    pub fn set_floors(&self, floors: impl Into<Floors>) {
+        let Floors { rooms, storeys } = floors.into();
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.floors = floors
+        st.floors.storeys = storeys;
+        st.floors.rooms = rooms
             .into_iter()
             .filter(|(r, f)| !r.trim().is_empty() && !f.id.trim().is_empty())
             .take(MAX_FLOOR_ROOMS)
@@ -629,7 +697,7 @@ impl Presence {
                 })
             })
             .collect();
-        json!({ "people": people, "scanners": scanners, "changes": changes, "floors": st.floors })
+        json!({ "people": people, "scanners": scanners, "changes": changes, "floors": st.floors.rooms, "storeys": st.floors.storeys })
     }
 
     fn log_change(st: &mut StateInner, at: Instant, beacon: &str, from: Option<String>, to: Option<String>) {
@@ -670,11 +738,12 @@ impl Presence {
 
     fn resolve_beacon(
         st: &mut BeaconTracker,
-        floors: &HashMap<String, FloorInfo>,
+        floors: &Floors,
         now: Instant,
     ) -> (Option<String>, bool, HashMap<String, f64>) {
         let prev = st.current.clone();
-        let floor_of = |room: &str| floors.get(&room.to_lowercase());
+        let storeys = &floors.storeys;
+        let floor_of = |room: &str| floors.rooms.get(&room.to_lowercase());
         // Floors up (or down, negative) from one room to another, if known.
         let levels_between = |from: &str, to: &str| Some(floor_of(to)?.level? - floor_of(from)?.level?);
         let fresh: HashMap<String, f64> = st
@@ -716,19 +785,19 @@ impl Presence {
         // `fresh` itself is returned unfiltered so every reading still shows.
         let moving = st.motion.is_some_and(|m| m.allows_switch(now));
         let cur_floor = st.current.as_deref().and_then(floor_of);
-        let took_stairs = cur_floor.is_some() && st.climbed().is_some_and(|d| d.abs() >= FLOOR_CHANGE_M);
+        let cur_level = cur_floor.and_then(|f| f.level);
+        // A climb this big is a flight of stairs from the current floor.
+        let a_flight = |d: f64| d.abs() >= storeys.one_flight(cur_level, d > 0.0);
+        let took_stairs = cur_floor.is_some() && st.climbed().is_some_and(a_flight);
         // Metres climbed since entering the current room. Stairs count even
         // once the phone is still: its last report may be the one with them.
         let climbed = st.climbed().filter(|_| cur_floor.is_some() && (moving || took_stairs));
         let reachable = |room: &str| match (climbed, cur_floor, floor_of(room)) {
-            (Some(d), Some(cf), Some(rf)) if d.abs() < FLOOR_CHANGE_M => rf.id == cf.id,
+            (Some(d), Some(cf), Some(rf)) if !a_flight(d) => rf.id == cf.id,
             (Some(d), Some(cf), Some(rf)) => {
                 rf.id != cf.id
                     && match (cf.level, rf.level) {
-                        (Some(a), Some(b)) => {
-                            let more = (b - a).abs().saturating_sub(1) as f64;
-                            (b > a) == (d > 0.0) && d.abs() >= FLOOR_CHANGE_M + more * STOREY_M
-                        }
+                        (Some(a), Some(b)) => (b > a) == (d > 0.0) && d.abs() >= storeys.needed(a, b),
                         _ => true,
                     }
             }
@@ -798,27 +867,29 @@ impl Presence {
             },
         }
 
-        let floors_moved = match (prev.as_deref(), st.current.as_deref()) {
-            (Some(from), Some(to)) => levels_between(from, to),
+        let level = |room: Option<&str>| floor_of(room?)?.level;
+        let moved = match (level(prev.as_deref()), level(st.current.as_deref())) {
+            (Some(a), Some(b)) => Some(storeys.between(a, b)),
             _ => None,
         };
-        Self::settle(st, prev, floors_moved, fresh)
+        Self::settle(st, prev, moved, fresh)
     }
 
     /// After a room change, measure stairs from the new room's floor. The
-    /// change usually comes partway up a flight, so with `floors_moved` known
-    /// the floor's own height is used, not the height the phone is at now.
+    /// change usually comes partway up a flight, so with the climb between the
+    /// two floors known (`moved`, metres) that is used, not the height the
+    /// phone is at now.
     fn settle(
         st: &mut BeaconTracker,
         prev: Option<String>,
-        floors_moved: Option<i64>,
+        moved: Option<f64>,
         fresh: HashMap<String, f64>,
     ) -> (Option<String>, bool, HashMap<String, f64>) {
         if st.current != prev {
             st.overriding = None;
             if let Some(climb) = st.motion.and_then(|m| m.climb) {
-                st.climb_at_room = match floors_moved {
-                    Some(n) => st.climb_at_room + n as f64 * STOREY_M,
+                st.climb_at_room = match moved {
+                    Some(m) => st.climb_at_room + m,
                     None => climb,
                 };
             }
@@ -975,8 +1046,9 @@ fn parse_room_floors(s: &str) -> Option<HashMap<String, FloorInfo>> {
     (!map.is_empty()).then_some(map)
 }
 
-/// Rooms (by name and alias) on a floor, from the house in the database.
-pub fn floors_from_home(home: &Home) -> HashMap<String, FloorInfo> {
+/// Rooms (by name and alias) on a floor, and the floors' heights, from the
+/// house in the database.
+pub fn floors_from_home(home: &Home) -> Floors {
     let levels: HashMap<i64, Option<i64>> = home.floors.iter().map(|f| (f.id, f.level)).collect();
     let mut out = HashMap::new();
     for r in &home.rooms {
@@ -987,7 +1059,8 @@ pub fn floors_from_home(home: &Home) -> HashMap<String, FloorInfo> {
             out.insert(n.clone(), info.clone());
         }
     }
-    out
+    let storeys = Storeys::new(home.floors.iter().filter_map(|f| Some((f.level?, f.height_m?))));
+    Floors { rooms: out, storeys }
 }
 
 /// `"moving"`, `"still"` (a stale "moving" counts as still) or `null` when the
@@ -1284,7 +1357,9 @@ mod tests {
     fn house(p: &Presence) {
         // No levels, as Home Assistant gives them.
         let floors = [("Loft", "top"), ("Master Bedroom", "top"), ("family room", "main"), ("Office", "basement")];
-        p.set_floors(floors.iter().map(|(r, f)| (r.to_string(), FloorInfo { id: f.to_string(), level: None })).collect());
+        let rooms: HashMap<String, FloorInfo> =
+            floors.iter().map(|(r, f)| (r.to_string(), FloorInfo { id: f.to_string(), level: None })).collect();
+        p.set_floors(rooms);
     }
 
     #[test]
@@ -1374,7 +1449,11 @@ mod tests {
     #[test]
     fn floors_come_from_the_house() {
         let home: Home = serde_json::from_value(json!({
-            "floors": [{ "id": 1, "house_id": 1, "name": "Main", "level": 0 }, { "id": 2, "house_id": 1, "name": "Up", "level": 1 }],
+            "floors": [
+                { "id": 1, "house_id": 1, "name": "Main", "level": 0, "height_m": 2.5 },
+                { "id": 2, "house_id": 1, "name": "Up", "level": 1 },
+                { "id": 3, "house_id": 1, "name": "Attic", "level": 2, "height_m": 40.0 },
+            ],
             "rooms": [
                 { "id": 1, "name": "Family Room", "floor_id": 1, "floor": "Main", "aliases": ["den"] },
                 { "id": 2, "name": "Loft", "floor_id": 2, "floor": "Up", "aliases": [] },
@@ -1385,9 +1464,64 @@ mod tests {
         }))
         .unwrap();
         let m = floors_from_home(&home);
-        assert_eq!(m.len(), 3);
-        assert_eq!(m["den"], FloorInfo { id: "1".into(), level: Some(0) });
-        assert_eq!(m["Loft"].level, Some(1));
+        assert_eq!(m.rooms.len(), 3);
+        assert_eq!(m.rooms["den"], FloorInfo { id: "1".into(), level: Some(0) });
+        assert_eq!(m.rooms["Loft"].level, Some(1));
+        // Only known, sensible heights.
+        assert_eq!(m.storeys, Storeys::new([(0, 2.5)]));
+    }
+
+    #[test]
+    fn default_storeys_need_what_the_fixed_rule_did() {
+        let s = Storeys::default();
+        assert!((s.needed(0, 1) - 1.8).abs() < 1e-9);
+        assert!((s.needed(0, 2) - 4.6).abs() < 1e-9);
+        assert!((s.needed(2, 0) - 4.6).abs() < 1e-9);
+        assert!((s.one_flight(None, true) - 1.8).abs() < 1e-9);
+        let s = Storeys::new([(0, 2.4), (1, 2.6)]);
+        assert!((s.between(0, 2) - 5.0).abs() < 1e-9);
+        assert!((s.between(2, 1) + 2.6).abs() < 1e-9);
+        // Basement flight: 2.4 m, of which 1.8 / 2.8 counts.
+        assert!((s.needed(1, 0) - 2.4 * FLIGHT_SHARE).abs() < 1e-9);
+        assert!((s.one_flight(None, false) - 2.4 * FLIGHT_SHARE).abs() < 1e-9);
+    }
+
+    /// Basement, main floor, upstairs, with short measured storeys like the
+    /// 2.4 m flight the phone logged.
+    fn measured_floors(p: &Presence) {
+        let rooms = parse_room_floors("Office=0,Family Room=1,Kitchen=1,Loft=2").unwrap();
+        p.set_floors(Floors { rooms, storeys: Storeys::new([(0, 2.4), (1, 2.5)]) });
+    }
+
+    #[test]
+    fn measured_heights_let_two_short_flights_through() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        measured_floors(&p);
+        let b = "1111-2222";
+        p.record_at(b, "Office", -60.0, 0.0, t0);
+        p.set_motion_at(b, Some(true), Some(0.0), t0);
+        // 4.2 m: short of the 4.6 m two 2.8 m storeys would need.
+        p.set_motion_at(b, Some(true), Some(4.2), t0 + Duration::from_secs(20));
+        let u = p.record_at(b, "Loft", -60.0, 0.0, t0 + Duration::from_secs(21));
+        assert_eq!(u.room.as_deref(), Some("Loft"));
+    }
+
+    #[test]
+    fn measured_heights_still_stop_one_flight_skipping_a_floor() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        measured_floors(&p);
+        let b = "1111-2222";
+        p.record_at(b, "Office", -60.0, 0.0, t0);
+        p.set_motion_at(b, Some(true), Some(0.0), at(1));
+        p.set_motion_at(b, Some(true), Some(2.5), at(10));
+        assert_ne!(p.record_at(b, "Loft", -55.0, 0.0, at(11)).room.as_deref(), Some("Loft"));
+        assert_eq!(p.record_at(b, "Family Room", -75.0, 0.0, at(11)).room.as_deref(), Some("Family Room"));
+        // From the main floor, the measured 2.5 m flight up counts at 1.6 m.
+        p.set_motion_at(b, Some(true), Some(2.5 + 1.65), at(30));
+        assert_eq!(p.record_at(b, "Loft", -70.0, 0.0, at(31)).room.as_deref(), Some("Loft"));
     }
 
     #[test]

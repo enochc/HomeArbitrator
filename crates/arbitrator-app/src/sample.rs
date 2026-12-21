@@ -50,8 +50,8 @@ pub fn home() -> Home {
     Home {
         houses: vec![House { id: 1, name: "Home".into() }],
         floors: vec![
-            Floor { id: 1, house_id: 1, name: "Main".into(), level: Some(0) },
-            Floor { id: 2, house_id: 1, name: "Upstairs".into(), level: Some(1) },
+            Floor { id: 1, house_id: 1, name: "Main".into(), level: Some(0), height_m: Some(2.6) },
+            Floor { id: 2, house_id: 1, name: "Upstairs".into(), level: Some(1), height_m: None },
         ],
         rooms: vec![
             room(2, "Living Room", main),

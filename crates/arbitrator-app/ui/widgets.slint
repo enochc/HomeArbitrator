@@ -121,6 +121,10 @@ export struct FloorChoiceItem {
     current: bool,
     can-up: bool,
     can-down: bool,
+    // The floor right above (empty on top), and the stairs' height up to it
+    // in metres ("" when not known).
+    above: string,
+    height: string,
 }
 
 export struct RouteItem {
@@ -218,6 +222,7 @@ export global Labels {
         if code == "not_found" { return @tr("That device is gone. Refresh to update the list."); }
         if code == "automations_off" { return @tr("Home Assistant isn't configured on the server for automations."); }
         if code == "empty_name" { return @tr("Enter a name first."); }
+        if code == "bad_height" { return @tr("A floor height has to be between 1 and 10 metres."); }
         if code == "incompatible_devices" { return @tr("Those two kinds of device can't be combined."); }
         if code == "prefs_failed" { return @tr("Couldn't save settings on this device. They last until you quit."); }
         if code == "save_failed" { return @tr("Couldn't save the login to this device's secure storage. It's used until you quit."); }
