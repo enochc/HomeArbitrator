@@ -409,15 +409,9 @@ impl Screen {
         if !my_name.is_empty() && !presence_people.iter().any(|p| p.eq_ignore_ascii_case(&my_name)) {
             presence_people.insert(0, my_name.clone());
         }
-        if presence_people.is_empty() {
-            presence_people.push("Enoch".into());
-        }
-        let mut ha_people = self.automations.as_ref().map(|r| r.ha_people.clone()).unwrap_or_default();
-        if ha_people.is_empty() {
-            let slug = if my_name.is_empty() { "enoch".into() } else { my_name.to_ascii_lowercase().replace(' ', "_") };
-            let label = if my_name.is_empty() { "Enoch".into() } else { my_name };
-            ha_people.push(HaPerson { entity_id: format!("person.{slug}"), name: label });
-        }
+        // HA people come only from HA: a guessed `person.<name>` entity may
+        // not exist, and a rule pointing at it would never fire.
+        let ha_people = self.automations.as_ref().map(|r| r.ha_people.clone()).unwrap_or_default();
         let mut room_names: Vec<String> = self
             .home
             .as_ref()
@@ -457,6 +451,9 @@ impl Screen {
     }
 
     fn pick_presence_person(&mut self, ui: &AppWindow, person: &str) -> i32 {
+        if person.is_empty() {
+            return 0;
+        }
         let same = |p: &String| p.eq_ignore_ascii_case(person);
         let (i, missing) = view::find_or_keep(&mut self.draft.presence_people, same, || person.to_string());
         if missing {
@@ -466,6 +463,9 @@ impl Screen {
     }
 
     fn pick_ha_person(&mut self, ui: &AppWindow, entity: &str) -> i32 {
+        if entity.is_empty() {
+            return 0;
+        }
         let keep = || HaPerson { entity_id: entity.to_string(), name: entity.to_string() };
         let (i, missing) = view::find_or_keep(&mut self.draft.ha_people, |p| p.entity_id == entity, keep);
         if missing {
@@ -619,6 +619,16 @@ impl Screen {
                 }
             }
         };
+        let no_person = match &trigger {
+            AutomationTrigger::RoomEnter { person, .. } | AutomationTrigger::RoomLeave { person, .. } => person.is_empty(),
+            AutomationTrigger::ZoneEnter { person_entity, .. } | AutomationTrigger::ZoneLeave { person_entity, .. } => {
+                person_entity.is_empty()
+            }
+            _ => false,
+        };
+        if no_person {
+            return Err("Pick a person for the trigger.".into());
+        }
         if self.draft.actions.is_empty() {
             return Err("Add at least one action under Then.".into());
         }

@@ -5,6 +5,22 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-21: Fixes from the review of recent changes
+
+- `crates/arbitrator-app/src/android.rs`: Android can start a new activity
+  before the old one's `android_main` returns. The old run's cleanup used to
+  clear the activity handle anyway, which cut the new screen off from speech,
+  the Keystore and settings until a restart. Each run now tags the handle and
+  clears it only if it is still its own.
+- `crates/arbitrator-server/src/automations.rs`: a new automation's id now
+  skips every id Home Assistant already has, not just the ones in
+  Arbitrator's database, so after a database reset a new rule can't
+  overwrite an HA automation. If HA can't be reached the save fails, as it
+  would have anyway.
+- Automation editor: no more "Enoch" or guessed `person.<name>` fallback when
+  no people are known. The person stays blank and saving asks you to pick
+  one.
+
 ## 2026-12-21: Measured floor heights
 
 The stairs check assumed every storey is 2.8 m, but the phone logged a 2.4 m
