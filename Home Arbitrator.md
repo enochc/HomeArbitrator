@@ -1,10 +1,12 @@
 # Home Arbitrator
 
-Dec 13, 2026 · @Enoch Carter
+Dec 13, 2026, updated Dec 20, 2026 · @Enoch Carter
 
-Home Arbitrator is one Rust service that owns the house's data. It keeps its own SQLite database of rooms, devices, state, people, facts and history, fills it from Home Assistant and future sources through connectors, and serves two clients: the voice LLM and a new cross-platform Slint app. The name covers both the service and the assistant that speaks for it.
+Home Arbitrator is one Rust service that owns the house's data. It keeps its own SQLite database of rooms, devices, state, people, facts and history, fills it from Home Assistant and future sources through connectors, and serves two clients: the voice LLM and a cross-platform Slint app. The name covers both the service and the assistant that speaks for it.
 
-It starts on the MeatHandler Pi as its own binary, next to MeatHandler, and moves to the NUC later by copying one binary and one database file.
+It runs on the MeatHandler Pi as its own binary, next to MeatHandler, and moves to the NUC later by copying one binary and one database file.
+
+**Where it stands (Dec 20, 2026):** sync, naming, voice and room presence run in Arbitrator, and the Slint app runs on the desktop and the phone. Still to come: automations, activity and facts screens in the app, a second connector, and the NUC. Setup, commands and API details are in [README.md](README.md); this doc is the design and the decisions.
 
 **Scope of v1:** everything the voice path in MeatHandler does today (voice route, house facts, answer gate, automations, command log), rehomed onto the Arbitrator database, plus a Slint app for Android and desktop. Car and WiCAN data stay in MeatHandler.
 
@@ -15,11 +17,11 @@ The database is the product: Home Assistant becomes one source feeding it, not t
 **Goals**
 
 - One database that the LLM, the app and future automations all read.
-- A connector trait, so new sources (Bond, the Z-Wave garage controller, Tuya lights, the BLE room scanners, Alexa Devices, an online model) plug in without touching the core.
+- A connector trait, so new sources (Bond, the Z-Wave garage controller, Tuya lights, Alexa Devices, an online model) plug in without touching the core. Home Assistant is the only one so far.
 - Arbitrator's own names and aliases for devices and rooms, so "Main Thermostat Main Thermostat" becomes "living room thermostat" without a trip to Composer.
-- Fits the Pi 3 next to MeatHandler: 32-bit armv7, 1 GB RAM shared. Target under 50 MB resident.
+- Fits the Pi 3 next to MeatHandler: 32-bit armv7, 1 GB RAM shared. Target under 50 MB resident (about 10 MB on Dec 20).
 - Portable: one static binary and one database file.
-- Minimal data traffic: the app pulls on open and on manual refresh, never polls.
+- Minimal data traffic: the app pulls on open and on manual refresh, never polls. The one exception is the People panel, which refreshes every few seconds while it (or the debug pane) is open and can be paused.
 - Ready to open source: translatable strings from day one.
 
 **Not in v1**
@@ -34,7 +36,7 @@ The database is the product: Home Assistant becomes one source feeding it, not t
 
 &#91;embedded content: Home Arbitrator architecture · clients, service, sources\]
 
-Every client goes through MeatHandler's TLS to Arbitrator, and Arbitrator alone talks to Home Assistant, the LLM and future sources. Dashed boxes are where things live for now or are still to come.
+Every client goes through MeatHandler's TLS to Arbitrator, and Arbitrator alone talks to Home Assistant, the LLM and future sources. The BLE scanners and the old HomeVoice app still call MeatHandler's old routes, which it passes on.
 
 ## Arbitrator service
 
@@ -45,30 +47,34 @@ A Cargo workspace with a shared API crate, so the server and the Slint app compi
 | Crate | Role |
 | --- | --- |
 | `arbitrator-core` | Domain types, schema, migrations, queries. No network code. |
-| `arbitrator-api` | Shared request and response types (serde) plus a typed client. Used by the server and the app. |
+| `arbitrator-api` | Shared request and response types (serde). Used by the server and the app, which has its own small client. |
 | `arbitrator-connectors` | The `Connector` trait and one module per source, starting with Home Assistant. |
-| `arbitrator-server` | The binary: axum HTTP API, connector runtime, voice pipeline, LLM client. |
+| `arbitrator-server` | The binary: axum HTTP API, connector runtime, voice pipeline, LLM client, room presence, Alexa endpoint. |
 | `arbitrator-app` | The Slint app for Android and desktop. |
 
-Stack: tokio, axum, rusqlite (bundled SQLite, WAL mode), refinery for migrations, reqwest with rustls, tokio-tungstenite for the Home Assistant websocket. Cross-build with `cross` for `armv7-unknown-linux-gnueabihf`, as MeatHandler does today; `x86_64` for the NUC.
+Stack: tokio, axum, rusqlite (bundled SQLite, WAL mode, numbered SQL migrations), ureq with rustls, tokio-tungstenite for the Home Assistant websocket. Cross-build with `cross` for `armv7-unknown-linux-gnueabihf`, as MeatHandler does today; `x86_64` for the NUC.
 
 ### Database
 
 | Table | Holds |
 | --- | --- |
-| `sources` | Each connector instance (`ha_main`, later `bond`), its config, status and last sync time |
+| `houses`, `floors` | The home is House > Floors > Rooms > Devices. One house until a second is needed |
+| `sources` | Each connector instance (`ha_main`, later `bond`), its status and last sync time |
 | `rooms` | Name, floor, spoken aliases |
-| `devices` | Arbitrator's name, aliases, room, kind, hidden flag |
-| `entities` | Link from a device to a source's ID (`light.office_color_lamp`), its domain and allowed actions |
+| `devices` | Arbitrator's name, aliases, room, kind, hidden flag, preferred route |
+| `entities` | Link from a device to a source's ID (`light.office_color_lamp`), its domain, allowed actions and how the source reaches it |
 | `state` | Latest state per entity, one row each |
-| `events` | State changes and commands, append-only, trimmed to a retention window |
-| `facts` | House facts (replaces `house-facts.md`) |
-| `presence` | Person, room, how it was detected (Wi-Fi map, BLE, GPS), time |
+| `events` | State changes, append-only, trimmed to a retention window |
+| `facts` | House facts (replaced `house-facts.md`) |
 | `rules` | The answer gate, later rules made by voice |
-| `commands` | Voice log (replaces `voice-log.jsonl`) |
-| `clients` | App installs and scanners, hashed token, last seen |
+| `commands` | Voice log (replaced `voice-log.jsonl`) |
+| `phones` | The name of each phone's beacon |
+| `room_merges`, `not_duplicates` | Rooms merged by hand, and device pairs marked "not the same", so a sync doesn't undo them |
+| `clients` | App installs and other clients, hashed token |
 
-The split between `devices` and `entities` is what lets one physical device have a clean name and room in Arbitrator while its IDs come from Home Assistant, and later lets a device be reachable through two sources.
+Which room a phone is in, and when it was last heard, live in memory only and start empty after a restart.
+
+The split between `devices` and `entities` is what lets one physical device have a clean name and room in Arbitrator while its IDs come from Home Assistant, and lets a device be reachable by more than one route. Names, rooms, aliases and floors set in Arbitrator are never overwritten by a sync.
 
 SD card care: write `state` in place, log to `events` only on real changes, batch writes, and keep 30 days of events by default.
 
@@ -78,102 +84,143 @@ SD card care: write `state` in place, log to `events` only on real changes, batc
 #[async_trait]
 pub trait Connector: Send + Sync {
     fn id(&self) -> &str;
+    fn kind(&self) -> &'static str;
     /// Full list of what this source exposes. Run at start and on refresh.
-    async fn discover(&self) -> Result<Vec<DiscoveredEntity>>;
+    async fn discover(&self) -> Result<Discovery, ConnectorError>;
     /// Carry out one action on one of this source's entities.
-    async fn execute(&self, action: &Action) -> Result<Outcome>;
-    /// Optional push updates. Sources without it are refreshed on demand.
-    async fn subscribe(&self, tx: mpsc::Sender<StateChange>) -> Result<()> { Ok(()) }
+    async fn execute(&self, action: &Action) -> Result<Outcome, ConnectorError>;
+    /// Live updates, for sources that push them. Others are refreshed on demand.
+    fn push(&self) -> Option<&dyn PushSource> { None }
+    /// Layout write-back, for sources that keep their own rooms and floors.
+    fn layout(&self) -> Option<&dyn LayoutSync> { None }
 }
 ```
 
-The Home Assistant connector uses the websocket API: `get_states` for discovery, `call_service` for actions, and optionally `subscribe_events` for `state_changed`. That subscription is push over the LAN between two Pis, with no polling and nothing sent to the phone.
+The Home Assistant connector uses the websocket API: `get_states` and the registries for discovery, `call_service` for actions, and `subscribe_events` for `state_changed`. That subscription is push over the LAN, with no polling and nothing sent to the phone. It is on by default (`ARB_HA_PUSH=0` turns it off).
+
+Room and floor edits made in Arbitrator are written back to Home Assistant (`ARB_HA_WRITE_LAYOUT=0` turns it off). Write-back is best effort: the edit is saved in Arbitrator either way.
 
 ### API
 
 Arbitrator listens on the Pi's loopback (`ARB_LISTEN`). MeatHandler already terminates TLS on its public port with the No-IP certificate, so it proxies `/v1/*` to Arbitrator: no new port forward and no second certificate.
 
+The main routes; the README covers most of them in more detail:
+
 | Route | Purpose |
 | --- | --- |
 | `GET /v1/home` | Rooms, devices and current state in one response, with an ETag so an unchanged refresh costs almost nothing |
 | `POST /v1/refresh` | Re-run discovery on every source and report what changed |
-| `POST /v1/devices/{id}/actions` | Turn on, set brightness, set temperature and so on |
-| `GET`, `PATCH /v1/devices/{id}` | Read or change name, aliases, room, hidden |
-| `POST /v1/voice` | Text plus room in, spoken reply out (replaces `/api/voice`) |
+| `POST /v1/devices/{id}/action` | Turn on, set brightness, set temperature and so on |
+| `GET`, `PATCH /v1/devices/{id}` | Read or change name, aliases, room, hidden, preferred route |
+| `POST /v1/devices/{id}/merge`, `GET /v1/duplicates` | One thing reached two ways: find and merge |
+| `PATCH /v1/rooms/{id}`, `/v1/floors/{id}`, `/v1/houses/{id}` | Names, aliases and layout; rooms can be merged too |
+| `POST /v1/voice` | Text plus room or beacon in, spoken reply out (`/api/voice` is passed on here) |
+| `GET`, `PATCH /v1/voice/gate` | Read or switch the answer gate |
 | `GET`, `PUT /v1/facts` | House facts |
-| `GET /v1/events?since=` | Activity feed |
-| `POST /v1/presence` | Room sightings from the phone or the BLE scanners |
-| `GET`, `POST`, `DELETE /v1/automations/{id}` | Wraps Home Assistant's automation config, limited to IDs starting `arbitrator_` |
+| `GET /v1/presence` | Who is in which room, the scanners and recent moves |
+| `POST /v1/presence/report`, `/register`, `/motion`, `/away`, `/room`, `/name`, `/forget` | Scanner sightings, and what phones and people report |
+| `POST /v1/alexa` | A private Alexa skill, "Alexa, tell Arbi to ...". Off unless set up; see [docs/alexa/README.md](docs/alexa/README.md) |
 
-Auth: one bearer token per client, stored hashed in `clients`, so a lost phone or a scanner can be revoked on its own.
+Not built yet: `GET /v1/events?since=` (activity feed) and `/v1/automations/{id}` (Home Assistant's automation config, limited to IDs starting `arbitrator_`). Automations still run in MeatHandler.
+
+Auth: one bearer token per client, stored hashed in `clients`, so a lost phone can be revoked on its own. The scanners still use MeatHandler's token, since they post to its old route.
+
+### Room presence
+
+BLE scanners (NanoC6 boards and Pi Zeros) hear each phone's beacon and post sightings, which MeatHandler passes to `/v1/presence/report`. Arbitrator picks the room and writes changes to Home Assistant as `sensor.homevoice_room_<person>`.
+
+- **A still phone keeps its room.** The phone reports when it starts and stops moving, so a noisy signal can't move it.
+- **Floors need stairs.** The phone's barometer reports the climb; a walk without stairs stays on its floor.
+- **People can correct it.** "I'm here" in the app overrides the scanners, and phones can be renamed or removed.
+- **Voice uses it.** "Turn off the lights" acts on the speaker's room, looked up from the phone's beacon.
 
 ## The LLM
 
-The model stays where it is (Qwen2.5-1.5B-Instruct Q4\_0 under llama-server on the EVK). What changes is that Arbitrator builds everything it sees from the database.
+The model stays where it is (Qwen2.5-1.5B-Instruct Q4\_0 under llama-server on the EVK). Arbitrator builds everything it sees from the database.
 
-- **Prompt from the database.** The device list uses Arbitrator's short names, not Control4's joined ones. Shorter names cut the cold read (about 560 tokens and 45 s today) and make choices more reliable.
+- **Prompt from the database.** The device list uses Arbitrator's short names, not Control4's joined ones. Shorter names cut the cold read (about 560 tokens and 45 s before the move) and make choices more reliable.
 - **Grammar from capabilities.** The one-line action grammar is generated from `entities`, so each device still only gets the actions that fit it.
 - **State questions skip the model.** "Is the porch light on" or "what's the loft at" are answered straight from `state`, in milliseconds and without guessing.
-- **Keep-warm follows the data.** Every change to devices, names or facts bumps a prompt version; the warm-up request runs when that version changes.
-- **Same pipeline order:** local handlers (clock, facts, weather, sun), then the phrase matcher, then Home Assistant Assist, then the model behind the answer gate.
+- **Keep-warm follows the data.** A warm-up request runs when llama-server comes up, or when devices, names or facts change the prompt.
+- **Pipeline order:** direct answers (memory, clock, sun, weather, "what room am I in", device state), then the phrase matcher, then Home Assistant Assist, then the model.
+- **Common commands skip the model.** On/off, brightness, color, warm or cool white and thermostat settings are matched directly, by device name or by room.
+- **The answer gate is a switch.** It is open by default, so the model may answer anything except date arithmetic, which it gets wrong. Closed, it answers only math, unit conversions, house facts and small talk. The app marks replies the model wrote.
+- **Words live in a language file.** What voice listens for and the replies it builds come from `voice/lang/en.json`; `ARB_VOICE_LEXICON` points at a translation.
 - **Room for routing later.** A model connector type lets non-house questions go to an online model such as the Gemini API, chosen by command type rather than keywords.
 
 ## Mobile and desktop app
 
-Recommendation: a Slint app with a Rust core, plus a thin Kotlin shell on Android for the parts Slint can't reach.
+Decided and built: a Slint app with a Rust core, plus a thin Kotlin shell on Android (`android/`) for the parts Slint can't reach.
 
 Slint now targets Android, iOS and desktop from one Rust codebase. [Slint 1.15](https://slint.dev/blog/slint-1.15-released) added safe area and virtual keyboard handling for both phone platforms, and [Slint 1.17](https://slint.dev/blog/slint-1.17-released) added system tray icons, which suits a desktop build. Its iOS support runs through the [Winit backend and Skia renderer](https://docs.slint.dev/latest/docs/slint/guide/platforms/mobile/ios/) and needs a Mac to build.
 
-What Slint does not wrap is the Android platform work HomeVoice depends on today:
+What Slint does not wrap is the Android platform work, so it is split like this:
 
 | Feature | Where it lives |
 | --- | --- |
-| Rooms, devices, controls, facts, activity, settings | Slint UI |
-| API client, local cache, room matching logic | Rust core (`arbitrator-api`) |
+| Rooms, devices, controls, People, talk, settings | Slint UI |
+| API client, network thread, settings file | Rust (`arbitrator-app`) |
 | Speech to text (Android `SpeechRecognizer`) | Kotlin shell, called over JNI |
 | Text to speech, reply volume | Kotlin shell |
-| Wi-Fi scans, BLE beacon | Kotlin shell, results handed to Rust |
-| Home screen widget and listening card | Kotlin only (Android widgets can't be Slint) |
+| Server address and token (Android Keystore) | Kotlin shell |
+| BLE beacon, motion and stairs | Kotlin shell, reported straight to Arbitrator |
+| Home screen push-to-talk widget | Kotlin only (Android widgets can't be Slint) |
 
-On desktop the same Slint app runs with no shell; talk falls back to typed text.
+On desktop the same Slint app runs with no shell. Talk uses Whisper on the computer (a one-time model download) and the system voice, or typed text. The token is kept in the OS keychain.
 
-**Screens for v0:** Home (rooms), Room (devices with controls), Device (rename, aliases, room), Talk, Facts, Activity, Settings. Data loads on open and on pull to refresh, using the ETag.
+**Android permissions:** ask for each one only when something in use needs it, never ahead of time.
 
-**Translation:** write every string with Slint's `@tr()` from the start, which keeps the open source option open.
+| Permission | Asked for when | Why |
+| --- | --- | --- |
+| Microphone | The app first listens | Voice commands |
+| Nearby devices, physical activity | The beacon is on and a server is saved | Broadcast the beacon, notice walking |
+| Location, then "All the time" | A Home Wi-Fi name is set | Android treats the Wi-Fi name as location. The app never looks up where the phone is |
 
-**License:** Slint is free under [GPLv3 for open source apps](https://raw.githubusercontent.com/slint-ui/slint/HEAD/LICENSE.md), or under its royalty-free license for desktop, mobile and web apps if the app shows the Slint attribution (the `AboutSlint` widget works). Either way your own code can stay MIT or Apache-2.0. Putting `AboutSlint` in Settings keeps both paths open.
+Notifications are not asked for; the beacon runs without them.
+
+**Screens:** the home by floor and room with device controls, device and room editing, duplicates, People, Talk and Settings. Facts and Activity screens are not built yet. Data loads on open and on Refresh, using the ETag.
+
+**Translation:** write every UI string with Slint's `@tr()`, which keeps the open source option open. No translations exist yet.
+
+**License:** Slint is free under [GPLv3 for open source apps](https://raw.githubusercontent.com/slint-ui/slint/HEAD/LICENSE.md), or under its royalty-free license for desktop, mobile and web apps if the app shows the Slint attribution (the `AboutSlint` widget works). Our own code is MIT or Apache-2.0, and `AboutSlint` is in Settings, which keeps both paths open.
 
 ## Moving off MeatHandler
 
 The current HomeVoice app keeps working at every step, because MeatHandler forwards the old routes until the new app replaces it.
 
-1. Run Arbitrator beside MeatHandler on loopback, read-only: Home Assistant connector, database, `GET /v1/home`.
-2. Import `house-facts.md`, `answer-rules.json` and `voice-log.jsonl` into the database.
-3. Move `voice.rs`, `house.rs`, `weather.rs` and `automations.rs` into Arbitrator. MeatHandler forwards `/api/voice` to `/v1/voice`, so the Kotlin app sees no change.
-4. Ship the Slint app against `/v1`.
-5. Remove the voice modules from MeatHandler. It keeps the car, WiCAN ingest, the Home Assistant proxy and its TLS front.
-6. Move to the NUC: copy the binary and `arbitrator.db`, point MeatHandler's upstream at the NUC.
+1. **Done.** Run Arbitrator beside MeatHandler on loopback: Home Assistant connector, database, `GET /v1/home`.
+2. **Done.** Import `house-facts.md`, `answer-rules.json` and `voice-log.jsonl` into the database.
+3. **Mostly done.** Voice, house facts, weather and room presence run in Arbitrator. MeatHandler forwards `/api/voice` and the presence routes, so the old app and the scanners see no change. `automations.rs` has not moved.
+4. **Done.** Ship the Slint app against `/v1`, on desktop and Android.
+5. **To do.** Move automations, retire the old HomeVoice app, then remove the voice modules from MeatHandler. They are still there as a way back: unset `MH_ARBITRATOR_URL` to use them (without room presence). MeatHandler keeps the car, WiCAN ingest, the Home Assistant proxy and its TLS front.
+6. **To do.** Move to the NUC: copy the binary and `arbitrator.db`, point MeatHandler's upstream at the NUC.
 
 ## Milestones
 
 Each milestone ends with something usable on its own.
 
-- [ ] **M1: Core and sync.** Database filled from Home Assistant; `curl /v1/home` returns rooms and devices with state.
-- [ ] **M2: Naming and data import.** Rename a device and give it aliases through the API; facts, rules and the voice log imported.
-- [ ] **M3: Voice moved.** `/v1/voice` live, prompt and grammar built from the database, old app working through the forwarded route.
-- [ ] **M4: Desktop app.** Slint app on the Mac: rooms, devices, on/off and dimming, refresh.
-- [ ] **M5: Android app.** Same app on the phone with the Kotlin shell: talk, spoken replies, room detection. Widget still Kotlin.
+- [x] **M1: Core and sync.** Database filled from Home Assistant; `curl /v1/home` returns rooms and devices with state.
+- [x] **M2: Naming and data import.** Rename a device and give it aliases through the API; facts, rules and the voice log imported.
+- [x] **M3: Voice moved.** `/v1/voice` live, prompt and grammar built from the database, old app working through the forwarded route.
+- [x] **M4: Desktop app.** Slint app on the Mac: rooms, devices, on/off and dimming, refresh.
+- [x] **M5: Android app.** Same app on the phone with the Kotlin shell: talk, spoken replies, room presence. Widget still Kotlin.
 - [ ] **M6: Second connector.** Bond added through the connector trait, proving the core needs no change.
 - [ ] **M7: NUC.** Arbitrator running on the NUC; Pi left with MeatHandler only.
 
+## Decisions made
+
+- **Repo:** its own repo, `HomeArbitrator`, apart from the car code in `meatpi`. HomeVoice and the scanners live in it too.
+- **Live state:** subscribe to Home Assistant's `state_changed` push. It stays on the LAN and keeps the database current; the phone still only pulls.
+- **App shape:** Slint with a Kotlin shell on Android.
+- **Presence:** the BLE scanners report to Arbitrator (through MeatHandler's old route), not through Home Assistant. Arbitrator writes the result to Home Assistant.
+- **Alexa:** a private custom skill through an AWS Lambda relay, because Alexa only calls port 443. It uses the voice pipeline, so Arbitrator's names apply there.
+- **Permissions:** the Android app asks for a permission only when it is needed.
+- **Private details:** real addresses, ports and tokens never go in the repo, only in gitignored files.
+
 ## Open decisions
 
-- **Repo:** a new `home-arbitrator` repo, or a workspace inside `meatpi`? A new repo keeps the scope tight and is easier to open source apart from the car code.
-- **Live state:** subscribe to Home Assistant's `state_changed` push, or refresh only on demand? Push is LAN only and keeps the database current for the LLM; on-demand matches the minimal-traffic rule most strictly.
-- **App shape:** Slint with a Kotlin shell (recommended), a full Slint app that drops the widget, or keep the Kotlin app and use Slint for desktop only?
-- **Presence:** do the BLE scanners post to `/v1/presence` directly, or go through Home Assistant (Bermuda, ESPresense) and arrive as entities?
-- **Names:** when an Arbitrator name and a Composer name disagree, Arbitrator's wins for voice and the app. Is that right for the Alexa side too?
-- **Event retention:** 30 days is the starting guess for the SD card; longer once on the NUC's disk?
+- **Names:** when an Arbitrator name and a Composer name disagree, Arbitrator's wins for voice, the app and the Alexa skill. Should Alexa's own device names follow too?
+- **Event retention:** 30 days is the default for the SD card (`ARB_EVENT_DAYS`); longer once on the NUC's disk?
 
 ## Setting up the Claude Project
 
