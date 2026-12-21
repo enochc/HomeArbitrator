@@ -129,7 +129,7 @@ fn main() {
     shot(&window, &ui, 400, 820, &dir.join("room-menu-three-phone.png"));
     // Dragging Basement up a row.
     ui.set_drag_index(2);
-    ui.set_drag_dy(-30.0);
+    ui.set_drag_dy(-40.0);
     shot(&window, &ui, 360, 780, &dir.join("room-menu-drag-phone.png"));
     ui.set_drag_index(-1);
     ui.set_drag_dy(0.0);
@@ -169,6 +169,7 @@ fn main() {
 
     // Merging: pick the room to merge into, then confirm.
     screen.open_room_menu(&ui, 2);
+    ui.set_room_menu_merging(true);
     shot(&window, &ui, 1000, 760, &dir.join("room-merge.png"));
     ui.set_room_menu_merge_into(1);
     ui.set_room_menu_merge_name("Kitchen".into());
