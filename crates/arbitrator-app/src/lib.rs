@@ -133,6 +133,10 @@ pub struct Screen {
     pub automations_note: String,
     /// Editor wizard backing state.
     pub draft: AutomationDraft,
+    /// Where hold-to-dim left each light that can't report its brightness
+    /// (a Bond fan light), by light entity: the app's guess from how long
+    /// the button was held. In memory only.
+    pub dim_guess: std::collections::HashMap<String, i32>,
 }
 
 impl Default for Screen {
@@ -153,6 +157,7 @@ impl Default for Screen {
             automations: None,
             automations_note: String::new(),
             draft: AutomationDraft::default(),
+            dim_guess: Default::default(),
         }
     }
 }
@@ -284,7 +289,17 @@ impl Screen {
         ui.set_room_id(room as i32);
         let title = floors.iter().flat_map(|f| &f.rooms).find(|r| r.id == room).map(|r| r.name.clone()).unwrap_or_default();
         ui.set_room_title(title.into());
-        ui.set_devices(model(view::tiles(home, room).iter().map(device_item)));
+        let items: Vec<DeviceItem> = view::tiles(home, room)
+            .iter()
+            .map(|t| {
+                let mut item = device_item(t);
+                if item.has_light && item.light_can_hold && item.light_on {
+                    item.light_guess = self.dim_guess.get(item.light_entity.as_str()).copied().unwrap_or(-1);
+                }
+                item
+            })
+            .collect();
+        set_devices(ui, items);
         match view::duplicate_in(home, &self.duplicates, room) {
             Some(d) => {
                 if !ui.get_dup_shown() || ui.get_dup_keep() != d.keep as i32 || ui.get_dup_from() != d.from as i32 {
@@ -736,6 +751,25 @@ fn person_item(
     }
 }
 
+/// Show `items` as the room's tiles. When the same devices are there in the
+/// same order, rows are changed in place, so a tile keeps what it is doing
+/// (a finger holding its dim button) across a refresh.
+fn set_devices(ui: &AppWindow, items: Vec<DeviceItem>) {
+    let current = ui.get_devices();
+    if let Some(vec) = current.as_any().downcast_ref::<VecModel<DeviceItem>>() {
+        let same = vec.row_count() == items.len() && items.iter().enumerate().all(|(i, d)| vec.row_data(i).is_some_and(|o| o.id == d.id));
+        if same {
+            for (i, d) in items.into_iter().enumerate() {
+                if vec.row_data(i).as_ref() != Some(&d) {
+                    vec.set_row_data(i, d);
+                }
+            }
+            return;
+        }
+    }
+    ui.set_devices(model(items.into_iter()));
+}
+
 fn device_item(t: &view::Tile) -> DeviceItem {
     DeviceItem {
         id: t.id as i32,
@@ -767,6 +801,11 @@ fn device_item(t: &view::Tile) -> DeviceItem {
         light_on: t.light.as_ref().is_some_and(|l| l.on),
         light_level: t.light.as_ref().and_then(|l| l.level).unwrap_or(0),
         light_can_dim: t.light.as_ref().is_some_and(|l| l.can_dim),
+        light_can_hold: t.light.as_ref().is_some_and(|l| l.hold.is_some()),
+        light_hold_start: t.light.as_ref().and_then(|l| l.hold.as_ref()).map(|h| h.0.as_str()).unwrap_or("").into(),
+        light_hold_stop: t.light.as_ref().and_then(|l| l.hold.as_ref()).map(|h| h.1.as_str()).unwrap_or("").into(),
+        light_white: t.light.as_ref().and_then(|l| l.white.as_deref()).unwrap_or("").into(),
+        light_guess: -1,
         slider: t.slider.as_str().into(),
         speeds: t.speeds,
         speed: t.speed,
@@ -787,6 +826,7 @@ fn control_item(r: view::ControlRow) -> ControlItem {
             item.options = model(options.iter().map(|o| ControlOption {
                 value: o.as_str().into(),
                 pretty: view::pretty_option(o).into(),
+                ..Default::default()
             }));
         }
         ControlKind::Slider { value, min, max, step, unit } => {
@@ -817,9 +857,10 @@ fn control_item(r: view::ControlRow) -> ControlItem {
         ControlKind::Hue => item.kind = "hue".into(),
         ControlKind::Buttons { buttons } => {
             item.kind = "buttons".into();
-            item.options = model(buttons.into_iter().map(|(id, label)| ControlOption {
+            item.options = model(buttons.into_iter().map(|(id, action, label)| ControlOption {
                 value: id.into(),
                 pretty: label.into(),
+                action: action.into(),
             }));
         }
         ControlKind::Speeds { count, current } => {
@@ -1270,7 +1311,24 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     ui.on_device_action({
         let worker = worker.clone();
+        let (weak, screen) = (ui.as_weak(), screen.clone());
         move |device, entity, action, value| {
+            // A hold-to-dim stop carries where the app guesses the light
+            // ended up, for its bulb to show. The server gets no value.
+            if action == "stop_dimming" {
+                if let (Some(ui), Ok(mut s)) = (weak.upgrade(), screen.try_borrow_mut()) {
+                    let light = ui
+                        .get_devices()
+                        .iter()
+                        .find(|d| d.id == device)
+                        .map(|d| d.light_entity.to_string())
+                        .unwrap_or_default();
+                    if !light.is_empty() {
+                        s.dim_guess.insert(light, (value.round() as i32).clamp(0, 100));
+                        s.render(&ui);
+                    }
+                }
+            }
             let value = action_takes_value(&action).then_some(value as f64);
             let entity_id = (!entity.is_empty()).then(|| entity.to_string());
             worker.send(Command::Action {

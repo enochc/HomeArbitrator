@@ -89,6 +89,13 @@ fn main() {
     screen.room = Some(3);
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("fan.png"));
+    // Hold-to-dim: the Loft Fan's bulb after a hold left it near 40%.
+    screen.dim_guess.insert("light.loft_fan_light".into(), 40);
+    screen.render(&ui);
+    shot(&window, &ui, 1000, 640, &dir.join("fan-hold.png"));
+    shot(&window, &ui, 400, 820, &dir.join("fan-hold-phone.png"));
+    screen.dim_guess.clear();
+    screen.render(&ui);
     // Every control a device offers, in its menu.
     screen.open_menu(&ui, 13);
     shot(&window, &ui, 1000, 640, &dir.join("controls-fan.png"));

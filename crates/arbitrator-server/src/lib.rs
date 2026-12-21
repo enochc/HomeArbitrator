@@ -41,6 +41,8 @@ pub struct App {
     event_days: i64,
     voice: voice::Voice,
     presence: presence::PresenceState,
+    /// Per device, which hold-to-dim is running (see [`DIM_SAFETY_STOP`]).
+    dimming: std::sync::Mutex<std::collections::HashMap<i64, u64>>,
 }
 
 impl App {
@@ -63,6 +65,7 @@ impl App {
             event_days,
             voice: voice::Voice::new(voice),
             presence,
+            dimming: Default::default(),
         }))
     }
 
@@ -291,6 +294,36 @@ fn entity_for<'a>(d: &'a Device, req: &ActionRequest) -> Option<&'a arbitrator_a
     }
 }
 
+/// A light left ramping (the app lost its connection mid-hold, or the
+/// stop failed) is stopped after this long.
+const DIM_SAFETY_STOP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// After `start_dimming` on a device, stop it after [`DIM_SAFETY_STOP`]
+/// unless a stop or a newer start came first.
+fn watch_dimming(app: &Arc<App>, device: &Device, started: &str) {
+    let Some(stop) = device.entities.iter().find(|e| e.actions.iter().any(|a| a == "stop_dimming")) else { return };
+    let Some(connector) = app.connectors.iter().find(|c| c.id() == stop.source).cloned() else { return };
+    let ticket = {
+        let mut g = app.dimming.lock().unwrap_or_else(|p| p.into_inner());
+        let t = g.entry(device.id).or_insert(0);
+        *t += 1;
+        *t
+    };
+    let (app, id, action, started) = (app.clone(), device.id, arbitrator_core::Action {
+        external_id: stop.id.clone(),
+        action: "stop_dimming".into(),
+        ..Default::default()
+    }, started.to_string());
+    tokio::spawn(async move {
+        tokio::time::sleep(DIM_SAFETY_STOP).await;
+        let still = app.dimming.lock().unwrap_or_else(|p| p.into_inner()).get(&id) == Some(&ticket);
+        if still {
+            tracing::warn!(device = id, entity = %started, "dimming never stopped; stopping it");
+            let _ = connector.execute(&action).await;
+        }
+    });
+}
+
 /// How long an action waits for the source to report the new state.
 const ACTION_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -332,6 +365,18 @@ async fn post_action(
         return error(status, e.code());
     }
     tracing::info!(device = id, entity = %entity.id, action = %req.action, value = ?req.value, "action");
+    match req.action.as_str() {
+        "start_dimming" => watch_dimming(&app, &device, &entity.id),
+        "stop_dimming" => {
+            app.dimming.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+        }
+        _ => {}
+    }
+    // A button has no state worth waiting for, and a hold-to-dim stop must
+    // not queue behind its start.
+    if entity.domain == "button" {
+        return Json(device).into_response();
+    }
     let before = entity.state.clone();
     let eid = entity.id.clone();
     let started = std::time::Instant::now();

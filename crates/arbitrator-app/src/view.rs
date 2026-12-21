@@ -121,6 +121,36 @@ pub struct PartLight {
     pub on: bool,
     pub level: Option<i32>,
     pub can_dim: bool,
+    /// Hold to dim: the device's buttons that start the light ramping bright
+    /// to dim and back, and stop it (a Bond fan remote). Both or neither.
+    pub hold: Option<(String, String)>,
+    /// The device's button that steps the light to its next white.
+    pub white: Option<String>,
+}
+
+/// A light built into a device of another kind (a ceiling fan's light),
+/// for the tile's light row.
+fn part_light_view(d: &Device) -> Option<PartLight> {
+    part_light(d).map(|l| {
+        let on = l.state.as_ref().is_some_and(|s| s.value == "on");
+        PartLight {
+            entity_id: l.id.clone(),
+            on,
+            level: num(l, "brightness").filter(|_| on).map(|b| (b / 255.0 * 100.0).round() as i32),
+            can_dim: l.actions.iter().any(|a| a == "set_brightness"),
+            hold: button_for(d, "start_dimming").zip(button_for(d, "stop_dimming")),
+            white: button_for(d, "cycle_white"),
+        }
+    })
+}
+
+/// The device's first button entity that does `action`.
+fn button_for(d: &Device, action: &str) -> Option<String> {
+    d.entities
+        .iter()
+        .find(|b| b.domain == "button" && b.actions.iter().any(|a| a == action))
+        .filter(|b| b.state.as_ref().is_none_or(|s| s.value != "unavailable"))
+        .map(|b| b.id.clone())
 }
 
 /// The house to show: the chosen one if it exists, else the first.
@@ -397,20 +427,7 @@ pub fn tile(d: &Device) -> Tile {
     // the fan a brightness slider. Its own controls follow below.
     let can = |a: &str| e.actions.iter().any(|x| x == a);
     if e.domain != "light" {
-        t.light = d
-            .entities
-            .iter()
-            .filter(|l| l.domain == "light" && l.actions.iter().any(|a| a == "turn_on"))
-            .find(|l| l.state.as_ref().is_none_or(|s| s.value != "unavailable"))
-            .map(|l| {
-                let on = l.state.as_ref().is_some_and(|s| s.value == "on");
-                PartLight {
-                    entity_id: l.id.clone(),
-                    on,
-                    level: num(l, "brightness").filter(|_| on).map(|b| (b / 255.0 * 100.0).round() as i32),
-                    can_dim: l.actions.iter().any(|a| a == "set_brightness"),
-                }
-            });
+        t.light = part_light_view(d);
     }
     let raw = e.state.as_ref().map(|s| s.value.as_str()).unwrap_or("unknown");
     t.can_toggle = can("turn_on") && can("turn_off") && !matches!(e.domain.as_str(), "climate" | "scene" | "script");
@@ -564,8 +581,8 @@ pub enum ControlKind {
     /// Previous, play or pause, next: whichever the entity has.
     Transport { previous: bool, play_pause: bool, next: bool, playing: bool },
     /// Buttons of the device's own (a remote's extra commands, like a Bond
-    /// fan's Start dimmer): (entity id, label), each pressed on its own.
-    Buttons { buttons: Vec<(String, String)> },
+    /// fan's Start dimmer): (entity id, action, label), each pressed on its own.
+    Buttons { buttons: Vec<(String, String, String)> },
     /// A fan's set speeds, one button each; `current` 1 to `count`, 0 off.
     Speeds { count: i32, current: i32 },
     /// White light from `warm` to `cool` kelvin (`set_color_temp`).
@@ -659,12 +676,26 @@ pub fn controls(d: &Device) -> Vec<ControlRow> {
     if can("mute") {
         out.push(row("mute", ControlKind::Toggle { on: flag(e, "is_volume_muted") }));
     }
-    let buttons: Vec<(String, String)> = d
+    // Covers and locks keep their buttons out of the menu: a garage opener's
+    // "Toggle door" must not sit one careless tap away. Buttons the tile's
+    // light row already works (hold to dim, next white) aren't repeated.
+    let secure = matches!(d.kind.as_str(), "cover" | "lock");
+    let light = if e.domain == "light" { None } else { part_light_view(d) };
+    let handled: Vec<String> = light
+        .iter()
+        .flat_map(|l| l.hold.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).chain(l.white.clone()))
+        .collect();
+    const BUTTON_ACTIONS: [&str; 4] = ["press", "start_dimming", "stop_dimming", "cycle_white"];
+    let buttons: Vec<(String, String, String)> = d
         .entities
         .iter()
-        .filter(|b| b.domain == "button" && b.actions.iter().any(|a| a == "press"))
+        .filter(|_| !secure)
+        .filter(|b| b.domain == "button" && !handled.contains(&b.id))
         .filter(|b| b.state.as_ref().is_none_or(|s| s.value != "unavailable"))
-        .map(|b| (b.id.clone(), button_label(&b.name, &[&d.name, &e.name])))
+        .filter_map(|b| {
+            let action = b.actions.iter().find(|a| BUTTON_ACTIONS.contains(&a.as_str()))?;
+            Some((b.id.clone(), action.clone(), button_label(&b.name, &[&d.name, &e.name])))
+        })
         .collect();
     if !buttons.is_empty() {
         out.push(ControlRow { entity_id: String::new(), action: "press".into(), kind: ControlKind::Buttons { buttons }, part: false });
@@ -1667,18 +1698,28 @@ mod control_tests {
     }
 
     #[test]
-    fn a_bond_fan_lists_its_remote_buttons() {
+    fn a_bond_fan_holds_to_dim_and_lists_its_other_buttons() {
+        let t = tile(&dev(13));
+        let light = t.light.unwrap();
+        assert_eq!(light.hold, Some(("button.loft_fan_start_dimmer".into(), "button.loft_fan_stop_actions".into())));
+        assert_eq!(light.white.as_deref(), Some("button.loft_fan_toggle_light_temp"));
+        // The light row works dim and white; the menu keeps only the rest.
         let rows = controls(&dev(13));
         let buttons = rows.iter().find(|r| r.action == "press").unwrap();
         assert_eq!(
             buttons.kind,
             ControlKind::Buttons {
-                buttons: vec![
-                    ("button.loft_fan_start_dimmer".into(), "Start dimmer".into()),
-                    ("button.loft_fan_toggle_light_temp".into(), "Toggle light temp".into()),
-                ]
+                buttons: vec![("button.loft_fan_toggle_power".into(), "press".into(), "Toggle power".into())]
             }
         );
+        // A garage opener's buttons never reach the menu.
+        let mut garage = dev(16);
+        let mut b = garage.entities[0].clone();
+        b.id = "button.garage_toggle_door".into();
+        b.domain = "button".into();
+        b.actions = vec!["press".into()];
+        garage.entities.push(b);
+        assert!(controls(&garage).iter().all(|r| r.action != "press"));
         assert_eq!(button_label("Toggle light temp", &["Bedroom fan"]), "Toggle light temp");
     }
 

@@ -108,8 +108,10 @@ pub fn home() -> Home {
                         &[("set_preset", &["breeze", "sleep", "nature"]), ("set_direction", &["forward", "reverse"])],
                         &[("set_speed", 0.0, 100.0, Some(33.333))],
                     ),
-                    named(entity("button.loft_fan_start_dimmer", &["press"], "unknown", json!({})), "Loft Fan Start dimmer"),
-                    named(entity("button.loft_fan_toggle_light_temp", &["press"], "unknown", json!({})), "Loft Fan Toggle light temp"),
+                    named(entity("button.loft_fan_start_dimmer", &["start_dimming"], "unknown", json!({})), "Loft Fan Start dimmer"),
+                    named(entity("button.loft_fan_stop_actions", &["stop_dimming"], "unknown", json!({})), "Loft Fan Stop actions"),
+                    named(entity("button.loft_fan_toggle_light_temp", &["cycle_white"], "unknown", json!({})), "Loft Fan Toggle light temp"),
+                    named(entity("button.loft_fan_toggle_power", &["press"], "unknown", json!({})), "Loft Fan Toggle power"),
                     entity(
                         "light.loft_fan_light",
                         LIGHT,
