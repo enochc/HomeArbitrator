@@ -254,7 +254,8 @@ export component SignalBar inherits Rectangle {
 export component ActionButton inherits Rectangle {
     in property <string> text;
     in property <string> icon;
-    in property <string> variant: "secondary"; // "secondary" | "primary" | "danger" | "ghost"
+    // "attention": something worth filling in is missing (amber, with a dot).
+    in property <string> variant: "secondary"; // "secondary" | "primary" | "danger" | "ghost" | "attention"
     in property <bool> enabled: true;
     in property <bool> compact: false;
     in property <bool> badge-dot: false;
@@ -264,8 +265,10 @@ export component ActionButton inherits Rectangle {
     property <bool> is-primary: root.variant == "primary";
     property <bool> is-danger: root.variant == "danger";
     property <bool> is-ghost: root.variant == "ghost";
+    property <bool> is-attention: root.variant == "attention";
     property <color> fg: root.is-primary ? #09111e
         : root.is-danger ? Theme.danger
+        : root.is-attention ? Theme.active
         : root.is-ghost ? Theme.text-secondary
         : Theme.text;
 
@@ -279,11 +282,13 @@ export component ActionButton inherits Rectangle {
         ? (touch.pressed ? Theme.accent.darker(16%) : touch.has-hover && root.enabled ? Theme.accent.brighter(10%) : Theme.accent)
         : root.is-danger
         ? (touch.pressed ? Theme.danger.with-alpha(0.32) : touch.has-hover && root.enabled ? Theme.danger.with-alpha(0.24) : Theme.danger.with-alpha(0.14))
+        : root.is-attention
+        ? (touch.pressed ? Theme.active.with-alpha(0.30) : touch.has-hover && root.enabled ? Theme.active.with-alpha(0.22) : Theme.active.with-alpha(0.12))
         : root.is-ghost
         ? (touch.pressed ? Theme.surface-hover : touch.has-hover && root.enabled ? Theme.surface-alt : transparent)
         : (touch.pressed ? Theme.border : touch.has-hover && root.enabled ? Theme.surface-hover : Theme.surface-alt);
     border-width: root.is-primary || root.is-ghost ? 0px : 1px;
-    border-color: root.is-danger ? Theme.danger.with-alpha(0.45) : Theme.border;
+    border-color: root.is-danger ? Theme.danger.with-alpha(0.45) : root.is-attention ? Theme.active.with-alpha(0.6) : Theme.border;
     opacity: root.enabled ? 1 : 0.45;
     animate background { duration: 100ms; }
 
@@ -292,13 +297,13 @@ export component ActionButton inherits Rectangle {
         spacing: 6px;
         padding-left: root.compact ? 10px : 13px;
         padding-right: root.compact ? 10px : 13px;
-        if root.badge-dot: VerticalLayout {
+        if root.badge-dot || root.is-attention: VerticalLayout {
             alignment: center;
             Rectangle {
                 width: 7px;
                 height: 7px;
                 border-radius: 3.5px;
-                background: root.badge-color;
+                background: root.is-attention ? Theme.active : root.badge-color;
             }
         }
         if root.icon != "": VerticalLayout {
@@ -313,7 +318,7 @@ export component ActionButton inherits Rectangle {
             text: root.text;
             color: root.fg;
             font-size: root.compact ? 12px : 13px;
-            font-weight: root.is-primary ? 600 : 500;
+            font-weight: root.is-primary || root.is-attention ? 600 : 500;
             vertical-alignment: center;
             horizontal-alignment: center;
         }

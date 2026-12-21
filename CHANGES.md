@@ -27,6 +27,12 @@ needed. Each floor can now carry its height up to the next floor.
   per-platform piece; only Android (`FloorMeter.kt`) has one so far.
 - The height editor has a "Next: <floor> up" button that moves on to the
   flight above, so the whole house can be measured in one walk.
+- Room menu floor rows now use two lines: name and order arrows, then
+  bordered "Stairs up" and "Put here" buttons. The old grey "↑ Height" was
+  easy to miss, and long floor names got cut off on phones.
+- A floor whose stairs have no height yet shows an amber "Stairs up: set
+  height" button (new `attention` button style), since presence falls back
+  to 2.8 m there. "No floor" is now a bordered "Remove from floor" button.
 
 ## 2026-12-21: Quicker Android rebuilds
 

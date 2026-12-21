@@ -121,6 +121,8 @@ fn main() {
     let mut three = sample::home();
     three.floors.insert(0, arbitrator_api::Floor { id: 3, house_id: 1, name: "Basement".into(), level: Some(-1), height_m: Some(2.43) });
     three.rooms.iter_mut().find(|r| r.id == 4).unwrap().floor_id = Some(3);
+    // Main's stairs not measured yet: its button asks for it.
+    three.floors.iter_mut().find(|f| f.id == 1).unwrap().height_m = None;
     let mut basement = Screen { home: Some(three), house: None, room: Some(2), ..Default::default() };
     basement.render(&ui);
     basement.open_room_menu(&ui, 2);
