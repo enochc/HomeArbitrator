@@ -20,11 +20,16 @@
 //! rooms and floors in the database), a walking phone that hasn't taken the
 //! stairs only moves between rooms on its floor, and one that has only moves
 //! to a room on another floor: above it after climbing, below it after going
-//! down, when the floors' levels are known.
+//! down, when the floors' levels are known. The climb also has to be enough
+//! for the number of floors: one flight never skips the floor in between.
+//! Stairs still count when the "still" report is what tells of them.
+//!
+//! After a restart a saved phone's motion is unknown until it next reports.
+//! Until then a room needs a clear, lasting lead ([UNSURE_DB], [UNSURE_FOR]).
 //!
 //! Neither gate can trap a phone in the wrong room: a room that beats the
 //! current one by [OVERRIDE_DB] (or is heard while the current room isn't) for
-//! [OVERRIDE_FOR] wins anyway, and [Presence::set_room_at] ("I'm here") sets
+//! [OVERRIDE_FOR] ([OVERRIDE_SKIP_FOR] when that skips a floor) wins anyway, and [Presence::set_room_at] ("I'm here") sets
 //! the room by hand and restarts the stairs count from there.
 //!
 //! Only phone names are saved (the `phones` table): this module queues a
@@ -73,12 +78,21 @@ const MOVING_EXPIRES: Duration = Duration::from_secs(150);
 /// Climbing at least this far (in metres, either way) counts as taking the
 /// stairs. A storey is about 3 m; the phone may miss the first steps.
 const FLOOR_CHANGE_M: f64 = 1.8;
+/// One storey's climb. Each floor past the first needs this much more.
+const STOREY_M: f64 = 2.8;
 /// A room this much louder than the current one (or heard at all while the
 /// current room isn't) for [OVERRIDE_FOR] wins even past the motion and floor
 /// gates, so a wrong room or floor corrects itself. Far above the few dB of
 /// noise that used to flip rooms.
 const OVERRIDE_DB: f64 = 12.0;
 const OVERRIDE_FOR: Duration = Duration::from_secs(20);
+/// The same, for a room two or more floors away: nobody gets there without
+/// passing the floor in between, so it takes longer to believe.
+const OVERRIDE_SKIP_FOR: Duration = Duration::from_secs(60);
+/// The lead a room needs, and for how long, while a saved phone hasn't said
+/// since the restart whether it is moving.
+const UNSURE_DB: f64 = 8.0;
+const UNSURE_FOR: Duration = Duration::from_secs(20);
 /// Rooms whose floor is remembered (room names plus their aliases).
 const MAX_FLOOR_ROOMS: usize = 128;
 
@@ -147,6 +161,17 @@ struct BeaconTracker {
     /// when something only reads presence (another phone's report, the People
     /// screen); comparing with this one keeps that move from going unannounced.
     announced: Option<String>,
+    /// A saved phone that hasn't reported motion since the restart.
+    unsure: bool,
+    /// What decided the last room change, for the log.
+    why: &'static str,
+}
+
+impl BeaconTracker {
+    /// Metres climbed since entering the current room.
+    fn climbed(&self) -> Option<f64> {
+        Some(self.motion?.climb? - self.climb_at_room)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -200,7 +225,7 @@ impl Presence {
         let mut st = StateInner::default();
         for p in phones.into_iter().take(MAX_BEACONS) {
             let b = norm_beacon(&p.beacon);
-            st.beacons.insert(b.clone(), BeaconTracker::default());
+            st.beacons.insert(b.clone(), BeaconTracker { unsure: true, ..Default::default() });
             if p.custom {
                 st.custom.insert(b.clone());
             }
@@ -348,10 +373,15 @@ impl Presence {
         let before = t.motion.map(|m| m.moving);
         let was_moving = t.motion.is_some_and(|m| m.allows_switch(now));
         let climb = climb.filter(|c| c.is_finite() && c.abs() < 100.0);
+        // Stairs taken on the last walk that no room change has used yet.
+        let unused = t.climbed().filter(|d| d.abs() >= FLOOR_CHANGE_M).unwrap_or(0.0);
+        t.unsure = false;
         t.motion = moving.map(|moving| Motion { moving, at: now, climb });
         if moving == Some(true) && !was_moving {
-            // A new walk: the phone measures its climb from here.
-            t.climb_at_room = climb.unwrap_or(0.0);
+            // A new walk: the phone measures its climb from here. After a
+            // "still" that is always 0, even if the first report got lost.
+            let start = if before == Some(false) { 0.0 } else { climb.unwrap_or(0.0) };
+            t.climb_at_room = start - unused;
         }
         if moving == Some(false) {
             t.pending = None;
@@ -644,6 +674,9 @@ impl Presence {
         now: Instant,
     ) -> (Option<String>, bool, HashMap<String, f64>) {
         let prev = st.current.clone();
+        let floor_of = |room: &str| floors.get(&room.to_lowercase());
+        // Floors up (or down, negative) from one room to another, if known.
+        let levels_between = |from: &str, to: &str| Some(floor_of(to)?.level? - floor_of(from)?.level?);
         let fresh: HashMap<String, f64> = st
             .rooms
             .iter()
@@ -657,13 +690,15 @@ impl Presence {
         match (st.current.clone(), top) {
             (Some(cur), Some((room, rssi))) if room != cur => {
                 let cur_rssi = fresh.get(&cur).copied().unwrap_or(MIN_RSSI);
+                let skips_a_floor = levels_between(&cur, &room).is_some_and(|n| n.abs() > 1);
+                let hold = if skips_a_floor { OVERRIDE_SKIP_FOR } else { OVERRIDE_FOR };
                 if rssi >= cur_rssi + OVERRIDE_DB {
                     match &st.overriding {
-                        Some((r, since)) if r == &room && now.saturating_duration_since(*since) >= OVERRIDE_FOR => {
+                        Some((r, since)) if r == &room && now.saturating_duration_since(*since) >= hold => {
                             st.current = Some(room);
                             st.pending = None;
-                            st.overriding = None;
-                            return Self::settle(st, prev, fresh);
+                            st.why = "much louder for a while";
+                            return Self::settle(st, prev, None, fresh);
                         }
                         Some((r, _)) if r == &room => {}
                         _ => st.overriding = Some((room, now)),
@@ -679,23 +714,26 @@ impl Presence {
         // the stairs drop out of the running. After the stairs that includes
         // the current room, so the switch to the new floor needs no margin.
         // `fresh` itself is returned unfiltered so every reading still shows.
-        let floor_of = |room: &str| floors.get(&room.to_lowercase());
-        // Metres climbed since entering the current room, while walking.
-        let climbed = match (st.current.as_deref().and_then(floor_of), st.motion.and_then(|m| m.climb)) {
-            (Some(_), Some(climb)) if st.motion.is_some_and(|m| m.allows_switch(now)) => Some(climb - st.climb_at_room),
-            _ => None,
-        };
+        let moving = st.motion.is_some_and(|m| m.allows_switch(now));
         let cur_floor = st.current.as_deref().and_then(floor_of);
+        let took_stairs = cur_floor.is_some() && st.climbed().is_some_and(|d| d.abs() >= FLOOR_CHANGE_M);
+        // Metres climbed since entering the current room. Stairs count even
+        // once the phone is still: its last report may be the one with them.
+        let climbed = st.climbed().filter(|_| cur_floor.is_some() && (moving || took_stairs));
         let reachable = |room: &str| match (climbed, cur_floor, floor_of(room)) {
             (Some(d), Some(cf), Some(rf)) if d.abs() < FLOOR_CHANGE_M => rf.id == cf.id,
             (Some(d), Some(cf), Some(rf)) => {
                 rf.id != cf.id
                     && match (cf.level, rf.level) {
-                        (Some(a), Some(b)) => (b > a) == (d > 0.0),
+                        (Some(a), Some(b)) => {
+                            let more = (b - a).abs().saturating_sub(1) as f64;
+                            (b > a) == (d > 0.0) && d.abs() >= FLOOR_CHANGE_M + more * STOREY_M
+                        }
                         _ => true,
                     }
             }
-            _ => true,
+            // A still phone only changes room for stairs to a known floor.
+            _ => moving || !took_stairs,
         };
         let candidates: HashMap<String, f64> =
             fresh.iter().filter(|(k, _)| reachable(k)).map(|(k, v)| (k.clone(), *v)).collect();
@@ -718,11 +756,21 @@ impl Presence {
             .unwrap();
 
         // Motion gate: a phone that says it is still keeps its room.
-        if st.current.is_some() && st.motion.is_some_and(|m| !m.allows_switch(now)) {
+        if st.current.is_some() && st.motion.is_some() && !moving && !took_stairs {
             st.pending = None;
             return (st.current.clone(), st.current != prev, fresh);
         }
 
+        let (margin, hold) = if st.unsure { (UNSURE_DB, UNSURE_FOR) } else { (HYSTERESIS_DB, HOLD_FOR) };
+        st.why = if took_stairs {
+            "stairs"
+        } else if st.unsure {
+            "louder, motion unknown"
+        } else {
+            "louder"
+        };
+        // While unsure, a room that went quiet is only given up like a faint one.
+        let quiet = st.unsure.then_some(MIN_RSSI);
         match st.current.clone() {
             None => {
                 st.current = Some(best_room);
@@ -731,13 +779,13 @@ impl Presence {
             Some(ref cur) if cur == &best_room => {
                 st.pending = None;
             }
-            Some(ref cur) => match candidates.get(cur).copied() {
+            Some(ref cur) => match candidates.get(cur).copied().or(quiet) {
                 None => {
                     st.current = Some(best_room);
                     st.pending = None;
                 }
-                Some(cur_rssi) if best_rssi >= cur_rssi + HYSTERESIS_DB => match &st.pending {
-                    Some((p, since)) if p == &best_room && now.saturating_duration_since(*since) >= HOLD_FOR => {
+                Some(cur_rssi) if best_rssi >= cur_rssi + margin => match &st.pending {
+                    Some((p, since)) if p == &best_room && now.saturating_duration_since(*since) >= hold => {
                         st.current = Some(best_room);
                         st.pending = None;
                     }
@@ -750,19 +798,29 @@ impl Presence {
             },
         }
 
-        Self::settle(st, prev, fresh)
+        let floors_moved = match (prev.as_deref(), st.current.as_deref()) {
+            (Some(from), Some(to)) => levels_between(from, to),
+            _ => None,
+        };
+        Self::settle(st, prev, floors_moved, fresh)
     }
 
-    /// After a room change, measure stairs from the new room's floor.
+    /// After a room change, measure stairs from the new room's floor. The
+    /// change usually comes partway up a flight, so with `floors_moved` known
+    /// the floor's own height is used, not the height the phone is at now.
     fn settle(
         st: &mut BeaconTracker,
         prev: Option<String>,
+        floors_moved: Option<i64>,
         fresh: HashMap<String, f64>,
     ) -> (Option<String>, bool, HashMap<String, f64>) {
         if st.current != prev {
             st.overriding = None;
             if let Some(climb) = st.motion.and_then(|m| m.climb) {
-                st.climb_at_room = climb;
+                st.climb_at_room = match floors_moved {
+                    Some(n) => st.climb_at_room + n as f64 * STOREY_M,
+                    None => climb,
+                };
             }
         }
         (st.current.clone(), st.current != prev, fresh)
@@ -872,6 +930,20 @@ impl Presence {
     pub fn announced_room(&self, beacon: &str) -> Option<String> {
         let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.beacons.get(&norm_beacon(beacon)).and_then(|t| t.announced.clone())
+    }
+
+    /// Why `beacon` last changed room and what its phone said, for the log.
+    pub fn why(&self, beacon: &str) -> String {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(t) = st.beacons.get(&norm_beacon(beacon)) else { return String::new() };
+        let phone = match t.motion {
+            None => "motion unknown".to_string(),
+            Some(m) => {
+                let state = if m.allows_switch(Instant::now()) { "moving" } else { "still" };
+                m.climb.map_or(state.to_string(), |c| format!("{state}, climb {c:+.1} m"))
+            }
+        };
+        format!("{} ({phone})", t.why)
     }
 
     /// Who is where right now: name (or beacon) to room.
@@ -1369,5 +1441,135 @@ mod tests {
         let v = p.people_at(t0);
         assert!(v["people"].as_array().unwrap().is_empty());
         assert!(v["scanners"].as_array().unwrap().is_empty());
+    }
+
+    /// Basement, main floor, upstairs.
+    fn three_floors(p: &Presence) {
+        p.set_floors(parse_room_floors("Office=0,Family Room=1,Kitchen=1,Loft=2").unwrap());
+    }
+
+    /// The walk of 2026-12-20: up one flight from the Office, with the Loft's
+    /// scanner louder than the Family Room's at the top of the stairs.
+    #[test]
+    fn one_flight_never_skips_a_floor() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        three_floors(&p);
+        let b = "1111-2222";
+        p.record_at(b, "Office", -69.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), Some(0.0), t0);
+        p.set_motion_at(b, Some(true), Some(0.0), at(1));
+        p.set_motion_at(b, Some(true), Some(2.0), at(8));
+        p.record_at(b, "Office", -83.1, 0.0, at(9));
+        assert_ne!(p.record_at(b, "Loft", -75.9, 0.0, at(10)).room.as_deref(), Some("Loft"));
+        assert_eq!(p.record_at(b, "Family Room", -84.7, 0.0, at(10)).room.as_deref(), Some("Family Room"));
+        // The top of the same flight doesn't count as a second one.
+        p.set_motion_at(b, Some(true), Some(3.1), at(12));
+        for s in 12..18 {
+            assert_eq!(p.record_at(b, "Loft", -75.9, 0.0, at(s)).room.as_deref(), Some("Family Room"));
+        }
+        // A second flight does.
+        p.set_motion_at(b, Some(true), Some(5.0), at(20));
+        assert_eq!(p.record_at(b, "Loft", -70.0, 0.0, at(21)).room.as_deref(), Some("Loft"));
+        // And back down, a floor at a time.
+        p.set_motion_at(b, Some(true), Some(3.0), at(30));
+        p.record_at(b, "Office", -60.0, 0.0, at(31));
+        assert_eq!(p.record_at(b, "Family Room", -80.0, 0.0, at(31)).room.as_deref(), Some("Family Room"));
+    }
+
+    #[test]
+    fn two_flights_reach_two_floors_up() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        three_floors(&p);
+        let b = "1111-2222";
+        p.record_at(b, "Office", -60.0, 0.0, t0);
+        p.set_motion_at(b, Some(true), Some(0.0), t0);
+        p.set_motion_at(b, Some(true), Some(5.2), t0 + Duration::from_secs(20));
+        let u = p.record_at(b, "Loft", -60.0, 0.0, t0 + Duration::from_secs(21));
+        assert_eq!(u.room.as_deref(), Some("Loft"));
+    }
+
+    /// The walk's last report can be the first to show the stairs.
+    #[test]
+    fn stairs_in_the_last_report_still_count() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        three_floors(&p);
+        let b = "1111-2222";
+        p.record_at(b, "Family Room", -60.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), Some(0.0), t0);
+        p.set_motion_at(b, Some(true), Some(0.0), at(1));
+        p.set_motion_at(b, Some(true), Some(-1.6), at(8));
+        p.set_motion_at(b, Some(false), Some(-2.4), at(30));
+        p.record_at(b, "Garage", -50.0, 0.0, at(31));
+        assert_eq!(p.room_for_at(Some(b), at(31)).as_deref(), Some("Family Room"), "no known floor");
+        assert_eq!(p.record_at(b, "Office", -70.0, 0.0, at(32)).room.as_deref(), Some("Office"));
+        // Used up: still again means the room stays.
+        for s in 33..40 {
+            assert_eq!(p.record_at(b, "Family Room", -62.0, 0.0, at(s)).room.as_deref(), Some("Office"));
+        }
+    }
+
+    #[test]
+    fn unused_stairs_carry_into_the_next_walk() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        three_floors(&p);
+        let b = "1111-2222";
+        p.record_at(b, "Office", -60.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), Some(0.0), t0);
+        p.set_motion_at(b, Some(true), Some(0.0), at(1));
+        // Upstairs before any scanner there heard the phone, a pause, and on.
+        p.set_motion_at(b, Some(false), Some(2.7), at(30));
+        p.set_motion_at(b, Some(true), Some(0.0), at(31));
+        assert_eq!(p.record_at(b, "Kitchen", -75.0, 0.0, at(32)).room.as_deref(), Some("Kitchen"));
+    }
+
+    #[test]
+    fn a_room_two_floors_away_takes_longer_to_override() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        three_floors(&p);
+        let b = "1111-2222";
+        p.record_at(b, "Office", -70.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), Some(0.0), t0);
+        let mut room = None;
+        for s in 1..=100 {
+            room = p.record_at(b, "Loft", -55.0, 0.0, t0 + Duration::from_secs(s)).room;
+            if s < 60 {
+                assert_eq!(room.as_deref(), Some("Office"), "at {s}s");
+            }
+        }
+        assert_eq!(room.as_deref(), Some("Loft"), "a wrong room still corrects itself");
+    }
+
+    /// The evening of 2026-12-20: after a restart the resting phone went
+    /// between the Loft and the Family Room on leads of 5 to 8 dB.
+    #[test]
+    fn a_restart_does_not_make_a_resting_phone_wander() {
+        let b = "1111-2222";
+        let saved = vec![Phone { beacon: b.into(), name: "Enoch".into(), custom: false }];
+        let p = Presence::new("sensor.x".into(), saved);
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        three_floors(&p);
+        p.record_at(b, "Loft", -80.0, 0.0, t0);
+        for s in 1..60 {
+            p.record_at(b, "Loft", -88.0, 0.0, at(s));
+            assert_eq!(p.record_at(b, "Family Room", -80.6, 0.0, at(s)).room.as_deref(), Some("Loft"));
+        }
+        // A clear, lasting lead still fixes a wrong first guess.
+        for s in 60..90 {
+            p.record_at(b, "Family Room", -70.0, 0.0, at(s));
+        }
+        assert_eq!(p.room_for_at(Some(b), at(90)).as_deref(), Some("Family Room"));
+        // Once the phone reports, the usual quick switch is back.
+        p.set_motion_at(b, Some(true), None, at(91));
+        p.record_at(b, "Kitchen", -50.0, 0.0, at(92));
+        assert_eq!(p.record_at(b, "Kitchen", -50.0, 0.0, at(95)).room.as_deref(), Some("Kitchen"));
     }
 }

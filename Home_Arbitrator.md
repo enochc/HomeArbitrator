@@ -131,7 +131,7 @@ Auth: one bearer token per client, stored hashed in `clients`, so a lost phone c
 BLE scanners (NanoC6 boards and Pi Zeros) hear each phone's beacon and post sightings, which MeatHandler passes to `/v1/presence/report`. Arbitrator picks the room and writes changes to Home Assistant as `sensor.homevoice_room_<person>`.
 
 - **A still phone keeps its room.** The phone reports when it starts and stops moving, so a noisy signal can't move it.
-- **Floors need stairs.** The phone's barometer reports the climb; a walk without stairs stays on its floor.
+- **Floors need stairs.** The phone's barometer reports the climb; a walk without stairs stays on its floor, and one flight only reaches the next floor.
 - **People can correct it.** "I'm here" in the app overrides the scanners, and phones can be renamed or removed.
 - **Voice uses it.** "Turn off the lights" acts on the speaker's room, looked up from the phone's beacon.
 

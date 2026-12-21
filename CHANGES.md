@@ -5,6 +5,25 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-20: Room moves that skipped a floor
+
+Recent moves showed Office (basement) to Loft (upstairs) to Family Room (main).
+The stairs check only knew up from down, so one flight up made every higher
+floor possible and the loudest scanner won. The Loft then stuck until the
+"much louder" override moved it to the Family Room two minutes later.
+
+- `presence/tracker.rs`: the climb has to be enough for the number of floors.
+  After a floor change, the next climb is measured from that floor's height,
+  not from partway up the stairs.
+- Stairs count when they only show in the walk's last report, and carry into
+  the next walk if no scanner had heard the phone yet.
+- The override takes 60 s, not 20 s, for a room two or more floors away.
+- After a restart, a saved phone that hasn't reported motion needs an 8 dB lead
+  for 20 s to change room, so a resting phone no longer wanders.
+- The "room changed" log line says why, with the phone's motion and climb.
+- `MotionWatcher.kt`: reports the climb every 0.9 m, not 1.5 m, which could
+  leave a whole flight under the server's 1.8 m.
+
 ## 2026-12-20: App review, fixes, optimizations, and UX redesign
 
 ### Phase 1: Code review fixes and optimizations

@@ -229,7 +229,7 @@ pub async fn post_report(State(app): State<Arc<App>>, body: Result<Json<ScannerR
         "scanners": upd.scanners,
     });
     if upd.changed {
-        tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, "presence: room changed");
+        tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, why = %app.presence.tracker.why(&upd.beacon), "presence: room changed");
         push_to_ha(&app, upd);
     }
     Json(resp).into_response()

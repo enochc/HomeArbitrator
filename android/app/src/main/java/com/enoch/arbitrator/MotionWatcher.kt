@@ -40,7 +40,7 @@ import kotlin.math.abs
  * started ([StairTracker]), so the server knows whether the stairs were taken
  * and can rule out rooms on the wrong floor. The barometer samples once a
  * second in the sensor hub with batched delivery, so it doesn't wake the CPU;
- * an extra report goes out each time the climb changes by about half a storey.
+ * an extra report goes out each time the climb changes by about a third of a storey.
  *
  * While walking, a short partial wake lock keeps the CPU awake so step events
  * arrive in real time instead of in a batch after the walk. It is released as
@@ -224,8 +224,9 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
         const val STILL_AFTER_MS = 20_000L
         /** Repeat "moving" this often during a long walk (server forgets it after 150 s). */
         const val REPEAT_MOVING_MS = 60_000L
-        /** Report again when the climb changes this much (a storey is about 3 m). */
-        const val CLIMB_REPORT_M = 1.5f
+        /** Report again when the climb changes this much. A storey is about 3 m and
+         *  the server counts stairs from 1.8 m, so a flight sends two or three. */
+        const val CLIMB_REPORT_M = 0.9f
         private const val BARO_PERIOD_US = 1_000_000
         private const val BARO_BATCH_US = 60_000_000
 
