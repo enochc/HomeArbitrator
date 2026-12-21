@@ -34,6 +34,9 @@ export struct DeviceItem {
     light-can-dim: bool,
     // set_speed, set_position or set_volume: the tile's percent slider.
     slider: string,
+    // A fan with a few set speeds: how many (0: any), and the one in use.
+    speeds: int,
+    speed: int,
     temp-min: float,
     temp-max: float,
     temp-step: float,
@@ -64,6 +67,8 @@ export struct ControlItem {
     can-previous: bool,
     can-play-pause: bool,
     can-next: bool,
+    // A fan's light rather than the device itself.
+    part: bool,
 }
 
 export struct RoomItem {
@@ -209,7 +214,18 @@ export global Labels {
     }
 
     // A device menu control's name.
-    public pure function control(action: string) -> string {
+    public pure function control(c: ControlItem) -> string {
+        if c.part {
+            if c.action == "set_color_temp" { return @tr("Light white"); }
+            if c.action == "set_color" { return @tr("Light color"); }
+            if c.action == "set_effect" { return @tr("Light effect"); }
+        }
+        if c.action == "set_color_temp" { return @tr("White"); }
+        if c.action == "set_color" { return @tr("Color"); }
+        return control-name(c.action);
+    }
+
+    public pure function control-name(action: string) -> string {
         if action == "set_speed" { return @tr("Speed"); }
         if action == "set_position" { return @tr("Position"); }
         if action == "set_tilt" { return @tr("Tilt"); }
@@ -227,6 +243,7 @@ export global Labels {
         if action == "set_sound_mode" { return @tr("Sound"); }
         if action == "oscillate" { return @tr("Oscillate"); }
         if action == "mute" { return @tr("Mute"); }
+        if action == "press" { return @tr("Buttons"); }
         return action;
     }
 
@@ -257,6 +274,19 @@ export global Labels {
         return o.pretty;
     }
 
+    // Speed `n` of a fan with `count` set speeds.
+    public pure function speed(n: int, count: int) -> string {
+        if count == 3 {
+            if n == 1 { return @tr("Low"); }
+            if n == 2 { return @tr("Medium"); }
+            return @tr("High");
+        }
+        if count == 2 {
+            return n == 1 ? @tr("Low") : @tr("High");
+        }
+        return @tr("{}", n);
+    }
+
     // "66%", "21.5°": a slider control's value.
     public pure function control-value(c: ControlItem) -> string {
         if !c.has-value { return "--"; }
@@ -272,6 +302,7 @@ export global Labels {
         if d.kind == "automation" && d.status == "on" { return @tr("Enabled"); }
         if d.kind == "automation" && d.status == "off" { return @tr("Disabled"); }
         if d.status == "on" {
+            if d.speeds > 0 && d.speed > 0 { return @tr("On · {}", speed(d.speed, d.speeds)); }
             return d.has-level ? @tr("On · {}%", d.level) : @tr("On");
         }
         if d.status == "off" { return @tr("Off"); }
@@ -674,6 +705,22 @@ component StepButton inherits Rectangle {
     }
 }
 
+// One button per set speed (Low, Medium, High). Sends the speed's percent.
+component SpeedButtons inherits HorizontalLayout {
+    in property <int> count;
+    in property <int> current;
+    in property <bool> enabled: true;
+    callback chosen(int);
+    spacing: 6px;
+    alignment: start;
+    for i in root.count: Pill {
+        text: Labels.speed(i + 1, root.count);
+        selected: root.current == i + 1;
+        enabled: root.enabled;
+        clicked => { root.chosen(Math.round((i + 1) * 100 / root.count)); }
+    }
+}
+
 export component DeviceTile inherits Rectangle {
     in property <DeviceItem> device;
     in property <bool> busy;
@@ -807,7 +854,13 @@ export component DeviceTile inherits Rectangle {
         // Fan speed, blinds position or media volume. A fan's zero would
         // turn it off, so its slider starts at 1; the server rounds to the
         // fan's own speeds. A fan with a light shows speed in its own row.
-        if device.slider != "" && !(device.slider == "set_speed" && device.has-light): DimmerSlider {
+        if device.slider == "set_speed" && device.speeds > 0 && !device.has-light: SpeedButtons {
+            count: device.speeds;
+            current: device.speed;
+            enabled: !unavailable && !busy;
+            chosen(p) => { root.action("", "set_speed", p); }
+        }
+        if device.slider != "" && !(device.slider == "set_speed" && (device.has-light || device.speeds > 0)): DimmerSlider {
             minimum: device.slider == "set_speed" ? 1 : 0;
             maximum: 100;
             value: device.has-level ? device.level : 0;
@@ -865,14 +918,21 @@ export component DeviceTile inherits Rectangle {
             if device.slider == "set_speed": HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: device.on && device.has-level ? @tr("Fan · {}%", device.level) : device.on ? @tr("Fan on") : @tr("Fan off");
+                    text: device.speeds > 0 ? @tr("Fan") : device.on && device.has-level ? @tr("Fan · {}%", device.level) : device.on ? @tr("Fan on") : @tr("Fan off");
                     color: device.on ? Theme.active : Theme.muted;
                     font-size: 12px;
                     font-weight: 500;
                     vertical-alignment: center;
                     min-width: 72px;
                 }
-                DimmerSlider {
+                if device.speeds > 0: SpeedButtons {
+                    count: device.speeds;
+                    current: device.speed;
+                    enabled: !unavailable && !busy;
+                    horizontal-stretch: 1;
+                    chosen(p) => { root.action("", "set_speed", p); }
+                }
+                if device.speeds == 0: DimmerSlider {
                     minimum: 1;
                     maximum: 100;
                     value: device.has-level ? device.level : 0;
@@ -881,7 +941,7 @@ export component DeviceTile inherits Rectangle {
                     horizontal-stretch: 1;
                     released(v) => { root.action("", "set_speed", Math.round(v)); }
                 }
-                Rectangle { width: 44px; }
+                if device.speeds == 0: Rectangle { width: 44px; }
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -961,7 +1021,7 @@ export component DeviceControls inherits VerticalLayout {
         HorizontalLayout {
             spacing: 8px;
             Text {
-                text: Labels.control(c.action);
+                text: Labels.control(c);
                 color: Theme.text-secondary;
                 font-size: 12px;
                 font-weight: 600;
@@ -1003,6 +1063,43 @@ export component DeviceControls inherits VerticalLayout {
                     enabled: !root.busy;
                     clicked => { root.control(c.entity, c.action, 0, o.value); }
                 }
+            }
+        }
+        // The device's own buttons, named by the source (Start dimmer,
+        // Toggle light temp). Pressed one at a time; no state to show.
+        if c.kind == "buttons": Flickable {
+            height: 30px;
+            content-width: buttons-row.preferred-width;
+            content-height: 30px;
+            buttons-row := HorizontalLayout {
+                spacing: 6px;
+                for o in c.options: Pill {
+                    text: o.pretty;
+                    enabled: !root.busy;
+                    clicked => { root.control(o.value, "press", 0, ""); }
+                }
+            }
+        }
+        if c.kind == "speeds": SpeedButtons {
+            count: c.maximum;
+            current: c.value;
+            enabled: !root.busy;
+            chosen(p) => { root.control(c.entity, c.action, p, ""); }
+        }
+        if c.kind == "warmth": HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Swatch { fill: #ffc078; enabled: !root.busy; clicked => { root.control(c.entity, c.action, c.minimum, ""); } }
+            Swatch { fill: #fff1dc; enabled: !root.busy; clicked => { root.control(c.entity, c.action, (c.minimum + c.maximum) / 2, ""); } }
+            Swatch { fill: #dfeaff; enabled: !root.busy; clicked => { root.control(c.entity, c.action, c.maximum, ""); } }
+        }
+        if c.kind == "hue": HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for hue in [0, 30, 55, 120, 190, 230, 280, 320]: Swatch {
+                fill: hsv(hue, 0.85, 1.0);
+                enabled: !root.busy;
+                clicked => { root.control(c.entity, c.action, hue, ""); }
             }
         }
         if c.kind == "transport": HorizontalLayout {
