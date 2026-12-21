@@ -30,6 +30,8 @@ const CONFIG: &str = "/api/config/automation/config/";
 struct Ha {
     writes: Mutex<Vec<(String, Value)>>,
     configs: Mutex<HashMap<String, Value>>,
+    /// What `GET /api/states` answers.
+    states: Mutex<Vec<Value>>,
 }
 
 impl Ha {
@@ -68,7 +70,10 @@ impl Ha {
         let mut parts = first.split_whitespace();
         let (method, path) = (parts.next().unwrap(), parts.next().unwrap().to_string());
         let mut status = "200 OK";
-        if method == "POST" {
+        let mut reply = "[]".to_string();
+        if method == "GET" && path == "/api/states" {
+            reply = Value::Array(self.states.lock().unwrap().clone()).to_string();
+        } else if method == "POST" {
             let body: Value = serde_json::from_slice(&body).unwrap();
             if path.starts_with(CONFIG) {
                 self.configs.lock().unwrap().insert(path.clone(), body.clone());
@@ -77,7 +82,7 @@ impl Ha {
         } else if path.starts_with(CONFIG) && !self.configs.lock().unwrap().contains_key(&path) {
             status = "404 Not Found";
         }
-        let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]");
+        let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
     }
 
     /// Wait for `n` writes, then hand them over.
@@ -156,4 +161,23 @@ async fn a_rule_follows_its_room_through_a_rename() {
     assert_eq!(call(&r, &token, "PATCH", "/v1/rooms/1", json!({ "name": "Top" })).await, StatusCode::OK);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(ha.writes.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_rule_never_takes_an_id_home_assistant_has() {
+    let (r, _app, ha, token) = setup();
+    // In HA but not in Arbitrator's database, as after a database reset.
+    ha.states.lock().unwrap().push(json!({
+        "entity_id": "automation.loft_off",
+        "state": "off",
+        "attributes": { "id": "arbitrator_loft_off", "friendly_name": "Loft off" }
+    }));
+    let spec = json!({
+        "name": "Loft off",
+        "trigger": { "kind": "room_leave", "person": "Enoch", "room": "Loft" },
+        "conditions": [],
+        "actions": [{ "kind": "delay", "seconds": 5 }]
+    });
+    assert_eq!(call(&r, &token, "POST", "/v1/automations", spec).await, StatusCode::OK);
+    assert_eq!(ha.take(1).await[0].0, format!("{CONFIG}arbitrator_loft_off_2"));
 }

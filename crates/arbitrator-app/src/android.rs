@@ -7,6 +7,7 @@
 //! hops onto the Slint event loop.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use jni::objects::{JObject, JObjectArray, JString, JValue};
@@ -16,7 +17,10 @@ use slint::android::AndroidApp;
 
 use crate::speech::SpeechEvent;
 
-static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
+/// The live activity's handle, tagged with the run of `android_main` that
+/// stored it (see `AppGuard`).
+static APP: Mutex<Option<(u64, AndroidApp)>> = Mutex::new(None);
+static RUNS: AtomicU64 = AtomicU64::new(0);
 /// Where speech news from Kotlin goes (set by `speech::Listener::spawn`).
 static SPEECH: Mutex<Option<SpeechSink>> = Mutex::new(None);
 
@@ -28,14 +32,21 @@ static LISTEN: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("arbitrator"));
-    *APP.lock().unwrap_or_else(|p| p.into_inner()) = Some(app.clone());
-    struct AppGuard;
+    let run = RUNS.fetch_add(1, Ordering::Relaxed) + 1;
+    *APP.lock().unwrap_or_else(|p| p.into_inner()) = Some((run, app.clone()));
+    // Android can start the next activity before the old one's
+    // android_main has returned. Clear the handle only if it is still this
+    // run's, so the old run's cleanup never disconnects the new activity.
+    struct AppGuard(u64);
     impl Drop for AppGuard {
         fn drop(&mut self) {
-            *APP.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            let mut slot = APP.lock().unwrap_or_else(|p| p.into_inner());
+            if slot.as_ref().is_some_and(|(run, _)| *run == self.0) {
+                *slot = None;
+            }
         }
     }
-    let _app_guard = AppGuard;
+    let _app_guard = AppGuard(run);
     // Look up the files folder now, while the activity is alive: once Android
     // destroys and rebuilds NativeActivity, internalDataPath is gone.
     let _ = files_dir();
@@ -70,7 +81,7 @@ pub fn files_dir() -> Option<PathBuf> {
         APP.lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
-            .and_then(|a| a.internal_data_path())
+            .and_then(|(_, a)| a.internal_data_path())
     });
     log::info!("settings folder: {dir:?}");
     if let Some(ref d) = dir {
@@ -81,7 +92,7 @@ pub fn files_dir() -> Option<PathBuf> {
 
 /// Run `f` with a JNI environment and the activity object.
 fn with_activity<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {
-    let app = APP.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
+    let (_, app) = APP.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
     // SAFETY: android-activity hands out the process's JavaVM and a global
     // reference to the activity, both valid for the activity's lifetime.
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut jni::sys::JavaVM) }.ok()?;

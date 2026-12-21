@@ -783,6 +783,16 @@ fn presence_people_list(saved_phones: &[phones::Phone], app: &App) -> Vec<String
     out
 }
 
+/// The config ids of every automation Home Assistant has right now,
+/// enabled or not.
+fn ha_automation_ids(app: &App) -> anyhow::Result<Vec<String>> {
+    let (status, body) = voice::ha(&app.voice, "GET", "/api/states", None)?;
+    anyhow::ensure!(status == 200, "HA answered {status} for its states");
+    let states: Value = serde_json::from_str(&body)?;
+    let (autos, _) = parse_ha_states(&states);
+    Ok(autos.into_iter().filter_map(|a| a.config_id).collect())
+}
+
 fn fetch_ha_description(app: &App, config_id: &str) -> Option<String> {
     let (status, body) = voice::ha(&app.voice, "GET", &format!("/api/config/automation/config/{config_id}"), None).ok()?;
     if status != 200 {
@@ -939,11 +949,29 @@ async fn save_impl(app: Arc<App>, id: Option<String>, spec: AutomationSpec) -> R
             Ok((home, existing))
         })
         .await;
-    let (home, existing) = match db_data {
+    let (home, mut existing) = match db_data {
         Ok(x) => x,
         Err(e) => return internal(e),
     };
-    let id = id.unwrap_or_else(|| slug_for(&spec.name, &existing));
+    let id = match id {
+        Some(id) => id,
+        None => {
+            // Arbitrator's own list can be behind HA's, for example after the
+            // database was reset, and saving under an id HA already has would
+            // overwrite that automation. So every id HA knows is taken too.
+            let a = app.clone();
+            match tokio::task::spawn_blocking(move || ha_automation_ids(&a)).await {
+                Ok(Ok(ids)) => existing.extend(ids),
+                Ok(Err(e)) => {
+                    tracing::warn!("HA unreachable while picking an automation id: {e:#}");
+                    return error(StatusCode::BAD_GATEWAY, codes::SOURCE_UNREACHABLE);
+                }
+                Err(e) => return internal(e),
+            }
+            existing.extend(db_auto_states(&home).0.into_iter().filter_map(|s| s.config_id));
+            slug_for(&spec.name, &existing)
+        }
+    };
     let normalized = match normalize_spec(&spec, &home) {
         Ok(s) => s,
         Err(code) => return error(StatusCode::UNPROCESSABLE_ENTITY, code),

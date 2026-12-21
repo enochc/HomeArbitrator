@@ -857,16 +857,13 @@ pub fn automation_template(
         .find(|p| !my_name.trim().is_empty() && p.name.eq_ignore_ascii_case(my_name.trim()))
         .or_else(|| ha_people.first())
         .map(|p| p.entity_id.clone())
-        .unwrap_or_else(|| {
-            let fallback = if my_name.trim().is_empty() { "person.enoch".to_string() } else {
-                format!("person.{}", my_name.trim().to_ascii_lowercase().replace(' ', "_"))
-            };
-            fallback
-        });
+        .unwrap_or_default();
+    // Nobody known yet: leave the person blank for the user to pick, rather
+    // than guess a name.
     let presence_person = if !my_name.trim().is_empty() {
         my_name.trim().to_string()
     } else {
-        presence_people.first().cloned().unwrap_or_else(|| "Enoch".to_string())
+        presence_people.first().cloned().unwrap_or_default()
     };
     let room_name = home
         .rooms
