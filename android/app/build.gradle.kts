@@ -1,3 +1,5 @@
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.util.Properties
 
 plugins {
@@ -60,6 +62,43 @@ val cargoBin: File = listOfNotNull(
 ).map { File(it) }.firstOrNull { File(it, "cargo").exists() }
     ?: File("${System.getProperty("user.home")}/.cargo/bin")
 
+fun lineLogger(log: (String) -> Unit): OutputStream = object : OutputStream() {
+    private val buf = ByteArrayOutputStream()
+
+    override fun write(b: Int) {
+        if (b == '\n'.code || b == '\r'.code) {
+            flushLine()
+        } else {
+            buf.write(b)
+        }
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        var start = off
+        val end = off + len
+        for (i in off until end) {
+            val ch = b[i]
+            if (ch == '\n'.code.toByte() || ch == '\r'.code.toByte()) {
+                if (i > start) buf.write(b, start, i - start)
+                flushLine()
+                start = i + 1
+            }
+        }
+        if (start < end) buf.write(b, start, end - start)
+    }
+
+    override fun flush() = flushLine()
+
+    override fun close() = flushLine()
+
+    private fun flushLine() {
+        if (buf.size() == 0) return
+        val line = buf.toString(Charsets.UTF_8.name())
+        buf.reset()
+        if (line.isNotEmpty()) log(line)
+    }
+}
+
 val cargoBuild by tasks.registering(Exec::class) {
     group = "build"
     description = "Builds libarbitrator_app.so with cargo-ndk."
@@ -70,6 +109,9 @@ val cargoBuild by tasks.registering(Exec::class) {
     environment("ANDROID_NDK_HOME", "$sdkDir/ndk/${android.ndkVersion}")
     // cargo-ndk runs cargo and rustc by name, so they must be on PATH too.
     environment("PATH", "${cargoBin.absolutePath}${File.pathSeparator}${System.getenv("PATH") ?: ""}")
+    // Keep Android Studio's Build Output clean (no raw ANSI codes or \r bars).
+    environment("CARGO_TERM_COLOR", "never")
+    environment("CARGO_TERM_PROGRESS_WHEN", "never")
     doFirst {
         val ndkDir = File("$sdkDir/ndk/${android.ndkVersion}")
         if (!ndkDir.isDirectory) {
@@ -90,6 +132,11 @@ val cargoBuild by tasks.registering(Exec::class) {
                     "&& rustup target add aarch64-linux-android"
             )
         }
+        // Forward both stdout and stderr to lifecycle so Cargo's "Compiling ..."
+        // progress lines appear live without being flagged as red errors.
+        standardOutput = lineLogger { logger.lifecycle(it) }
+        errorOutput = lineLogger { logger.lifecycle(it) }
+        logger.lifecycle("Building Rust library for arm64-v8a...")
     }
     commandLine(
         File(cargoBin, "cargo").absolutePath, "ndk",

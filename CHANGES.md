@@ -151,6 +151,13 @@ why. For the overall design and current state, see
 - `crates/arbitrator-server/tests/api.rs`: Added invalid-payload test coverage
   for blank `beacon` on `POST /v1/presence/report`.
 
+### Android Gradle live Cargo output
+
+- `android/app/build.gradle.kts`: Forwarded `cargoBuild`'s stdout and stderr
+  line-by-line to Gradle's `lifecycle` logger (with `CARGO_TERM_COLOR=never` and
+  `CARGO_TERM_PROGRESS_WHEN=never`) so Android Studio's Build Output displays
+  every `Compiling ...` line live instead of sitting silent.
+
 ### Standing conventions and verification commands
 
 - Never use em dashes in code comments, docs, or UI strings.
