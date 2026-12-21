@@ -129,6 +129,10 @@ fn main() {
     after.render(&ui);
     after.open_menu(&ui, 3);
     shot(&window, &ui, 1000, 640, &dir.join("menu.png"));
+    ui.set_menu_moving(true);
+    shot(&window, &ui, 1000, 760, &dir.join("menu-move.png"));
+    shot(&window, &ui, 400, 820, &dir.join("menu-move-phone.png"));
+    ui.set_menu_moving(false);
     ui.set_menu_open(false);
 
     screen.render(&ui);

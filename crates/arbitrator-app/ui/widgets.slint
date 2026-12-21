@@ -183,6 +183,13 @@ export struct HiddenItem {
     name: string,
 }
 
+// A room a device can move to, with its floor's name ("" for none).
+export struct RoomChoiceItem {
+    id: int,
+    name: string,
+    floor: string,
+}
+
 export struct HouseItem {
     id: int,
     name: string,
