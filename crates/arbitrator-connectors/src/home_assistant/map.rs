@@ -96,8 +96,17 @@ const KEEP_ATTRIBUTES: [&str; 38] = [
 /// `supported_features` narrow them down.
 pub fn actions_for(domain: &str) -> &'static [&'static str] {
     match domain {
-        "light" => &["turn_on", "turn_off", "toggle", "set_brightness", "set_color", "set_color_temp", "set_effect"],
-        "switch" => &["turn_on", "turn_off", "toggle"],
+        "light" => &[
+            "turn_on",
+            "turn_off",
+            "toggle",
+            "set_brightness",
+            "set_color",
+            "set_color_temp",
+            "set_effect",
+            "set_believed_on",
+        ],
+        "switch" => &["turn_on", "turn_off", "toggle", "set_believed_on"],
         "fan" => &["turn_on", "turn_off", "toggle", "set_speed", "oscillate", "set_direction", "set_preset"],
         "cover" => &["open", "close", "stop", "set_position", "set_tilt"],
         "lock" => &["lock", "unlock"],
@@ -220,6 +229,9 @@ pub fn entity_actions(domain: &str, state: &Value) -> Vec<String> {
             ("light", "set_color") => mode(&["hs", "xy", "rgb", "rgbw", "rgbww"]),
             ("light", "set_color_temp") => mode(&["color_temp", "rgbww"]),
             ("light", "set_effect") => has(LIGHT_EFFECT) && listed("effect_list"),
+            // Only for integrations that track an assumed state (see
+            // `believed_state_service`); added in `build_discovery`.
+            (_, "set_believed_on") => false,
 
             ("climate", "set_temperature") => features.is_none() || has(CLIMATE_TARGET_TEMPERATURE),
             // Before Home Assistant 2024.2 no climate entity set these bits,
@@ -371,6 +383,13 @@ pub fn service_for(a: &Action) -> Option<(String, &'static str, Value)> {
         }
         ("trigger", "automation") => ("automation", "trigger", json!({})),
         // A button does one thing; the action word only says which.
+        // Only Bond entities offer this action (see `believed_state_service`).
+        ("set_believed_on", "light") => {
+            ("bond", "set_light_power_tracked_state", json!({ "power_state": a.value? != 0.0 }))
+        }
+        ("set_believed_on", "switch") => {
+            ("bond", "set_switch_power_tracked_state", json!({ "power_state": a.value? != 0.0 }))
+        }
         ("press" | "start_dimming" | "stop_dimming" | "cycle_white", "button") => ("button", "press", json!({})),
         ("turn_on", _) => (d, "turn_on", json!({})),
         ("turn_off", _) => (d, "turn_off", json!({})),
@@ -411,6 +430,18 @@ struct RegEntry<'a> {
     skip: bool,
     platform: Option<&'a str>,
     translation_key: Option<&'a str>,
+}
+
+/// Integrations that only assume whether a light or switch is on (a Bond
+/// hub sends remote-control codes and hears nothing back) and let that
+/// assumption be corrected without sending the device anything. Arbitrator's
+/// `set_believed_on` (value 1 on, 0 off) maps to the integration's service.
+pub fn believed_state_service(platform: Option<&str>, domain: &str) -> Option<&'static str> {
+    match (platform, domain) {
+        (Some("bond"), "light") => Some("set_light_power_tracked_state"),
+        (Some("bond"), "switch") => Some("set_switch_power_tracked_state"),
+        _ => None,
+    }
 }
 
 /// What a source button does, in Arbitrator's words, when Arbitrator knows:
@@ -594,10 +625,15 @@ pub fn build_discovery(
             .map(str::to_string);
 
         let state = entity_state(s);
+        let platform = k.reg.and_then(|r| r.platform);
         let actions = if domain == "button" {
-            vec![button_action(k.reg.and_then(|r| r.platform), k.reg.and_then(|r| r.translation_key)).to_string()]
+            vec![button_action(platform, k.reg.and_then(|r| r.translation_key)).to_string()]
         } else {
-            entity_actions(&domain, s)
+            let mut a = entity_actions(&domain, s);
+            if believed_state_service(platform, &domain).is_some() {
+                a.push("set_believed_on".into());
+            }
+            a
         };
         let controls = entity_controls(&domain, s, &actions);
         let via = route(k.reg.and_then(|r| r.platform), device_id.and_then(|d| maker.get(d).copied()));
@@ -986,6 +1022,25 @@ mod tests {
         assert_eq!(button_action(Some("other"), Some("start_dimmer")), "press");
         assert_eq!(service_for(&act("button.bedroom_stop_actions", "stop_dimming", None)).unwrap().1, "press");
         assert_eq!(service_for(&act("fan.bedroom", "stop_dimming", None)), None);
+    }
+
+    #[test]
+    fn bond_lights_can_have_their_assumed_state_corrected() {
+        let states = json!([
+            { "entity_id": "light.fan_light", "state": "on", "attributes": { "supported_color_modes": ["onoff"] } },
+            { "entity_id": "light.hue", "state": "on", "attributes": { "supported_color_modes": ["onoff"] } }
+        ]);
+        let entities = json!([
+            { "entity_id": "light.fan_light", "platform": "bond" },
+            { "entity_id": "light.hue", "platform": "hue" }
+        ]);
+        let d = build_discovery(&states, &json!([]), None, &json!([]), &entities, &[], &[]);
+        assert_eq!(d.entities[0].actions, ["turn_on", "turn_off", "toggle", "set_believed_on"]);
+        assert_eq!(d.entities[1].actions, ["turn_on", "turn_off", "toggle"]);
+        assert_eq!(
+            service_for(&act("light.fan_light", "set_believed_on", Some(0.0))),
+            Some(("bond".into(), "set_light_power_tracked_state", json!({ "power_state": false })))
+        );
     }
 
     #[test]
