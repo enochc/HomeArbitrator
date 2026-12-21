@@ -1277,6 +1277,20 @@ pub fn run() -> Result<(), slint::PlatformError> {
             }
         }
     });
+    ui.on_place_floor({
+        let (worker, screen) = (worker.clone(), screen.clone());
+        move |floor, row| {
+            let levels = screen
+                .borrow()
+                .home
+                .as_ref()
+                .map(|h| view::place_floor(h, floor as i64, row.max(0) as usize))
+                .unwrap_or_default();
+            if !levels.is_empty() {
+                worker.send(Command::SetLevels(levels));
+            }
+        }
+    });
     ui.on_add_floor({
         let (ui, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
         move |room, name| {

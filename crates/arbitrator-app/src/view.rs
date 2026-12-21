@@ -306,16 +306,30 @@ fn floor_order(home: &Home, house: i64) -> Vec<&arbitrator_api::Floor> {
 /// even when the source never said. Returns `(floor id, new level)` for the
 /// floors whose level changes; empty when it can't move.
 pub fn move_floor(home: &Home, floor: i64, up: bool) -> Vec<(i64, i64)> {
+    reorder_floor(home, floor, |i, _| if up { i + 1 } else { i.wrapping_sub(1) })
+}
+
+/// The level changes that put `floor` at row `row` of the room menu's list
+/// (top floor first), as a drag and drop leaves it. Same rules as
+/// [`move_floor`].
+pub fn place_floor(home: &Home, floor: i64, row: usize) -> Vec<(i64, i64)> {
+    reorder_floor(home, floor, |_, n| n.saturating_sub(1).saturating_sub(row))
+}
+
+/// Move `floor` to the bottom-up position `to(its position, floor count)`
+/// and give every floor of its house a distinct level.
+fn reorder_floor(home: &Home, floor: i64, to: impl Fn(usize, usize) -> usize) -> Vec<(i64, i64)> {
     let Some(f) = home.floors.iter().find(|f| f.id == floor) else { return Vec::new() };
     let mut order: Vec<(i64, Option<i64>)> = floor_order(home, f.house_id).iter().map(|f| (f.id, f.level)).collect();
     let Some(i) = order.iter().position(|(id, _)| *id == floor) else { return Vec::new() };
-    let j = if up { i + 1 } else { i.wrapping_sub(1) };
-    if j >= order.len() {
+    let j = to(i, order.len());
+    if j >= order.len() || j == i {
         return Vec::new();
     }
     let below_ground = order.iter().filter(|(_, l)| l.is_some_and(|l| l < 0)).count() as i64;
     let old: HashMap<i64, Option<i64>> = order.iter().copied().collect();
-    order.swap(i, j);
+    let moved = order.remove(i);
+    order.insert(j, moved);
     order
         .iter()
         .enumerate()
@@ -1057,6 +1071,10 @@ mod tests {
         let mut h = home();
         assert_eq!(move_floor(&h, 1, true), vec![(2, 0), (1, 1)]);
         assert!(move_floor(&h, 2, true).is_empty(), "already on top");
+        // Dropped on the top row (rows are top first): Main goes above Upstairs.
+        assert_eq!(place_floor(&h, 1, 0), vec![(2, 0), (1, 1)]);
+        assert!(place_floor(&h, 2, 0).is_empty(), "already there");
+        assert_eq!(place_floor(&h, 2, 9), vec![(2, 0), (1, 1)], "past the end is the bottom");
         // A floor added by hand has no level yet, so it starts on top.
         h.floors.push(arbitrator_api::Floor { id: 3, house_id: 1, name: "Den".into(), level: None, height_m: None });
         h.floors[0].level = Some(-1);
