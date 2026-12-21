@@ -563,6 +563,9 @@ pub enum ControlKind {
     Toggle { on: bool },
     /// Previous, play or pause, next: whichever the entity has.
     Transport { previous: bool, play_pause: bool, next: bool, playing: bool },
+    /// Buttons of the device's own (a remote's extra commands, like a Bond
+    /// fan's Start dimmer): (entity id, label), each pressed on its own.
+    Buttons { buttons: Vec<(String, String)> },
     /// A fan's set speeds, one button each; `current` 1 to `count`, 0 off.
     Speeds { count: i32, current: i32 },
     /// White light from `warm` to `cool` kelvin (`set_color_temp`).
@@ -656,6 +659,16 @@ pub fn controls(d: &Device) -> Vec<ControlRow> {
     if can("mute") {
         out.push(row("mute", ControlKind::Toggle { on: flag(e, "is_volume_muted") }));
     }
+    let buttons: Vec<(String, String)> = d
+        .entities
+        .iter()
+        .filter(|b| b.domain == "button" && b.actions.iter().any(|a| a == "press"))
+        .filter(|b| b.state.as_ref().is_none_or(|s| s.value != "unavailable"))
+        .map(|b| (b.id.clone(), button_label(&b.name, &[&d.name, &e.name])))
+        .collect();
+    if !buttons.is_empty() {
+        out.push(ControlRow { entity_id: String::new(), action: "press".into(), kind: ControlKind::Buttons { buttons }, part: false });
+    }
     if e.domain != "light" {
         if let Some(l) = part_light(d) {
             out.extend(light_rows(l).into_iter().map(|mut r| {
@@ -665,6 +678,26 @@ pub fn controls(d: &Device) -> Vec<ControlRow> {
         }
     }
     out
+}
+
+/// A button's name without the device name in front: "Bedroom fan Start
+/// dimmer" on the "Bedroom fan" reads "Start dimmer".
+fn button_label(name: &str, prefixes: &[&str]) -> String {
+    for p in prefixes {
+        let p = p.trim();
+        if p.is_empty() || name.len() <= p.len() {
+            continue;
+        }
+        if name.get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p)) {
+            let rest = name[p.len()..].trim_start();
+            if !rest.is_empty() {
+                let mut c: Vec<char> = rest.chars().collect();
+                c[0] = c[0].to_uppercase().next().unwrap_or(c[0]);
+                return c.into_iter().collect();
+            }
+        }
+    }
+    name.to_string()
 }
 
 /// The light built into a device of another kind, as the tile's light row
@@ -1574,7 +1607,7 @@ mod control_tests {
     fn a_fan_with_presets_gets_every_control_in_its_menu() {
         let rows = controls(&dev(13));
         let actions: Vec<&str> = rows.iter().map(|r| r.action.as_str()).collect();
-        assert_eq!(actions, ["set_speed", "set_preset", "set_direction", "oscillate", "set_color_temp"]);
+        assert_eq!(actions, ["set_speed", "set_preset", "set_direction", "oscillate", "press", "set_color_temp"]);
         // Three set speeds: Low, Medium, High buttons, Medium in use (66%).
         assert_eq!(rows[0].kind, ControlKind::Speeds { count: 3, current: 2 });
         assert_eq!(
@@ -1585,11 +1618,11 @@ mod control_tests {
         // The fan's rows act on the fan; its light's whites come last, on the light.
         assert!(rows[..4].iter().all(|r| r.entity_id == "fan.loft" && !r.part));
         assert_eq!(
-            (rows[4].entity_id.as_str(), rows[4].part, &rows[4].kind),
+            (rows[5].entity_id.as_str(), rows[5].part, &rows[5].kind),
             ("light.loft_fan_light", true, &ControlKind::Warmth { warm: 2700, cool: 5000 })
         );
         let t = tile(&dev(13));
-        assert_eq!((t.slider.as_str(), t.level, t.more), ("set_speed", Some(66), 4));
+        assert_eq!((t.slider.as_str(), t.level, t.more), ("set_speed", Some(66), 5));
         assert_eq!((t.speeds, t.speed), (3, 2));
     }
 
@@ -1631,6 +1664,22 @@ mod control_tests {
     fn a_plain_switch_has_no_menu_controls() {
         assert!(controls(&dev(2)).is_empty());
         assert_eq!(tile(&dev(2)).slider, "");
+    }
+
+    #[test]
+    fn a_bond_fan_lists_its_remote_buttons() {
+        let rows = controls(&dev(13));
+        let buttons = rows.iter().find(|r| r.action == "press").unwrap();
+        assert_eq!(
+            buttons.kind,
+            ControlKind::Buttons {
+                buttons: vec![
+                    ("button.loft_fan_start_dimmer".into(), "Start dimmer".into()),
+                    ("button.loft_fan_toggle_light_temp".into(), "Toggle light temp".into()),
+                ]
+            }
+        );
+        assert_eq!(button_label("Toggle light temp", &["Bedroom fan"]), "Toggle light temp");
     }
 
     #[test]

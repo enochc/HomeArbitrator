@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 
 /// Domains brought in when none are configured: the ones a person can
 /// control, plus what describes the house (sensors, the sun, the weather).
-pub const DEFAULT_DOMAINS: [&str; 14] = [
+pub const DEFAULT_DOMAINS: [&str; 15] = [
     "light",
     "switch",
     "fan",
@@ -26,6 +26,9 @@ pub const DEFAULT_DOMAINS: [&str; 14] = [
     "binary_sensor",
     "sun",
     "weather",
+    // Only buttons that belong to a device brought in for something else,
+    // such as a Bond fan's "Start dimmer" or "Toggle light temp".
+    "button",
 ];
 
 /// Integrations left out when none are configured. Proximity reports the
@@ -121,6 +124,7 @@ pub fn actions_for(domain: &str) -> &'static [&'static str] {
         ],
         "scene" | "script" => &["turn_on"],
         "automation" => &["turn_on", "turn_off", "trigger"],
+        "button" => &["press"],
         _ => &[],
     }
 }
@@ -366,6 +370,7 @@ pub fn service_for(a: &Action) -> Option<(String, &'static str, Value)> {
             ("media_player", "select_sound_mode", json!({ "sound_mode": option(a)? }))
         }
         ("trigger", "automation") => ("automation", "trigger", json!({})),
+        ("press", "button") => ("button", "press", json!({})),
         ("turn_on", _) => (d, "turn_on", json!({})),
         ("turn_off", _) => (d, "turn_off", json!({})),
         ("toggle", _) => (d, "toggle", json!({})),
@@ -525,6 +530,19 @@ pub fn build_discovery(
             let r = reg.get(id);
             (wanted(id) && !r.is_some_and(|r| r.skip)).then_some(Kept { id, state: s, reg: r })
         })
+        .collect();
+
+    // A button joins only a device that has something else to show: a
+    // remote's extra commands (dim, light temperature) next to the fan or
+    // light they work. Loose buttons (restart, identify) stay out.
+    let has_more: std::collections::HashSet<&str> = kept
+        .iter()
+        .filter(|k| !k.id.starts_with("button."))
+        .filter_map(|k| k.reg.and_then(|r| r.device_id))
+        .collect();
+    let kept: Vec<Kept> = kept
+        .into_iter()
+        .filter(|k| !k.id.starts_with("button.") || k.reg.and_then(|r| r.device_id).is_some_and(|d| has_more.contains(d)))
         .collect();
 
     let mut per_device: HashMap<&str, usize> = HashMap::new();
@@ -897,6 +915,27 @@ mod tests {
             service_for(&opt("light.l", "set_effect", "candle")),
             Some(("light".into(), "turn_on", json!({ "effect": "candle" })))
         );
+    }
+
+    #[test]
+    fn buttons_join_only_devices_with_more_to_show() {
+        let states = json!([
+            { "entity_id": "fan.bedroom", "state": "on", "attributes": { "friendly_name": "Bedroom fan" } },
+            { "entity_id": "button.bedroom_start_dimmer", "state": "unknown", "attributes": { "friendly_name": "Bedroom fan Start dimmer" } },
+            { "entity_id": "button.lonely", "state": "unknown", "attributes": { "friendly_name": "Lonely" } },
+            { "entity_id": "button.no_device", "state": "unknown", "attributes": {} }
+        ]);
+        let devices = json!([{ "id": "dev_fan", "name": "Bedroom fan" }, { "id": "dev_other", "name": "Hub" }]);
+        let entities = json!([
+            { "entity_id": "fan.bedroom", "device_id": "dev_fan" },
+            { "entity_id": "button.bedroom_start_dimmer", "device_id": "dev_fan" },
+            { "entity_id": "button.lonely", "device_id": "dev_other" }
+        ]);
+        let d = build_discovery(&states, &json!([]), None, &devices, &entities, &[], &[]);
+        let ids: Vec<_> = d.entities.iter().map(|e| e.external_id.as_str()).collect();
+        assert_eq!(ids, ["button.bedroom_start_dimmer", "fan.bedroom"]);
+        assert_eq!(d.entities[0].actions, ["press"]);
+        assert_eq!(service_for(&act("button.bedroom_start_dimmer", "press", None)).unwrap().1, "press");
     }
 
     #[test]

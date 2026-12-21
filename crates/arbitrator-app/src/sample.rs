@@ -37,6 +37,11 @@ fn with_controls(mut e: Entity, options: &[(&str, &[&str])], ranges: &[(&str, f6
     e
 }
 
+fn named(mut e: Entity, name: &str) -> Entity {
+    e.name = name.into();
+    e
+}
+
 fn device(id: i64, name: &str, room: Option<i64>, kind: &str, entities: Vec<Entity>) -> Device {
     Device { id, name: name.into(), aliases: vec![], room_id: room, kind: kind.into(), hidden: false, entities }
 }
@@ -103,6 +108,8 @@ pub fn home() -> Home {
                         &[("set_preset", &["breeze", "sleep", "nature"]), ("set_direction", &["forward", "reverse"])],
                         &[("set_speed", 0.0, 100.0, Some(33.333))],
                     ),
+                    named(entity("button.loft_fan_start_dimmer", &["press"], "unknown", json!({})), "Loft Fan Start dimmer"),
+                    named(entity("button.loft_fan_toggle_light_temp", &["press"], "unknown", json!({})), "Loft Fan Toggle light temp"),
                     entity(
                         "light.loft_fan_light",
                         LIGHT,

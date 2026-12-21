@@ -225,7 +225,8 @@ pub fn device_kind<'a>(domains: impl IntoIterator<Item = &'a str>) -> String {
         .iter()
         .find(|p| domains.contains(p))
         .map(|s| s.to_string())
-        .or_else(|| domains.first().map(|s| s.to_string()))
+        // A button is a remote's extra command, never what a device is.
+        .or_else(|| domains.iter().find(|d| **d != "button").or(domains.first()).map(|s| s.to_string()))
         .unwrap_or_else(|| "unknown".into())
 }
 
@@ -238,6 +239,7 @@ mod traffic_tests {
         assert_eq!(device_kind(["light", "cover", "lock", "binary_sensor"]), "cover");
         assert_eq!(device_kind(["light", "fan"]), "fan");
         assert_eq!(device_kind(["sensor", "light"]), "light");
+        assert_eq!(device_kind(["button", "sensor"]), "sensor");
     }
 
     #[test]

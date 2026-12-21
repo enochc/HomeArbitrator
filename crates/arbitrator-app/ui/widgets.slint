@@ -243,6 +243,7 @@ export global Labels {
         if action == "set_sound_mode" { return @tr("Sound"); }
         if action == "oscillate" { return @tr("Oscillate"); }
         if action == "mute" { return @tr("Mute"); }
+        if action == "press" { return @tr("Buttons"); }
         return action;
     }
 
@@ -1061,6 +1062,21 @@ export component DeviceControls inherits VerticalLayout {
                     selected: o.value == c.current;
                     enabled: !root.busy;
                     clicked => { root.control(c.entity, c.action, 0, o.value); }
+                }
+            }
+        }
+        // The device's own buttons, named by the source (Start dimmer,
+        // Toggle light temp). Pressed one at a time; no state to show.
+        if c.kind == "buttons": Flickable {
+            height: 30px;
+            content-width: buttons-row.preferred-width;
+            content-height: 30px;
+            buttons-row := HorizontalLayout {
+                spacing: 6px;
+                for o in c.options: Pill {
+                    text: o.pretty;
+                    enabled: !root.busy;
+                    clicked => { root.control(o.value, "press", 0, ""); }
                 }
             }
         }

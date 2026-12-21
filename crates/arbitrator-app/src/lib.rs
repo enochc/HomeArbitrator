@@ -815,6 +815,13 @@ fn control_item(r: view::ControlRow) -> ControlItem {
             item.maximum = cool as f32;
         }
         ControlKind::Hue => item.kind = "hue".into(),
+        ControlKind::Buttons { buttons } => {
+            item.kind = "buttons".into();
+            item.options = model(buttons.into_iter().map(|(id, label)| ControlOption {
+                value: id.into(),
+                pretty: label.into(),
+            }));
+        }
         ControlKind::Speeds { count, current } => {
             item.kind = "speeds".into();
             item.maximum = count as f32;
