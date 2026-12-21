@@ -2444,7 +2444,13 @@ export component AppWindow inherits Window {
             drop-shadow-blur: 28px;
             drop-shadow-color: #00000090;
             TouchArea { }
+            // Scrolls when the menu is taller than the screen (a phone with
+            // several floors and rooms to merge into).
+            room-menu-scroll := Flickable {
+            viewport-height: room-menu-layout.preferred-height;
+            viewport-width: self.width;
             room-menu-layout := VerticalLayout {
+                width: room-menu-scroll.width;
                 padding: 18px;
                 spacing: 10px;
                 HorizontalLayout {
@@ -2663,9 +2669,7 @@ export component AppWindow inherits Window {
                     font-size: 12px;
                     wrap: word-wrap;
                 }
-                if root.height-floor == 0 && root.room-menu-merge-into == 0: Flickable {
-                    height: Math.min(merge-list.preferred-height, 150px);
-                    content-height: merge-list.preferred-height;
+                if root.height-floor == 0 && root.room-menu-merge-into == 0: VerticalLayout {
                     merge-list := VerticalLayout {
                         spacing: 6px;
                         for r in root.room-menu-merge-choices: HorizontalLayout {
@@ -2737,6 +2741,7 @@ export component AppWindow inherits Window {
                         clicked => { root.room-menu-open = false; }
                     }
                 }
+            }
             }
         }
     }
