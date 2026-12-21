@@ -41,8 +41,12 @@ dependencies {
 }
 
 // The app itself is Rust (crates/arbitrator-app), built with cargo-ndk into
-// jniLibs before every build. Always a release build of the Rust side: a
-// debug build of the Slint UI is too slow to use on a phone.
+// jniLibs before every build. Always an optimized build of the Rust side: a
+// debug build of the Slint UI is too slow to use on a phone. Debug variants
+// use the android-dev profile (no LTO, incremental, much quicker to rebuild);
+// release variants use the full release profile. Override with
+// -Prust.profile=<name>. Cargo keeps its cache in target/, so a build only
+// recompiles the crates whose sources changed.
 //
 // Needs: cargo install cargo-ndk; rustup target add aarch64-linux-android;
 // the NDK above (Android Studio > SDK Manager > SDK Tools > NDK).
@@ -99,6 +103,10 @@ fun lineLogger(log: (String) -> Unit): OutputStream = object : OutputStream() {
     }
 }
 
+val rustProfile: String = (findProperty("rust.profile") as String?)
+    ?: if (gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) "release"
+    else "android-dev"
+
 val cargoBuild by tasks.registering(Exec::class) {
     group = "build"
     description = "Builds libarbitrator_app.so with cargo-ndk."
@@ -136,14 +144,14 @@ val cargoBuild by tasks.registering(Exec::class) {
         // progress lines appear live without being flagged as red errors.
         standardOutput = lineLogger { logger.lifecycle(it) }
         errorOutput = lineLogger { logger.lifecycle(it) }
-        logger.lifecycle("Building Rust library for arm64-v8a...")
+        logger.lifecycle("Building Rust library for arm64-v8a (profile $rustProfile)...")
     }
     commandLine(
         File(cargoBin, "cargo").absolutePath, "ndk",
         "-t", "arm64-v8a",
         "--platform", "28",
         "-o", project.file("src/main/jniLibs").absolutePath,
-        "build", "-p", "arbitrator-app", "--lib", "--release",
+        "build", "-p", "arbitrator-app", "--lib", "--profile", rustProfile,
     )
 }
 

@@ -5,6 +5,19 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-21: Quicker Android rebuilds
+
+Every Android build ran the Rust side with the release profile (thin LTO, one
+codegen unit), so even a small change rebuilt the whole app crate and relinked
+Slint and Skia for a couple of minutes. Cargo's cache in `target/` was working;
+the time went into optimizing the final library.
+
+- `Cargo.toml`: new `android-dev` profile, same speed on the phone as release
+  (`opt-level = "s"`) but no LTO, 16 codegen units and incremental builds.
+- `android/app/build.gradle.kts`: debug variants (Run in Android Studio) build
+  with `android-dev`; release variants keep `release`. Override with
+  `-Prust.profile=<name>`. Needs cargo-ndk 2.12 or newer for `--profile`.
+
 ## 2026-12-20: Room moves that skipped a floor
 
 Recent moves showed Office (basement) to Loft (upstairs) to Family Room (main).
