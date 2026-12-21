@@ -103,7 +103,17 @@ pub fn home() -> Home {
                         &[("set_preset", &["breeze", "sleep", "nature"]), ("set_direction", &["forward", "reverse"])],
                         &[("set_speed", 0.0, 100.0, Some(33.333))],
                     ),
-                    entity("light.loft_fan_light", LIGHT, "on", json!({ "brightness": 102, "supported_color_modes": ["brightness"] })),
+                    entity(
+                        "light.loft_fan_light",
+                        LIGHT,
+                        "on",
+                        json!({
+                            "brightness": 102,
+                            "supported_color_modes": ["color_temp"],
+                            "min_color_temp_kelvin": 2700,
+                            "max_color_temp_kelvin": 5000,
+                        }),
+                    ),
                 ],
             ),
             // The same lamp again, through Control4: a suggested duplicate.

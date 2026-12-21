@@ -768,6 +768,8 @@ fn device_item(t: &view::Tile) -> DeviceItem {
         light_level: t.light.as_ref().and_then(|l| l.level).unwrap_or(0),
         light_can_dim: t.light.as_ref().is_some_and(|l| l.can_dim),
         slider: t.slider.as_str().into(),
+        speeds: t.speeds,
+        speed: t.speed,
         temp_min: t.temp_min,
         temp_max: t.temp_max,
         temp_step: t.temp_step,
@@ -777,7 +779,7 @@ fn device_item(t: &view::Tile) -> DeviceItem {
 
 fn control_item(r: view::ControlRow) -> ControlItem {
     use view::ControlKind;
-    let mut item = ControlItem { entity: r.entity_id.into(), action: r.action.into(), ..Default::default() };
+    let mut item = ControlItem { entity: r.entity_id.into(), action: r.action.into(), part: r.part, ..Default::default() };
     match r.kind {
         ControlKind::Choice { options, current } => {
             item.kind = "choice".into();
@@ -806,6 +808,18 @@ fn control_item(r: view::ControlRow) -> ControlItem {
             item.can_play_pause = play_pause;
             item.can_next = next;
             item.on = playing;
+        }
+        ControlKind::Warmth { warm, cool } => {
+            item.kind = "warmth".into();
+            item.minimum = warm as f32;
+            item.maximum = cool as f32;
+        }
+        ControlKind::Hue => item.kind = "hue".into(),
+        ControlKind::Speeds { count, current } => {
+            item.kind = "speeds".into();
+            item.maximum = count as f32;
+            item.value = current as f32;
+            item.has_value = current > 0;
         }
     }
     item
