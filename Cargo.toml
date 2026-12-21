@@ -38,3 +38,13 @@ strip = true
 lto = "thin"
 codegen-units = 1
 opt-level = "s"
+
+# Everyday Android builds (Gradle's debug variant, what Run uses): as fast on
+# the phone as release, but without whole-crate LTO and with incremental
+# rebuilds, so changing the app only recompiles what changed. The release
+# variant still uses the release profile above.
+[profile.android-dev]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
