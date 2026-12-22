@@ -223,7 +223,8 @@ impl Screen {
         let my_room = p.and_then(|p| voice::room_for(p, &me)).unwrap_or_default();
         ui.set_my_room(my_room.as_str().into());
         ui.set_presence_note(self.presence_note.as_str().into());
-        ui.set_scanners(model(p.into_iter().flat_map(|p| &p.scanners).map(|s| {
+        let scanners = p.map(|p| view::scanner_order(self.home.as_ref(), &p.scanners, |s| &s.room)).unwrap_or_default();
+        ui.set_scanners(model(scanners.into_iter().map(|s| {
             let delta_reports = self
                 .telemetry
                 .scanner_delta(&s.room)
@@ -733,7 +734,7 @@ fn person_item(
         margin_text: margin_text.into(),
         flapping_risk: metrics.flapping_risk,
         heard_s: p.last_heard_s.map(|s| s.min(i32::MAX as u64) as i32).unwrap_or(-1),
-        scanners: model(p.scanners.iter().map(|s| {
+        scanners: model(view::scanner_order(home, &p.scanners, |s| &s.room).into_iter().map(|s| {
             let delta_text = telemetry
                 .reading_delta(&p.beacon, &label, &s.room)
                 .map(|d| format!("{d:+.1}"))
