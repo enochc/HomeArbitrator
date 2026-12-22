@@ -950,6 +950,29 @@ pub fn match_room(home: &Home, name: &str) -> Option<i64> {
     home.room_named(name).map(|r| r.id)
 }
 
+/// Scanner rows in an order that never depends on their readings, so a row
+/// stays put across live updates: top floor first like the sidebar, then by
+/// the scanner's room name. Rooms on no floor come after every floor, and
+/// names that match no app room come last.
+pub fn scanner_order<'a, T>(home: Option<&Home>, rows: &'a [T], room: impl Fn(&T) -> &str) -> Vec<&'a T> {
+    let place = |name: &str| {
+        let room = home.and_then(|h| h.room_named(name).map(|r| (h, r)));
+        let Some((home, room)) = room else { return (true, 0, true, true, std::cmp::Reverse(0), 0) };
+        let house = home.houses.iter().position(|h| h.id == room.house_id).unwrap_or(home.houses.len());
+        let floor = room.floor_id.and_then(|id| home.floors.iter().enumerate().find(|(_, f)| f.id == id));
+        let level = floor.and_then(|(_, f)| f.level);
+        // The floor's position keeps floors that share a level apart.
+        let position = floor.map_or(0, |(i, _)| i);
+        (false, house, floor.is_none(), level.is_none(), std::cmp::Reverse(level.unwrap_or(0)), position)
+    };
+    let mut out: Vec<&T> = rows.iter().collect();
+    out.sort_by_cached_key(|r| {
+        let name = room(r);
+        (place(name), name.to_lowercase(), name.to_string())
+    });
+    out
+}
+
 /// The `(house_id, room_id)` for the room `person` is currently placed in,
 /// verified to be renderable by [`floors`].
 pub fn person_room(home: &Home, presence: &Presence, person: &str) -> Option<(i64, i64)> {
@@ -1579,6 +1602,44 @@ mod tests {
         let h = home();
         assert_eq!(current_house(&h, Some(42)), 1);
         assert_eq!(current_house(&h, None), 1);
+    }
+
+    #[test]
+    fn scanner_rows_stay_in_floor_then_name_order() {
+        let mut home = home();
+        let house = home.houses[0].id;
+        let floor = |id: i64, name: &str, level: Option<i64>| arbitrator_api::Floor {
+            id,
+            house_id: house,
+            name: name.into(),
+            level,
+            ..home.floors[0].clone()
+        };
+        home.floors = vec![floor(1, "Basement", Some(-1)), floor(2, "Attic", None), floor(3, "Top", Some(1)), floor(4, "Main", Some(0))];
+        let template = home.rooms[0].clone();
+        home.rooms = [("Office", Some(1)), ("Storage", Some(2)), ("Master Bedroom", Some(3)), ("Loft", Some(3)), ("Family Room", Some(4)), ("Shed", None)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, floor_id))| arbitrator_api::Room {
+                id: i as i64 + 1,
+                house_id: house,
+                floor_id,
+                name: name.into(),
+                aliases: if name == "Family Room" { vec!["Living Room".into()] } else { vec![] },
+                ..template.clone()
+            })
+            .collect();
+        let want = ["Loft", "Master Bedroom", "Family Room", "Living Room", "Office", "Storage", "Shed", "Garage"];
+        // However the server orders them, the rows come out the same.
+        let mut rows = want.to_vec();
+        for _ in 0..rows.len() {
+            rows.rotate_left(1);
+            let got: Vec<&str> = scanner_order(Some(&home), &rows, |r| r).into_iter().copied().collect();
+            assert_eq!(got, want);
+        }
+        // Before the home has loaded there are no floors to go by.
+        let got: Vec<&str> = scanner_order(None, &["Office", "loft", "Family Room"], |r| r).into_iter().copied().collect();
+        assert_eq!(got, ["Family Room", "loft", "Office"]);
     }
 
     #[test]

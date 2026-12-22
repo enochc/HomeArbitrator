@@ -5,6 +5,14 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-22: Scanner rows stay in place
+
+- People view: each person's scanner rows were in the server's order,
+  strongest signal first, so they swapped places on live updates. They now go
+  by floor (top first), then room name, and so does the Scanners list. Rooms
+  on no floor come after the floors, unknown names last
+  (`view::scanner_order`).
+
 ## 2026-12-21: Fixes from the review of recent changes
 
 - `crates/arbitrator-app/src/android.rs`: Android can start a new activity
