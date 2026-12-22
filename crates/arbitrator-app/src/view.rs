@@ -589,9 +589,11 @@ pub fn speed_of(percent: f64, speeds: i32) -> i32 {
     ((percent * speeds as f64 / 100.0).round() as i32).clamp(1, speeds)
 }
 
-/// The percentage to send for speed `n` of `speeds`.
+/// The percentage to send for speed `n` of `speeds`, rounded down: Home
+/// Assistant rounds a percent up to the next speed, so 67 of 3 is High.
+/// Must match `SpeedButtons` in widgets.slint.
 pub fn speed_percent(n: i32, speeds: i32) -> f64 {
-    (n as f64 * 100.0 / speeds.max(1) as f64).round()
+    (n as f64 * 100.0 / speeds.max(1) as f64).floor()
 }
 
 /// One control in the device menu, for any action the main entity offers
@@ -1718,7 +1720,7 @@ mod control_tests {
     fn fan_speeds_come_from_the_step() {
         assert_eq!((speed_of(33.0, 3), speed_of(47.0, 3), speed_of(66.0, 3), speed_of(100.0, 3)), (1, 1, 2, 3));
         assert_eq!(speed_of(0.0, 3), 0);
-        assert_eq!((speed_percent(1, 3), speed_percent(2, 3), speed_percent(3, 3)), (33.0, 67.0, 100.0));
+        assert_eq!((speed_percent(1, 3), speed_percent(2, 3), speed_percent(3, 3)), (33.0, 66.0, 100.0));
         let mut fan = dev(13).entities.remove(0);
         fan.controls.ranges.get_mut("set_speed").unwrap().step = Some(1.0);
         assert_eq!(fan_speeds(&fan), 0, "a hundred speeds is a slider");

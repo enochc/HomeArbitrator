@@ -777,7 +777,9 @@ component HoldBulb inherits Rectangle {
     }
 }
 
-// One button per set speed (Low, Medium, High). Sends the speed's percent.
+// One button per set speed (Low, Medium, High). Sends the speed's percent,
+// rounded down: Home Assistant rounds a percent up to the next speed, so
+// 67 of 3 speeds would land on High.
 component SpeedButtons inherits HorizontalLayout {
     in property <int> count;
     in property <int> current;
@@ -789,7 +791,7 @@ component SpeedButtons inherits HorizontalLayout {
         text: Labels.speed(i + 1, root.count);
         selected: root.current == i + 1;
         enabled: root.enabled;
-        clicked => { root.chosen(Math.round((i + 1) * 100 / root.count)); }
+        clicked => { root.chosen(Math.floor((i + 1) * 100 / root.count)); }
     }
 }
 
