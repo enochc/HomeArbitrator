@@ -235,6 +235,7 @@ export global Labels {
             if c.action == "set_color" { return @tr("Light color"); }
             if c.action == "set_effect" { return @tr("Light effect"); }
         }
+        if c.action == "set_believed_on" { return c.part ? @tr("Light shown backwards?") : @tr("Shown backwards?"); }
         if c.action == "set_color_temp" { return @tr("White"); }
         if c.action == "set_color" { return @tr("Color"); }
         return control-name(c.action);
@@ -776,7 +777,9 @@ component HoldBulb inherits Rectangle {
     }
 }
 
-// One button per set speed (Low, Medium, High). Sends the speed's percent.
+// One button per set speed (Low, Medium, High). Sends the speed's percent,
+// rounded down: Home Assistant rounds a percent up to the next speed, so
+// 67 of 3 speeds would land on High.
 component SpeedButtons inherits HorizontalLayout {
     in property <int> count;
     in property <int> current;
@@ -788,7 +791,7 @@ component SpeedButtons inherits HorizontalLayout {
         text: Labels.speed(i + 1, root.count);
         selected: root.current == i + 1;
         enabled: root.enabled;
-        clicked => { root.chosen(Math.round((i + 1) * 100 / root.count)); }
+        clicked => { root.chosen(Math.floor((i + 1) * 100 / root.count)); }
     }
 }
 
@@ -1169,6 +1172,30 @@ export component DeviceControls inherits VerticalLayout {
                     text: o.pretty;
                     enabled: !root.busy;
                     clicked => { root.control(o.value, o.action, 0, ""); }
+                }
+            }
+        }
+        // The hub only assumes the state (it sends remote codes and hears
+        // nothing back), so a wall switch or the remote can leave it wrong.
+        // Flipping corrects what is shown without touching the light.
+        if c.kind == "believed": HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: c.on ? @tr("Shown as on. If it's really off, fix it here; nothing is sent to the light.")
+                    : @tr("Shown as off. If it's really on, fix it here; nothing is sent to the light.");
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                ActionButton {
+                    text: c.on ? @tr("It's off") : @tr("It's on");
+                    compact: true;
+                    enabled: !root.busy;
+                    clicked => { root.control(c.entity, c.action, c.on ? 0 : 1, ""); }
                 }
             }
         }

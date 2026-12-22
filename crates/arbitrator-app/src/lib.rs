@@ -855,6 +855,10 @@ fn control_item(r: view::ControlRow) -> ControlItem {
             item.maximum = cool as f32;
         }
         ControlKind::Hue => item.kind = "hue".into(),
+        ControlKind::Believed { on } => {
+            item.kind = "believed".into();
+            item.on = on;
+        }
         ControlKind::Buttons { buttons } => {
             item.kind = "buttons".into();
             item.options = model(buttons.into_iter().map(|(id, action, label)| ControlOption {
@@ -888,6 +892,7 @@ fn action_takes_value(action: &str) -> bool {
             | "set_humidity"
             | "oscillate"
             | "mute"
+            | "set_believed_on"
     )
 }
 

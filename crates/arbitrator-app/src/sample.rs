@@ -114,7 +114,7 @@ pub fn home() -> Home {
                     named(entity("button.loft_fan_toggle_power", &["press"], "unknown", json!({})), "Loft Fan Toggle power"),
                     entity(
                         "light.loft_fan_light",
-                        LIGHT,
+                        &["turn_on", "turn_off", "toggle", "set_brightness", "set_color", "set_color_temp", "set_believed_on"],
                         "on",
                         json!({
                             "brightness": 102,

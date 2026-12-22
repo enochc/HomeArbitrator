@@ -589,9 +589,11 @@ pub fn speed_of(percent: f64, speeds: i32) -> i32 {
     ((percent * speeds as f64 / 100.0).round() as i32).clamp(1, speeds)
 }
 
-/// The percentage to send for speed `n` of `speeds`.
+/// The percentage to send for speed `n` of `speeds`, rounded down: Home
+/// Assistant rounds a percent up to the next speed, so 67 of 3 is High.
+/// Must match `SpeedButtons` in widgets.slint.
 pub fn speed_percent(n: i32, speeds: i32) -> f64 {
-    (n as f64 * 100.0 / speeds.max(1) as f64).round()
+    (n as f64 * 100.0 / speeds.max(1) as f64).floor()
 }
 
 /// One control in the device menu, for any action the main entity offers
@@ -622,6 +624,10 @@ pub enum ControlKind {
     Buttons { buttons: Vec<(String, String, String)> },
     /// A fan's set speeds, one button each; `current` 1 to `count`, 0 off.
     Speeds { count: i32, current: i32 },
+    /// The source only assumes whether it's on (a Bond light); `on` is that
+    /// assumption, which the person can flip when it's backwards. Nothing is
+    /// sent to the device.
+    Believed { on: bool },
     /// White light from `warm` to `cool` kelvin (`set_color_temp`).
     Warmth { warm: i32, cool: i32 },
     /// A hue (`set_color`).
@@ -713,6 +719,9 @@ pub fn controls(d: &Device) -> Vec<ControlRow> {
     if can("mute") {
         out.push(row("mute", ControlKind::Toggle { on: flag(e, "is_volume_muted") }));
     }
+    if can("set_believed_on") {
+        out.push(row("set_believed_on", ControlKind::Believed { on: e.state.as_ref().is_some_and(|s| s.value == "on") }));
+    }
     // Covers and locks keep their buttons out of the menu: a garage opener's
     // "Toggle door" must not sit one careless tap away. Buttons the tile's
     // light row already works (hold to dim, next white) aren't repeated.
@@ -798,6 +807,9 @@ fn light_rows(l: &Entity) -> Vec<ControlRow> {
     }
     if can("set_color") && modes.iter().any(|m| matches!(*m, "hs" | "xy" | "rgb" | "rgbw" | "rgbww")) {
         out.push(row("set_color", ControlKind::Hue));
+    }
+    if can("set_believed_on") {
+        out.push(row("set_believed_on", ControlKind::Believed { on: l.state.as_ref().is_some_and(|s| s.value == "on") }));
     }
     let effects = l.controls.options_for("set_effect");
     if can("set_effect") && !effects.is_empty() {
@@ -1685,7 +1697,7 @@ mod control_tests {
     fn a_fan_with_presets_gets_every_control_in_its_menu() {
         let rows = controls(&dev(13));
         let actions: Vec<&str> = rows.iter().map(|r| r.action.as_str()).collect();
-        assert_eq!(actions, ["set_speed", "set_preset", "set_direction", "oscillate", "press", "set_color_temp"]);
+        assert_eq!(actions, ["set_speed", "set_preset", "set_direction", "oscillate", "press", "set_color_temp", "set_believed_on"]);
         // Three set speeds: Low, Medium, High buttons, Medium in use (66%).
         assert_eq!(rows[0].kind, ControlKind::Speeds { count: 3, current: 2 });
         assert_eq!(
@@ -1700,7 +1712,7 @@ mod control_tests {
             ("light.loft_fan_light", true, &ControlKind::Warmth { warm: 2700, cool: 5000 })
         );
         let t = tile(&dev(13));
-        assert_eq!((t.slider.as_str(), t.level, t.more), ("set_speed", Some(66), 5));
+        assert_eq!((t.slider.as_str(), t.level, t.more), ("set_speed", Some(66), 6));
         assert_eq!((t.speeds, t.speed), (3, 2));
     }
 
@@ -1708,7 +1720,7 @@ mod control_tests {
     fn fan_speeds_come_from_the_step() {
         assert_eq!((speed_of(33.0, 3), speed_of(47.0, 3), speed_of(66.0, 3), speed_of(100.0, 3)), (1, 1, 2, 3));
         assert_eq!(speed_of(0.0, 3), 0);
-        assert_eq!((speed_percent(1, 3), speed_percent(2, 3), speed_percent(3, 3)), (33.0, 67.0, 100.0));
+        assert_eq!((speed_percent(1, 3), speed_percent(2, 3), speed_percent(3, 3)), (33.0, 66.0, 100.0));
         let mut fan = dev(13).entities.remove(0);
         fan.controls.ranges.get_mut("set_speed").unwrap().step = Some(1.0);
         assert_eq!(fan_speeds(&fan), 0, "a hundred speeds is a slider");
@@ -1768,6 +1780,13 @@ mod control_tests {
         garage.entities.push(b);
         assert!(controls(&garage).iter().all(|r| r.action != "press"));
         assert_eq!(button_label("Toggle light temp", &["Bedroom fan"]), "Toggle light temp");
+    }
+
+    #[test]
+    fn a_light_that_only_assumes_its_state_can_be_flipped() {
+        let rows = controls(&dev(13));
+        let fix = rows.iter().find(|r| r.action == "set_believed_on").unwrap();
+        assert_eq!((fix.entity_id.as_str(), fix.part, &fix.kind), ("light.loft_fan_light", true, &ControlKind::Believed { on: true }));
     }
 
     #[test]
