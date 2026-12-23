@@ -1,6 +1,36 @@
-# Shared by flash.sh and nanoc6-set-room.sh: load nanoc6.env and the token.
+# Shared by flash.sh, nanoc6-set-room.sh and nanoc6-config.sh: load nanoc6.env and the token.
 [ -f nanoc6.env ] || { echo "Copy nanoc6.env.example to nanoc6.env and fill it in." >&2; exit 1; }
-set -a; . ./nanoc6.env; set +a
+
+# Read KEY=value lines as plain text instead of running the file as a script, so
+# a value with spaces works with or without quotes (ROOM=Family Room) and
+# characters such as $ stay as typed. Values are exported, as cargo needs them.
+load_env() {
+  local line key value n=0
+  local dq='^"([^"]*)"[[:space:]]*(#.*)?$' sq="^'([^']*)'[[:space:]]*(#.*)?\$"
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    # Never print the line itself: it may hold the token or Wi-Fi password.
+    if ! [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      echo "$1 line $n is not KEY=value." >&2
+      return 1
+    fi
+    key="${BASH_REMATCH[2]}"
+    value="${BASH_REMATCH[3]}"
+    if [[ "$value" =~ $dq ]] || [[ "$value" =~ $sq ]]; then
+      value="${BASH_REMATCH[1]}"
+    else
+      # No quotes: drop a trailing " # comment" and spaces around the value.
+      [[ "$value" =~ ^[[:space:]]*# ]] && value=""
+      value="${value%%[[:space:]]#*}"
+      value="${value#"${value%%[![:space:]]*}"}"
+      value="${value%"${value##*[![:space:]]}"}"
+    fi
+    export "$key=$value"
+  done < "$1"
+}
+load_env nanoc6.env || exit 1
 
 load_token() {
   [ -n "${MH_VOICE_TOKEN:-}" ] && return
