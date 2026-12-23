@@ -23,8 +23,9 @@ if [ $# -eq 1 ]; then
   exit 0
 fi
 
-ROOM="$2"
-if ! [[ "$ROOM" =~ ^[A-Za-z0-9][A-Za-z0-9\ \'.-]{0,59}$ ]]; then
+# Not called ROOM: lib.sh loads nanoc6.env, whose ROOM would replace it.
+new_room="$2"
+if ! [[ "$new_room" =~ ^[A-Za-z0-9][A-Za-z0-9\ \'.-]{0,59}$ ]]; then
   echo "Room names may use letters, digits, spaces, ' . and - (up to 60 characters)." >&2
   exit 2
 fi
@@ -36,6 +37,6 @@ old=$(curl -fsS --max-time 5 "http://$HOST/" || true)
 curl -sS --fail-with-body --max-time 10 -X PUT \
   -H "Authorization: Bearer $MH_VOICE_TOKEN" \
   -H "Content-Type: text/plain" \
-  --data-binary "$ROOM" "http://$HOST/room"
+  --data-binary "$new_room" "http://$HOST/room"
 echo
 [ -n "$old" ] && echo "(was: $old)"
