@@ -57,6 +57,13 @@ pub fn is_room_rule(id: &str) -> bool {
     id.starts_with(ID_PREFIX)
 }
 
+/// How long the light rule waits for a light that is off the network.
+const LIGHT_BACK: &str = "00:10:00";
+/// How long it waits to see a command take effect, or the light drop out.
+const LIGHT_ANSWERS: &str = "00:01:00";
+/// How often it tries a light that keeps dropping out.
+const LIGHT_TRIES: u32 = 3;
+
 /// Which devices a person put in or took out (`home::lights_follow`).
 type Choices = HashMap<i64, bool>;
 
@@ -115,6 +122,47 @@ fn occupied(presence_entity: &str, home: &Home, room: &str, test: &str) -> Strin
     )
 }
 
+/// Steps that switch one light, and catch up with one that is off the network.
+/// Home Assistant drops a command to an unavailable light, so this waits for it
+/// to come back. A light can also drop out just as the command is sent and miss
+/// it: then the command goes again once it is back.
+///
+/// A light only gets a command when it is in the other state, and only again
+/// after dropping out: some remotes only toggle, and a repeated "off" could
+/// turn one on. `homeassistant.turn_on` also takes a switch that runs a light.
+fn switch_light(light: &str, service: &str, from: &str, to: &str) -> Value {
+    json!({
+        "if": [{ "condition": "template", "value_template": format!("{{{{ not is_state('{light}', '{to}') }}}}") }],
+        "then": [{ "repeat": {
+            "sequence": [
+                {
+                    "wait_template": format!("{{{{ states('{light}') in ['on', 'off'] }}}}"),
+                    "timeout": LIGHT_BACK,
+                    "continue_on_timeout": true,
+                },
+                {
+                    "if": [{ "condition": "state", "entity_id": light, "state": from }],
+                    "then": [{
+                        "action": format!("homeassistant.{service}"),
+                        "target": { "entity_id": light },
+                        "continue_on_error": true,
+                    }],
+                },
+                // Long enough for the cloud to notice that the light is gone.
+                {
+                    "wait_template": format!("{{{{ states('{light}') != '{from}' }}}}"),
+                    "timeout": LIGHT_ANSWERS,
+                    "continue_on_timeout": true,
+                },
+            ],
+            "until": [{
+                "condition": "template",
+                "value_template": format!("{{{{ states('{light}') in ['on', 'off'] or repeat.index >= {LIGHT_TRIES} }}}}"),
+            }],
+        } }],
+    })
+}
+
 /// The automation for `rule` in `room`, or `None` when either is gone. With
 /// nothing to control right now (its lights may only be missing while Home
 /// Assistant starts) it does nothing but stays on.
@@ -124,19 +172,9 @@ fn compile(rule: &str, room: i64, home: &Home, choices: &Choices, presence_entit
         room_rules::LIGHTS_FOLLOW => {
             let mut lights: Vec<&str> = lights_in(home, choices, room).iter().map(|e| e.id.as_str()).collect();
             lights.sort_unstable();
-            // Each light only gets a command when it is in the other state: some
-            // remotes only toggle, and a repeated "off" could turn one on.
-            // `homeassistant.turn_on` also takes a switch that runs a light.
-            let switch = |service: &str, from: &str| -> Vec<Value> {
-                lights
-                    .iter()
-                    .map(|l| {
-                        json!({
-                            "if": [{ "condition": "state", "entity_id": l, "state": from }],
-                            "then": [{ "action": format!("homeassistant.{service}"), "target": { "entity_id": l } }],
-                        })
-                    })
-                    .collect()
+            // All at once, so a slow or missing light doesn't hold up the rest.
+            let switch = |service: &str, from: &str, to: &str| -> Value {
+                json!({ "parallel": lights.iter().map(|l| switch_light(l, service, from, to)).collect::<Vec<_>>() })
             };
             let night = json!({ "condition": "state", "entity_id": "sun.sun", "state": "below_horizon" });
             // The run that turned the lights on stays until the room empties
@@ -149,8 +187,7 @@ fn compile(rule: &str, room: i64, home: &Home, choices: &Choices, presence_entit
             let left = json!({ "condition": "template", "value_template": format!(
                 "{{{{ not is_state('{}', '{}') }}}}", escape_jinja(presence_entity), crate::presence::UNKNOWN
             ) });
-            let mut enter = switch("turn_on", "off");
-            enter.push(json!({ "wait_template": "{{ false }}" }));
+            let enter = json!([switch("turn_on", "off", "on"), { "wait_template": "{{ false }}" }]);
             let actions = if lights.is_empty() {
                 json!([])
             } else {
@@ -158,7 +195,7 @@ fn compile(rule: &str, room: i64, home: &Home, choices: &Choices, presence_entit
                     { "conditions": [{ "condition": "trigger", "id": "enter" }, night], "sequence": enter },
                     {
                         "conditions": [{ "condition": "trigger", "id": "leave" }, left, { "condition": "or", "conditions": [night, ours] }],
-                        "sequence": switch("turn_off", "on"),
+                        "sequence": [switch("turn_off", "on", "off")],
                     },
                 ] }])
             };

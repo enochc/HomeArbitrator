@@ -5,6 +5,17 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-23: "Lights follow people" waits for a light that dropped out
+
+- The View Room's Smart Light1 is off the network for seconds to over a minute,
+  many times a day. Home Assistant drops a command to an unavailable light, and
+  the rule never tried again: the light stayed off, or on after everyone left.
+- Each light is now switched on its own and at the same time. One that is off
+  the network is waited for (10 minutes at most) and then switched, unless
+  people came or went meanwhile. One that drops out as the command is sent gets
+  it again. A light switched by hand after that is left alone.
+- Rules that are on are sent to Home Assistant again when the server starts.
+
 ## 2026-12-23: Lights come on sooner, and walk tests that can be replayed
 
 On the evening of 2026-12-22 lights took a minute or so to follow a walk. The

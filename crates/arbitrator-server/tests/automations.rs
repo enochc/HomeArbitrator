@@ -233,10 +233,15 @@ fn rule_of(list: &Value, room: i64) -> &Value {
     list["room_rules"].as_array().unwrap().iter().find(|r| r["room_id"] == room).unwrap()
 }
 
+/// The command inside the steps that switch one light.
+fn command(light: &Value) -> &Value {
+    &light["then"][0]["repeat"]["sequence"][1]["then"][0]
+}
+
 /// The lights a compiled light rule turns on.
 fn lights_of(config: &Value) -> Vec<&str> {
-    let steps = config["actions"][0]["choose"][0]["sequence"].as_array().unwrap();
-    steps.iter().filter_map(|s| s["then"][0]["target"]["entity_id"].as_str()).collect()
+    let lights = config["actions"][0]["choose"][0]["sequence"][0]["parallel"].as_array().unwrap();
+    lights.iter().filter_map(|l| command(l)["target"]["entity_id"].as_str()).collect()
 }
 
 const LIGHTS: &str = "/v1/rooms/1/rules/lights_follow";
@@ -263,14 +268,19 @@ async fn a_ready_made_rule_is_switched_on_and_off_per_room() {
     let choose = &config["actions"][0]["choose"];
     // One route per light, and no plug.
     assert_eq!(lights_of(&config), ["light.fan", "light.lamp"]);
-    // Only a light that is in the other state gets a command, and only once.
-    let step = |from: &str, service: &str| json!({
-        "if": [{ "condition": "state", "entity_id": "light.fan", "state": from }],
-        "then": [{ "action": format!("homeassistant.{service}"), "target": { "entity_id": "light.fan" } }],
-    });
-    assert_eq!(choose[0]["sequence"][0], step("off", "turn_on"));
-    assert_eq!(choose[1]["sequence"][0], step("on", "turn_off"));
-    assert_eq!(choose[0]["sequence"].as_array().unwrap().len(), 3, "two lights, then it waits");
+    // Only a light that is in the other state gets a command.
+    for (branch, from, to, service) in [(0, "off", "on", "turn_on"), (1, "on", "off", "turn_off")] {
+        let step = &choose[branch]["sequence"][0]["parallel"][0];
+        assert_eq!(step["if"][0]["value_template"], format!("{{{{ not is_state('light.fan', '{to}') }}}}"));
+        let tries = &step["then"][0]["repeat"];
+        // One that is off the network is waited for first.
+        assert_eq!(tries["sequence"][0]["wait_template"], "{{ states('light.fan') in ['on', 'off'] }}");
+        assert_eq!(tries["sequence"][1]["if"], json!([{ "condition": "state", "entity_id": "light.fan", "state": from }]));
+        assert_eq!(command(step)["action"], format!("homeassistant.{service}"));
+        // Sent again only after the light dropped out.
+        assert!(tries["until"][0]["value_template"].as_str().unwrap().starts_with("{{ states('light.fan') in ['on', 'off'] or"));
+    }
+    assert_eq!(choose[0]["sequence"].as_array().unwrap().len(), 2, "the lights, then it waits");
     // On only in the dark; off in the dark, or while the run that turned them on waits.
     let night = json!({ "condition": "state", "entity_id": "sun.sun", "state": "below_horizon" });
     assert_eq!(choose[0]["conditions"][1], night);
