@@ -5,6 +5,20 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-22: Turning the beacon off takes you out of your room
+
+- Arbitrator keeps a quiet phone in its last room, which is right for one on a
+  nightstand. But a phone whose beacon was switched off stayed there too, so
+  a light could stay on until Home Assistant saw its owner leave home, and
+  "Lights follow people" ignored everyone else in that room.
+- The app now sends `POST /v1/presence/off` when the beacon or Bluetooth is
+  turned off (once, tried again if there is no connection). The phone is then
+  in no room until a scanner hears it again. Reports that arrive in the first
+  10 s are ignored, as they may have been on their way.
+- Its person may still be sitting there, so this isn't leaving: the room
+  sensors say `unknown`, not `away`, and the light rule and "leaves a room"
+  triggers skip it. Lights that are on stay on, for the person to turn off.
+
 ## 2026-12-22: Ready-made rules for any room
 
 - Automations now starts with a "Ready-made rules" list: one card per rule,

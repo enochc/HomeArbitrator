@@ -597,6 +597,8 @@ pub fn compile_ha_config(
             obj.insert("trigger".into(), json!("state"));
             obj.insert("entity_id".into(), json!(presence::tracker::person_entity_id(person)));
             obj.insert("from".into(), one_or_many(room_spellings(home, reported, room)));
+            // Turning the phone's beacon off isn't leaving.
+            obj.insert("not_to".into(), json!(crate::presence::UNKNOWN));
             if *for_s > 0 {
                 obj.insert("for".into(), json!(format_hms(*for_s)));
             }
@@ -1290,6 +1292,7 @@ mod tests {
         };
         let v = compile_ha_config("arbitrator_loft_off", &loft_off, &h, "sensor.homevoice_room", &[]).unwrap();
         assert_eq!(v["triggers"][0]["from"], "Loft");
+        assert_eq!(v["triggers"][0]["not_to"], "unknown");
         assert_eq!(v["triggers"][0]["for"], "00:00:30");
         assert_eq!(
             v["conditions"][1]["value_template"],

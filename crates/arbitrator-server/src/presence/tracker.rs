@@ -214,6 +214,10 @@ struct RoomReading {
     seen: Instant,
 }
 
+/// After a phone turned its beacon off, scanner reports of it are ignored this
+/// long: one still on its way would put it straight back in the room.
+const OFF_QUIET: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Default)]
 struct BeaconTracker {
     rooms: HashMap<String, RoomReading>,
@@ -235,6 +239,9 @@ struct BeaconTracker {
     announced: Option<String>,
     /// A saved phone that hasn't reported motion since the restart.
     unsure: bool,
+    /// When the phone said its beacon went off. Cleared once it is heard again
+    /// or put in a room by hand.
+    off: Option<Instant>,
     /// What decided the last room change, for the log.
     why: &'static str,
 }
@@ -398,7 +405,9 @@ impl Presence {
         stat.beacon = b.clone();
         stat.rssi = adjusted;
         let tracker = st.beacons.entry(b.clone()).or_default();
-        if adjusted >= MIN_RSSI {
+        let late = tracker.off.is_some_and(|off| now.saturating_duration_since(off) < OFF_QUIET);
+        if adjusted >= MIN_RSSI && !late {
+            tracker.off = None;
             let entry = tracker.rooms.entry(room.to_string()).or_insert(RoomReading { rssi: adjusted, seen: now });
             if now.saturating_duration_since(entry.seen) > STALE_AFTER {
                 entry.rssi = adjusted;
@@ -518,6 +527,22 @@ impl Presence {
             occupants,
             others_in_room: Vec::new(),
         }
+    }
+
+    /// The phone turned its beacon (or Bluetooth) off: it is in no room we know
+    /// of, though its person may not have moved.
+    pub fn beacon_off_at(&self, beacon: &str, now: Instant) -> Update {
+        let b = norm_beacon(beacon);
+        if let Some(t) = self.state.lock().unwrap_or_else(|p| p.into_inner()).beacons.get_mut(&b) {
+            t.off = Some(now);
+        }
+        self.mark_away(&b)
+    }
+
+    /// Whether `beacon` is in no room because it was turned off.
+    pub fn is_off(&self, beacon: &str) -> bool {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.beacons.get(&norm_beacon(beacon)).is_some_and(|t| t.off.is_some())
     }
 
     /// True when at least one named person currently occupies a room without
@@ -936,6 +961,7 @@ impl Presence {
         let st = &mut *st;
         let t = st.beacons.entry(b.clone()).or_default();
         t.current = Some(room.to_string());
+        t.off = None;
         t.entered = Some(now);
         let before = t.announced.replace(room.to_string());
         t.pending = None;
@@ -1360,6 +1386,34 @@ mod tests {
         let v = p.people_at(t0 + Duration::from_secs(41));
         assert_eq!(v["changes"][0]["from"], "Office");
         assert!(v["changes"][0]["to"].is_null());
+    }
+
+    #[test]
+    fn a_beacon_turned_off_leaves_its_room_until_it_is_heard_again() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let b = "1111-2222";
+        p.record_at(b, "Office", -50.0, 0.0, t0);
+        let u = p.beacon_off_at(b, at(1));
+        assert!(u.changed && u.room.is_none() && u.occupants.is_empty());
+        assert!(p.is_off(b));
+        // A report that was still on its way doesn't put it back.
+        let u = p.record_at(b, "Office", -50.0, 0.0, at(3));
+        assert!(!u.changed && u.room.is_none() && p.is_off(b));
+        // Said twice: nothing new to tell.
+        assert!(!p.beacon_off_at(b, at(4)).changed);
+        // Back on.
+        let u = p.record_at(b, "Office", -50.0, 0.0, at(20));
+        assert_eq!((u.changed, u.room.as_deref()), (true, Some("Office")));
+        assert!(!p.is_off(b));
+        // "I'm here" counts with the beacon off too.
+        p.beacon_off_at(b, at(21));
+        p.set_room_at(b, "Kitchen", at(22));
+        assert!(!p.is_off(b));
+        // A phone nobody has heard of isn't added.
+        assert!(!p.beacon_off_at("9999-9999", at(23)).changed);
+        assert_eq!(p.people_at(at(23))["people"].as_array().unwrap().len(), 1);
     }
 
     #[test]

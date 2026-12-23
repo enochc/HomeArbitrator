@@ -27,6 +27,9 @@ class PresenceApi(private val login: Login) {
     /** The phone left home Wi-Fi. */
     fun away(beacon: String) = post("/v1/presence/away", JSONObject().put("beacon", beacon))
 
+    /** The beacon or Bluetooth was turned off: nobody can tell where this phone is. */
+    fun off(beacon: String) = post("/v1/presence/off", JSONObject().put("beacon", beacon))
+
     /**
      * The room the server has this phone in ("" for none). With [known] set
      * the server holds the request until the room is something else, for

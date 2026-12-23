@@ -128,6 +128,7 @@ ever read from the environment.
 | `POST /v1/presence/register` | bearer | `{"beacon": "...", "person": "..."}`: this phone is this person. A name set by hand stays. `204` |
 | `POST /v1/presence/motion` | bearer | `{"beacon": "...", "moving": true, "climb_m": 2.5}`: the phone is walking or still (`null`: can't tell) and how far it has climbed. A still phone keeps its room; a walk without stairs stays on its floor, and one flight only reaches the next floor. `204` |
 | `POST /v1/presence/away` | bearer | `{"beacon": "..."}`: the phone left home Wi-Fi. `204` |
+| `POST /v1/presence/off` | bearer | `{"beacon": "..."}`: the phone's beacon or Bluetooth was turned off. It is in no room until it is heard again, and its room sensors say `unknown`, which rules for leaving a room skip: its person may still be there. `204` |
 | `POST /v1/presence/room` | bearer | `{"beacon": "...", "room": "..."}`: "I'm here", past what the scanners say. `204` |
 | `GET /v1/presence/phone` | bearer | `?beacon=...[&person=...]`: one phone's room and readings in MeatHandler's old shape, for the old phone app. |
 | `GET /v1/presence/watch` | bearer | `?beacon=...&room=...&wait_s=...`: held open until the phone's room is no longer `room` (empty: in no room), or for `wait_s` seconds (60 at most), then `{"room": "..."}` (`null`: in no room). Without `room` it answers at once. For a client that wants to know about a move as it happens. |
@@ -328,7 +329,7 @@ same screens as the desktop. Kotlin does only what needs Android:
 - Room presence: `BleBeaconService.kt` advertises this phone's beacon while
   on home Wi-Fi, `MotionWatcher.kt` and `StairTracker.kt` report walking and
   stairs. They report to Arbitrator (`POST /v1/presence/register`, `/motion`,
-  `/away`), which tracks rooms itself, so the phone needs only its Arbitrator
+  `/away`, `/off`), which tracks rooms itself, so the phone needs only its Arbitrator
   token. The beacon goes out once a second while the phone is still and ten
   times a second while walking, so the scanners notice a move sooner. The
   beacon uses the HomeVoice UUID the scanners look

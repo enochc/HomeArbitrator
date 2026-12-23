@@ -136,6 +136,22 @@ async fn who_is_where_is_written_before_the_trigger() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_beacon_turned_off_is_in_no_room_but_did_not_leave() {
+    let (r, _app, ha, token) = setup();
+    let here = json!({ "beacon": "1111-2222", "room": "Loft" });
+    let me = json!({ "beacon": "1111-2222" });
+    for (route, state) in [("/v1/presence/off", "unknown"), ("/v1/presence/away", "away")] {
+        assert!(call(&r, &token, "POST", "/v1/presence/room", here.clone()).await.is_success());
+        ha.take(2).await;
+        assert_eq!(call(&r, &token, "POST", route, me.clone()).await, StatusCode::NO_CONTENT);
+        let w = ha.take(2).await;
+        assert_eq!(w[0].1["attributes"]["occupants"], json!({}));
+        assert_eq!((&w[0].1["state"], &w[1].1["state"]), (&json!(state), &json!(state)));
+    }
+    assert_eq!(call(&r, &token, "POST", "/v1/presence/off", json!({ "beacon": " " })).await, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_rule_follows_its_room_through_a_rename() {
     let (r, app, ha, token) = setup();
     let spec = json!({
@@ -258,9 +274,11 @@ async fn a_ready_made_rule_is_switched_on_and_off_per_room() {
     // On only in the dark; off in the dark, or while the run that turned them on waits.
     let night = json!({ "condition": "state", "entity_id": "sun.sun", "state": "below_horizon" });
     assert_eq!(choose[0]["conditions"][1], night);
-    assert_eq!(choose[1]["conditions"][1]["conditions"][0], night);
-    assert!(choose[1]["conditions"][1]["conditions"][1]["value_template"].as_str().unwrap().contains("this.attributes.current"));
+    assert_eq!(choose[1]["conditions"][2]["conditions"][0], night);
+    assert!(choose[1]["conditions"][2]["conditions"][1]["value_template"].as_str().unwrap().contains("this.attributes.current"));
     assert_eq!(config["mode"], "restart");
+    // The last beacon being turned off isn't someone leaving.
+    assert_eq!(choose[1]["conditions"][1]["value_template"], "{{ not is_state('sensor.homevoice_room', 'unknown') }}");
 
     // On here, off in the other room, and not among the other automations.
     ha.states.lock().unwrap().push(json!({ "entity_id": "automation.loft_lights", "state": "on", "attributes": { "id": LIGHTS_ID } }));

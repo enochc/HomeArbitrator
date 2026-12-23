@@ -144,6 +144,11 @@ fn compile(rule: &str, room: i64, home: &Home, choices: &Choices, presence_entit
             // person leaves means the lights are ours to turn off, even after
             // sunrise. Nothing else happens by day.
             let ours = json!({ "condition": "template", "value_template": "{{ this.attributes.current | default(0) | int(0) > 0 }}" });
+            // The last person turned their phone's beacon off. They may still be
+            // there, so the lights stay as they are, and theirs to turn off.
+            let left = json!({ "condition": "template", "value_template": format!(
+                "{{{{ not is_state('{}', '{}') }}}}", escape_jinja(presence_entity), crate::presence::UNKNOWN
+            ) });
             let mut enter = switch("turn_on", "off");
             enter.push(json!({ "wait_template": "{{ false }}" }));
             let actions = if lights.is_empty() {
@@ -152,7 +157,7 @@ fn compile(rule: &str, room: i64, home: &Home, choices: &Choices, presence_entit
                 json!([{ "choose": [
                     { "conditions": [{ "condition": "trigger", "id": "enter" }, night], "sequence": enter },
                     {
-                        "conditions": [{ "condition": "trigger", "id": "leave" }, { "condition": "or", "conditions": [night, ours] }],
+                        "conditions": [{ "condition": "trigger", "id": "leave" }, left, { "condition": "or", "conditions": [night, ours] }],
                         "sequence": switch("turn_off", "on"),
                     },
                 ] }])

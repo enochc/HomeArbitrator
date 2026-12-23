@@ -163,6 +163,37 @@ object BleBeacon {
         }
     }
 
+    /**
+     * The beacon was turned off, not out of range: tell the server once, so it
+     * stops counting this phone in the last room it was heard in. Without a
+     * connection it is tried again a few times, then when the app next opens.
+     */
+    fun reportOff(context: Context) {
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences("beacon", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(HEARD, false)) return
+        prefs.edit().putBoolean(HEARD, false).apply()
+        offExecutor.execute {
+            for (wait in longArrayOf(0, 5_000, 30_000)) {
+                Thread.sleep(wait)
+                // On again meanwhile: nothing to report.
+                if (prefs.getBoolean(HEARD, false)) return@execute
+                val sent = runCatching { PresenceApi.from(app)?.off(id(app)) }
+                    .onFailure { Log.w("ArbitratorBLE", "beacon off report failed: ${it.message}") }
+                if (sent.isSuccess) return@execute
+            }
+            prefs.edit().putBoolean(HEARD, true).apply()
+        }
+    }
+
+    /** The beacon is on the air, so turning it off is worth a report. */
+    internal fun broadcasting(context: Context) {
+        context.getSharedPreferences("beacon", Context.MODE_PRIVATE).edit().putBoolean(HEARD, true).apply()
+    }
+
+    private const val HEARD = "on_air"
+    private val offExecutor = Executors.newSingleThreadExecutor()
+
     /** Start, refresh, or stop the foreground advertiser to match saved settings and permissions. */
     fun sync(context: Context) {
         val app = context.applicationContext
@@ -170,10 +201,12 @@ object BleBeacon {
         if (!enabled) {
             app.stopService(Intent(app, BleBeaconService::class.java))
             statusText = "Off"
+            reportOff(app)
             return
         }
         if (!hasPermission(app)) {
             app.stopService(Intent(app, BleBeaconService::class.java))
+            reportOff(app)
             statusText = "Needs Nearby devices permission"
             return
         }
@@ -212,6 +245,7 @@ class BleBeaconService : Service() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
             advertising = true
             starting = false
+            BleBeacon.broadcasting(this@BleBeaconService)
             motion.start()
             Log.i(TAG, "broadcasting ${BleBeacon.id(this@BleBeaconService)} (mode $advertisingMode)")
             val ssidNote = currentSsid()?.let { " on $it" }.orEmpty()
@@ -224,6 +258,7 @@ class BleBeaconService : Service() {
             starting = false
             if (errorCode == AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) {
                 advertising = true
+                BleBeacon.broadcasting(this@BleBeaconService)
                 motion.start()
                 return
             }
@@ -474,6 +509,7 @@ class BleBeaconService : Service() {
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null || !adapter.isEnabled) {
             stopAdvertising()
+            BleBeacon.reportOff(this)
             BleBeacon.statusText = "Paused (Bluetooth is off)"
             return
         }

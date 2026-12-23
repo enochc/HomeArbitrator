@@ -6,7 +6,8 @@
 //! - Scanners report what they hear with `POST /v1/presence/report`. They
 //!   reach Arbitrator through MeatHandler, which fronts it with TLS and passes
 //!   their old `/api/voice/presence` route on, so no scanner needs changing.
-//! - Phones register a name, and report motion, stairs and leaving home.
+//! - Phones register a name, and report motion, stairs, leaving home and
+//!   their beacon being turned off.
 //! - The app reads `GET /v1/presence` and corrects the room, renames or
 //!   forgets a phone.
 //! - A client that wants to know about a move at once holds
@@ -385,7 +386,32 @@ pub async fn post_away(State(app): State<Arc<App>>, body: Result<Json<PhoneAway>
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// `POST /v1/presence/off {beacon}`: the phone's beacon or Bluetooth was turned
+/// off, so nobody can tell where it is. It stops counting in any room, but
+/// not as someone leaving: see [`UNKNOWN`].
+pub async fn post_off(State(app): State<Arc<App>>, body: Result<Json<PhoneAway>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if req.beacon.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    let upd = app.presence.tracker.beacon_off_at(&req.beacon, Instant::now());
+    if upd.changed {
+        tracing::info!(beacon = %upd.beacon, person = ?upd.person, "presence: beacon turned off, in no room");
+        announce(&app, upd);
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
 // ---------- Telling others ----------
+
+/// What the room sensors say in Home Assistant for a phone whose beacon was
+/// turned off. Its person may still be sitting there, so rules for leaving a
+/// room skip a change to this. "away" is someone who really left.
+pub const UNKNOWN: &str = "unknown";
+
 
 /// Pass a room change on: to whoever holds a `watch` request, then to Home
 /// Assistant.
@@ -413,7 +439,9 @@ fn push_to_ha(app: &Arc<App>, upd: Update) {
         let _one_at_a_time = app.presence.ha_writes.lock().unwrap_or_else(|p| p.into_inner());
         // Read under the lock, not when the change happened: whichever write
         // comes last then leaves Home Assistant with the newest picture.
-        let state = tracker.announced_room(&upd.beacon).unwrap_or_else(|| "away".to_string());
+        let state = tracker
+            .announced_room(&upd.beacon)
+            .unwrap_or_else(|| if tracker.is_off(&upd.beacon) { UNKNOWN } else { "away" }.to_string());
         let occupants = tracker.occupants_now();
         let occupied = !upd.others_in_room.is_empty();
         let house = tracker.entity_id().to_string();
