@@ -22,6 +22,14 @@ export struct RoomRuleItem {
     controls: string, // names of its lights, "" for none
     enabled: bool,
     sensor: bool, // a room sensor has reported from here
+    has-lights: bool, // something to choose from, even if none is chosen
+}
+
+// A light or plug the "Lights follow people" rule could control.
+export struct RuleLightItem {
+    device: int,
+    name: string,
+    included: bool,
 }
 
 export struct RoomRuleGroup {
@@ -289,7 +297,7 @@ component RoomRuleCard inherits Rectangle {
             wrap: word-wrap;
         }
         if root.group.rule == "lights_follow": Text {
-            text: @tr("From sunset to sunrise, the room's lights turn on when someone comes in, and off when they leave and no one else is there. Only people whose phone Arbitrator tracks count.");
+            text: @tr("From sunset to sunrise, the room's lights turn on when someone comes in, and off when they leave and no one else is there. Only people whose phone Arbitrator tracks count. Choose which lights in the room's settings (the pencil).");
             color: Theme.text-secondary;
             font-size: 12px;
             wrap: word-wrap;
@@ -309,7 +317,7 @@ component RoomRuleCard inherits Rectangle {
                     overflow: elide;
                 }
                 Text {
-                    text: r.controls != "" ? r.controls : @tr("No lights in this room");
+                    text: r.controls != "" ? r.controls : r.has-lights ? @tr("No lights chosen. Choose them in the room's settings.") : @tr("No lights in this room");
                     color: Theme.muted;
                     font-size: 11px;
                     wrap: word-wrap;

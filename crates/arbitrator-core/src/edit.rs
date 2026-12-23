@@ -100,6 +100,9 @@ pub fn patch_device(conn: &mut Connection, id: i64, p: &DevicePatch) -> Result<D
     if let Some(hidden) = p.hidden {
         tx.execute("UPDATE devices SET hidden = ?2 WHERE id = ?1", params![id, hidden])?;
     }
+    if let Some(choice) = p.lights_follow {
+        tx.execute("UPDATE devices SET lights_follow = ?2 WHERE id = ?1", params![id, choice])?;
+    }
     if let Some(ext) = &p.preferred_entity {
         let entity: Option<i64> = tx
             .query_row("SELECT id FROM entities WHERE device_id = ?1 AND external_id = ?2", params![id, ext], |r| r.get(0))
@@ -348,6 +351,10 @@ pub fn merge_devices(conn: &mut Connection, into: i64, from: i64) -> Result<Devi
         "UPDATE devices SET preferred_entity = coalesce(preferred_entity,
             (SELECT min(id) FROM entities WHERE device_id = ?1)) WHERE id = ?1",
         [into],
+    )?;
+    tx.execute(
+        "UPDATE devices SET lights_follow = coalesce(lights_follow, (SELECT lights_follow FROM devices WHERE id = ?2)) WHERE id = ?1",
+        params![into, from],
     )?;
     tx.execute("UPDATE entities SET device_id = ?1 WHERE device_id = ?2", params![into, from])?;
     tx.execute("DELETE FROM devices WHERE id = ?1", [from])?;

@@ -1253,6 +1253,8 @@ pub struct RoomRuleRow {
     pub enabled: bool,
     /// A room sensor has reported from here, so the rule can work.
     pub sensor: bool,
+    /// It has lights or plugs to choose from, even if none is chosen.
+    pub has_lights: bool,
 }
 
 /// The ready-made rules, each with its rooms in the order the home lists
@@ -1270,6 +1272,7 @@ pub fn room_rule_groups(home: &Home, rules: &[RoomRule], presence: Option<&Prese
             controls: r.controls.join(", "),
             enabled: r.enabled,
             sensor: heard.contains(&r.room_id),
+            has_lights: !r.lights.is_empty() || !r.controls.is_empty(),
         };
         match out.iter_mut().find(|(name, _)| *name == r.rule) {
             Some((_, rows)) => rows.push(row),
@@ -1756,8 +1759,9 @@ mod tests {
             room_id: id(room),
             enabled: false,
             controls: controls.iter().map(|c| c.to_string()).collect(),
+            lights: vec![],
         };
-        let gone = RoomRule { rule: "lights_follow".into(), room_id: 999, enabled: true, controls: vec![] };
+        let gone = RoomRule { rule: "lights_follow".into(), room_id: 999, enabled: true, controls: vec![], lights: vec![] };
         let rules = [gone, rule("Kitchen", &[]), rule("Living Room", &["Lamp", "Fan light"]), rule("Bedroom", &["Bedside"])];
         let groups = room_rule_groups(&h, &rules, Some(&p));
         assert_eq!(groups.len(), 1);

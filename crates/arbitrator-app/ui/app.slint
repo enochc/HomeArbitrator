@@ -1,11 +1,11 @@
 import { AboutSlint, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
-import { AutomationCardItem, AutomationEditorModal, AutomationsView, DraftListItem, RoomRuleGroup, RoomRuleItem } from "automations.slint";
+import { AutomationCardItem, AutomationEditorModal, AutomationsView, DraftListItem, RoomRuleGroup, RoomRuleItem, RuleLightItem } from "automations.slint";
 import { ExchangeItem, MicButton, VoicePanel } from "voice.slint";
 import { Icons, VectorIcon } from "icons.slint";
 import { Theme } from "theme.slint";
 import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomChoiceItem, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, ScannerItem, ScannerStatusItem }
+export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, ScannerItem, ScannerStatusItem }
 
 // "These two look like one device", with the answer buttons.
 // First "is it one thing?", then which name to keep.
@@ -1588,6 +1588,11 @@ export component AppWindow inherits Window {
     in-out property <int> room-menu-merge-into;
     // The merge list is showing (behind "Merge into another room").
     in-out property <bool> room-menu-merging;
+    // "Lights follow people" in this room: on, controls anything, and what
+    // it could control.
+    in property <bool> room-menu-follow-on;
+    in property <bool> room-menu-follow-any;
+    in property <[RuleLightItem]> room-menu-lights;
     in-out property <string> room-menu-merge-name;
     // Stairs height editor in the room menu: the floor whose stairs up are
     // being set (0 while closed), and the barometer measure on phones.
@@ -1669,6 +1674,7 @@ export component AppWindow inherits Window {
     callback toggle-automation(string, bool);
     callback run-automation(string);
     callback set-room-rule(string, int, bool);
+    callback set-light-follows(int, bool);
 
     // Phones and narrow windows get room chips, a stacked device list, and a
     // bottom navigation bar; wider windows get a room sidebar beside the grid.
@@ -2608,6 +2614,64 @@ export component AppWindow inherits Window {
                         variant: "primary";
                         enabled: !root.busy && root.room-menu-edit-name != root.room-menu-name;
                         clicked => { root.rename-room(root.room-menu-room, root.room-menu-edit-name); }
+                    }
+                }
+                if root.height-floor == 0 && root.room-menu-lights.length > 0: VerticalLayout {
+                    spacing: 8px;
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: @tr("Lights follow people");
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: @tr("After sunset, on when someone comes in and off when the room is empty.");
+                                color: Theme.muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            ToggleSwitch {
+                                checked: root.room-menu-follow-on;
+                                controlled: true;
+                                enabled: !root.busy && (root.room-menu-follow-on || root.room-menu-follow-any);
+                                active-color: Theme.accent;
+                                toggled(on) => { root.set-room-rule("lights_follow", root.room-menu-room, on); }
+                            }
+                        }
+                    }
+                    Text {
+                        text: @tr("Lights in the rule:");
+                        color: Theme.muted;
+                        font-size: 12px;
+                    }
+                    for l in root.room-menu-lights: HorizontalLayout {
+                        padding-left: 12px;
+                        spacing: 10px;
+                        Text {
+                            text: l.name;
+                            color: l.included ? Theme.text : Theme.muted;
+                            font-size: 13px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        ToggleSwitch {
+                            checked: l.included;
+                            controlled: true;
+                            enabled: !root.busy;
+                            active-color: Theme.accent;
+                            toggled(on) => { root.set-light-follows(l.device, on); }
+                        }
                     }
                 }
                 Rectangle { height: 1px; background: Theme.border-subtle; }

@@ -832,10 +832,10 @@ async fn list(State(app): State<Arc<App>>) -> Response {
             let home = home::load_home(c, false)?;
             let saved = house::list_rules(c, house::AUTOMATION_KIND)?;
             let saved_phones = phones::list(c)?;
-            Ok((home, saved, saved_phones, room_rules::saved_ids(c)?))
+            Ok((home, saved, saved_phones, (room_rules::saved_ids(c)?, home::lights_follow(c)?)))
         })
         .await;
-    let (home, saved_raw, saved_phones, saved_room_rules) = match db_data {
+    let (home, saved_raw, saved_phones, (saved_room_rules, lights_follow)) = match db_data {
         Ok(x) => x,
         Err(e) => return internal(e),
     };
@@ -934,7 +934,7 @@ async fn list(State(app): State<Arc<App>>) -> Response {
     }
 
     items.sort_by_key(|a| (origin_rank(&a.origin), a.name.to_lowercase()));
-    let room_rules = room_rules::list(&home, &saved_room_rules, asked_ha.then_some(&by_config_id));
+    let room_rules = room_rules::list(&home, &lights_follow, &saved_room_rules, asked_ha.then_some(&by_config_id));
     Json(AutomationsResponse { automations: items, ha_people, presence_people, ha_configured, room_rules }).into_response()
 }
 

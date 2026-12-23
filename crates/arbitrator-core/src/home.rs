@@ -66,6 +66,14 @@ pub fn load_device(conn: &Connection, id: i64) -> Result<Option<Device>> {
     Ok(load_devices(conn, Some(id), true)?.into_iter().next())
 }
 
+/// The devices a person put in (`true`) or took out of (`false`) the "Lights
+/// follow people" rule. The others go by their kind and name.
+pub fn lights_follow(conn: &Connection) -> Result<HashMap<i64, bool>> {
+    conn.prepare_cached("SELECT id, lights_follow FROM devices WHERE lights_follow IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
 fn load_devices(conn: &Connection, only: Option<i64>, include_hidden: bool) -> Result<Vec<Device>> {
     // Devices that still have at least one present entity, ordered by room
     // name (no room last), then device name.

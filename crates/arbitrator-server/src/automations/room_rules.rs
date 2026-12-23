@@ -11,7 +11,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use arbitrator_api::{codes, room_key, room_rules, Device, Entity, Home, RoomRule, RoomRulePatch};
+use arbitrator_api::{codes, room_key, room_rules, Device, Entity, Home, RoomRule, RoomRulePatch, RuleLight};
 use arbitrator_core::{home, house};
 use axum::{
     extract::{rejection::JsonRejection, Path, State},
@@ -22,7 +22,14 @@ use axum::{
 use serde_json::{json, Value};
 
 use super::{entity_label, escape_jinja, room_spellings, HaAutoState};
-use crate::{bad_body, error, internal, voice, App};
+use crate::{
+    bad_body, error, internal,
+    voice::{
+        self,
+        lexicon::{lex, normalize, Lexicon},
+    },
+    App,
+};
 
 /// Every rule the app can offer.
 pub const RULES: &[&str] = &[room_rules::LIGHTS_FOLLOW];
@@ -50,16 +57,46 @@ pub fn is_room_rule(id: &str) -> bool {
     id.starts_with(ID_PREFIX)
 }
 
-/// What to switch for one device's light: its preferred route, or the one
-/// switch a "light" made of a switch has. `None` when it has no light.
+/// Which devices a person put in or took out (`home::lights_follow`).
+type Choices = HashMap<i64, bool>;
+
+/// What to switch for a device the light rule could control: its light, or
+/// the switch of a plug. The preferred route comes first. `None` for the rest.
 fn light_of(d: &Device) -> Option<&Entity> {
     let can = |e: &&Entity| ["turn_on", "turn_off"].iter().all(|a| e.actions.iter().any(|x| x == a));
     let mut usable = d.entities.iter().filter(can);
-    usable.clone().find(|e| e.domain == "light").or_else(|| usable.find(|_| d.kind == "light"))
+    usable.clone().find(|e| e.domain == "light").or_else(|| usable.find(|e| d.kind == "light" || (d.kind == "switch" && e.domain == "switch")))
 }
 
-fn lights_in(home: &Home, room: i64) -> Vec<&Entity> {
-    home.devices.iter().filter(|d| !d.hidden && d.room_id == Some(room)).filter_map(light_of).collect()
+/// Whether a device is a light unless someone says otherwise: it is one to
+/// Home Assistant, or it is a plug whose name says it powers one ("Smart
+/// Light1 Socket"). The words are the voice lexicon's, so they follow its
+/// language. Any other plug could be a heater or a computer.
+fn is_light(d: &Device, e: &Entity) -> bool {
+    if e.domain == "light" || d.kind == "light" {
+        return true;
+    }
+    let Some(words) = lex().kinds.get("light") else { return false };
+    // "Light1" is the word "light" too.
+    let says = |name: &str| Lexicon::says(&normalize(&name.replace(|c: char| c.is_numeric(), " ")), words);
+    says(&d.name) || says(&e.name) || d.aliases.iter().any(|a| says(a))
+}
+
+/// Every device in the room the light rule could control, and whether it does.
+fn candidates<'a>(home: &'a Home, choices: &Choices, room: i64) -> Vec<(&'a Device, &'a Entity, bool)> {
+    home.devices
+        .iter()
+        .filter(|d| !d.hidden && d.room_id == Some(room))
+        .filter_map(|d| light_of(d).map(|e| (d, e, choices.get(&d.id).copied().unwrap_or_else(|| is_light(d, e)))))
+        .collect()
+}
+
+fn lights_in<'a>(home: &'a Home, choices: &Choices, room: i64) -> Vec<&'a Entity> {
+    candidates(home, choices, room).into_iter().filter(|(.., on)| *on).map(|(_, e, _)| e).collect()
+}
+
+fn load(c: &rusqlite::Connection) -> rusqlite::Result<(Home, Choices)> {
+    Ok((home::load_home(c, false)?, home::lights_follow(c)?))
 }
 
 /// How many people are in the room, compared with `test`. `occupants` holds
@@ -81,34 +118,43 @@ fn occupied(presence_entity: &str, home: &Home, room: &str, test: &str) -> Strin
 /// The automation for `rule` in `room`, or `None` when either is gone. With
 /// nothing to control right now (its lights may only be missing while Home
 /// Assistant starts) it does nothing but stays on.
-fn compile(rule: &str, room: i64, home: &Home, presence_entity: &str) -> Option<Value> {
+fn compile(rule: &str, room: i64, home: &Home, choices: &Choices, presence_entity: &str) -> Option<Value> {
     let name = &home.rooms.iter().find(|r| r.id == room)?.name;
     match rule {
         room_rules::LIGHTS_FOLLOW => {
-            let mut lights: Vec<&str> = lights_in(home, room).iter().map(|e| e.id.as_str()).collect();
+            let mut lights: Vec<&str> = lights_in(home, choices, room).iter().map(|e| e.id.as_str()).collect();
             lights.sort_unstable();
+            // Each light only gets a command when it is in the other state: some
+            // remotes only toggle, and a repeated "off" could turn one on.
             // `homeassistant.turn_on` also takes a switch that runs a light.
-            let empty = occupied(presence_entity, home, name, "== 0");
-            // `homeassistant.turn_on` also takes a switch that runs a light.
-            let switch = |service: &str| json!({ "action": format!("homeassistant.{service}"), "target": { "entity_id": lights } });
-            let at_night = |trigger: &str| {
-                json!([
-                    { "condition": "trigger", "id": trigger },
-                    // Sunset to sunrise.
-                    { "condition": "state", "entity_id": "sun.sun", "state": "below_horizon" },
-                ])
+            let switch = |service: &str, from: &str| -> Vec<Value> {
+                lights
+                    .iter()
+                    .map(|l| {
+                        json!({
+                            "if": [{ "condition": "state", "entity_id": l, "state": from }],
+                            "then": [{ "action": format!("homeassistant.{service}"), "target": { "entity_id": l } }],
+                        })
+                    })
+                    .collect()
             };
+            let night = json!({ "condition": "state", "entity_id": "sun.sun", "state": "below_horizon" });
+            // The run that turned the lights on stays until the room empties
+            // (`mode: restart` ends it). So one still running when the last
+            // person leaves means the lights are ours to turn off, even after
+            // sunrise. Nothing else happens by day.
+            let ours = json!({ "condition": "template", "value_template": "{{ this.attributes.current | default(0) | int(0) > 0 }}" });
+            let mut enter = switch("turn_on", "off");
+            enter.push(json!({ "wait_template": "{{ false }}" }));
             let actions = if lights.is_empty() {
                 json!([])
             } else {
                 json!([{ "choose": [
-                    // The run that turned the lights on waits to turn them off,
-                    // so they don't stay on all day when the last person
-                    // leaves after sunrise. Nothing else happens by day.
-                    { "conditions": at_night("enter"), "sequence": [switch("turn_on"), { "wait_template": empty }, switch("turn_off")] },
-                    // Lights that were on some other way, or whose waiting run
-                    // was lost when Home Assistant restarted.
-                    { "conditions": at_night("leave"), "sequence": [switch("turn_off")] },
+                    { "conditions": [{ "condition": "trigger", "id": "enter" }, night], "sequence": enter },
+                    {
+                        "conditions": [{ "condition": "trigger", "id": "leave" }, { "condition": "or", "conditions": [night, ours] }],
+                        "sequence": switch("turn_off", "on"),
+                    },
                 ] }])
             };
             // A template trigger fires when it turns true: for the first
@@ -117,13 +163,12 @@ fn compile(rule: &str, room: i64, home: &Home, presence_entity: &str) -> Option<
                 "id": rule_id(rule, room),
                 "alias": format!("{name}: lights follow people"),
                 "description": "Made by Home Arbitrator. Turn it on or off in the app, under Automations.",
-                // A waiting run must not hold up the next trigger.
-                "mode": "parallel",
+                "mode": "restart",
                 // Also turns it back on if it was switched off in Home Assistant.
                 "initial_state": true,
                 "triggers": [
                     { "trigger": "template", "id": "enter", "value_template": occupied(presence_entity, home, name, "> 0") },
-                    { "trigger": "template", "id": "leave", "value_template": empty },
+                    { "trigger": "template", "id": "leave", "value_template": occupied(presence_entity, home, name, "== 0") },
                 ],
                 "conditions": [],
                 "actions": actions,
@@ -135,7 +180,7 @@ fn compile(rule: &str, room: i64, home: &Home, presence_entity: &str) -> Option<
 
 /// Every rule in every room, for `GET /v1/automations`. `live` is what Home
 /// Assistant has now, `None` when it couldn't be asked.
-pub(super) fn list(home: &Home, saved: &[String], live: Option<&HashMap<String, &HaAutoState>>) -> Vec<RoomRule> {
+pub(super) fn list(home: &Home, choices: &Choices, saved: &[String], live: Option<&HashMap<String, &HaAutoState>>) -> Vec<RoomRule> {
     let mut out = Vec::new();
     for rule in RULES {
         for r in &home.rooms {
@@ -146,7 +191,11 @@ pub(super) fn list(home: &Home, saved: &[String], live: Option<&HashMap<String, 
                 rule: rule.to_string(),
                 room_id: r.id,
                 enabled: runs && saved.contains(&id),
-                controls: lights_in(home, r.id).iter().map(|e| entity_label(home, &e.id)).collect(),
+                controls: lights_in(home, choices, r.id).iter().map(|e| entity_label(home, &e.id)).collect(),
+                lights: candidates(home, choices, r.id)
+                    .into_iter()
+                    .map(|(d, e, included)| RuleLight { device_id: d.id, name: entity_label(home, &e.id), included })
+                    .collect(),
             });
         }
     }
@@ -214,17 +263,17 @@ pub async fn put(
             Err(e) => internal(e),
         };
     }
-    let home = match app.db(|c| home::load_home(c, false)).await {
+    let (home, choices) = match app.db(|c| load(c)).await {
         Ok(h) => h,
         Err(e) => return internal(e),
     };
     if !home.rooms.iter().any(|r| r.id == room) {
         return error(StatusCode::NOT_FOUND, codes::NOT_FOUND);
     }
-    if lights_in(&home, room).is_empty() {
+    if lights_in(&home, &choices, room).is_empty() {
         return error(StatusCode::UNPROCESSABLE_ENTITY, codes::NO_LIGHTS);
     }
-    let Some(config) = compile(&rule, room, &home, app.presence.tracker.entity_id()) else {
+    let Some(config) = compile(&rule, room, &home, &choices, app.presence.tracker.entity_id()) else {
         return error(StatusCode::NOT_FOUND, codes::NOT_FOUND);
     };
     if let Err(code) = send(&app, "POST", &id, Some(config.clone()), accepted).await {
@@ -252,14 +301,14 @@ pub async fn room_merged(app: &Arc<App>, from: i64, into: i64) {
                     continue;
                 }
             }
-            let home = match app.db(|c| home::load_home(c, false)).await {
+            let (home, choices) = match app.db(|c| load(c)).await {
                 Ok(h) => h,
                 Err(e) => {
                     tracing::warn!("could not move a room rule: {e:#}");
                     continue;
                 }
             };
-            let Some(config) = compile(rule, into, &home, app.presence.tracker.entity_id()) else { continue };
+            let Some(config) = compile(rule, into, &home, &choices, app.presence.tracker.entity_id()) else { continue };
             let new = rule_id(rule, into);
             // The old one stays saved if this fails; `resync` then removes it.
             if send(app, "POST", &new, Some(config.clone()), accepted).await.is_ok() {
@@ -280,7 +329,7 @@ pub async fn resync(app: &Arc<App>) {
         return;
     }
     let _guard = CHANGING.lock().await;
-    let (home, saved) = match app.db(|c| Ok((home::load_home(c, false)?, house::list_rules(c, KIND)?))).await {
+    let ((home, choices), saved) = match app.db(|c| Ok((load(c)?, house::list_rules(c, KIND)?))).await {
         Ok(x) => x,
         Err(e) => {
             tracing::warn!("could not check the room rules: {e:#}");
@@ -288,7 +337,7 @@ pub async fn resync(app: &Arc<App>) {
         }
     };
     for (id, old) in saved {
-        let config = parse_id(&id).and_then(|(rule, room)| compile(rule, room, &home, app.presence.tracker.entity_id()));
+        let config = parse_id(&id).and_then(|(rule, room)| compile(rule, room, &home, &choices, app.presence.tracker.entity_id()));
         let Some(config) = config else {
             if send(app, "DELETE", &id, None, accepted_or_gone).await.is_ok() {
                 tracing::info!(%id, "room rule removed: its room is gone");

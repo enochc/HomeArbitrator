@@ -73,6 +73,8 @@ pub enum Command {
     SetAutomationEnabled { id: String, enabled: bool },
     /// Switch a ready-made rule on or off in one room.
     SetRoomRule { room: i64, rule: String, enabled: bool },
+    /// Put a light in or take it out of the "Lights follow people" rule.
+    SetLightFollows { device: i64, follows: bool },
     /// Trigger an automation immediately in Home Assistant.
     RunAutomation { id: String },
 }
@@ -269,6 +271,12 @@ impl Worker {
                             Some(c) => c.set_room_rule(room, &rule, enabled).map(|_| {
                                 emit_automations(c, &emit);
                             }),
+                            None => Err(no_server()),
+                        },
+                        Command::SetLightFollows { device, follows } => match &client {
+                            Some(c) => c
+                                .patch_device(device, &DevicePatch { lights_follow: Some(Some(follows)), ..Default::default() })
+                                .map(|_| emit_automations(c, &emit)),
                             None => Err(no_server()),
                         },
                         Command::RunAutomation { id } => match &client {

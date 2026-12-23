@@ -192,6 +192,10 @@ pub struct DevicePatch {
     /// one route to the same thing, e.g. after a merge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_entity: Option<String>,
+    /// Whether the "Lights follow people" rule controls it. `null` goes back
+    /// to letting its kind and name decide.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub lights_follow: Option<Option<bool>>,
 }
 
 /// `PATCH /v1/rooms/{id}`. Leave a field out to keep it; `name: null` goes
@@ -595,6 +599,18 @@ pub struct RoomRule {
     /// Names of what it controls there. Empty: it can't be turned on.
     #[serde(default)]
     pub controls: Vec<String>,
+    /// Every device there the rule could control, in it or not.
+    #[serde(default)]
+    pub lights: Vec<RuleLight>,
+}
+
+/// A light, or a plug that may power one, a room rule could control.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleLight {
+    pub device_id: i64,
+    pub name: String,
+    /// The rule controls it. Change it with `lights_follow` in [`DevicePatch`].
+    pub included: bool,
 }
 
 /// `PUT /v1/rooms/{id}/rules/{rule}`.

@@ -136,6 +136,7 @@ fn main() {
     ui.set_menu_open(false);
 
     screen.render(&ui);
+    screen.automations = Some(sample::automations());
     screen.open_room_menu(&ui, 3);
     shot(&window, &ui, 1000, 640, &dir.join("room-menu.png"));
     shot(&window, &ui, 400, 820, &dir.join("room-menu-phone.png"));

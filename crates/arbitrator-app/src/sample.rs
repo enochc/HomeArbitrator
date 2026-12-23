@@ -358,11 +358,20 @@ pub fn automations() -> arbitrator_api::AutomationsResponse {
         room_rules: home()
             .rooms
             .iter()
-            .map(|r| arbitrator_api::RoomRule {
-                rule: arbitrator_api::room_rules::LIGHTS_FOLLOW.into(),
-                room_id: r.id,
-                enabled: r.name == "Bedroom",
-                controls: home().devices.iter().filter(|d| d.room_id == Some(r.id) && d.kind == "light").map(|d| d.name.clone()).collect(),
+            .map(|r| {
+                let lights: Vec<_> = home()
+                    .devices
+                    .iter()
+                    .filter(|d| d.room_id == Some(r.id) && matches!(d.kind.as_str(), "light" | "switch"))
+                    .map(|d| arbitrator_api::RuleLight { device_id: d.id, name: d.name.clone(), included: d.kind == "light" })
+                    .collect();
+                arbitrator_api::RoomRule {
+                    rule: arbitrator_api::room_rules::LIGHTS_FOLLOW.into(),
+                    room_id: r.id,
+                    enabled: r.name == "Bedroom",
+                    controls: lights.iter().filter(|l| l.included).map(|l| l.name.clone()).collect(),
+                    lights,
+                }
             })
             .collect(),
     }

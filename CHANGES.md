@@ -15,12 +15,23 @@ why. For the overall design and current state, see
   before sunrise still go off when the last person leaves after sunrise, so
   they don't stay on all day. Someone already in a room at sunset gets no
   light until the room has been empty and someone comes in again.
+- Each light only gets a command when it is in the other state, and once: the
+  Loft fan light's remote is a toggle, so a second "off" could turn it on.
 - A rule that is on is one Home Assistant automation with a fixed id
   (`arbitrator_room_rule__<rule>_<room id>`); switching it off deletes it. It
   triggers on `occupants` of the "Current Room" sensor, so it works for
   everyone Arbitrator tracks, not one named person.
-- It controls the room's `light` entities, one route per device, including a
-  fan's own light. Plugs don't count. When lights move, or a room is renamed
+- By default it controls every light in the room, one route per device,
+  including a fan's own light and any plug whose name, or another name for it,
+  says it powers a light ("Smart Light1 Socket"). Those words are the voice
+  lexicon's `kinds.light`, so they follow its language. Other plugs stay out:
+  one could be a heater or a computer.
+- The room's settings (the pencil) have the rule's switch and one for each
+  light and plug, to put it in or take it out. That choice is kept on the
+  device (`devices.lights_follow`, migration 0009), wins over the name, and
+  moves with it. `PATCH /v1/devices/{id}` sets it; `null` goes back to the
+  default.
+- When lights move or are put in or taken out, or a room is renamed
   or merged, the automation is sent again (`room_rules::resync`), and only if
   it came out different.
 - Rooms are compared by letters and digits only, so a scanner that says

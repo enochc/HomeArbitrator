@@ -373,6 +373,7 @@ impl Screen {
                 controls: r.controls.into(),
                 enabled: r.enabled,
                 sensor: r.sensor,
+                has_lights: r.has_lights,
             })),
         })));
         ui.set_automations_ha_configured(ha_configured);
@@ -380,6 +381,9 @@ impl Screen {
         ui.set_arbitrator_automations(model(arb.into_iter()));
         ui.set_legacy_automations(model(legacy.into_iter()));
         ui.set_ha_automations(model(ha.into_iter()));
+        if ui.get_room_menu_open() {
+            self.render_room_rule(ui, ui.get_room_menu_room() as i64);
+        }
     }
 
     fn sync_draft_lists(&self, ui: &AppWindow) {
@@ -686,7 +690,25 @@ impl Screen {
         ui.set_room_menu_merge_choices(model(
             view::merge_choices(home, room).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
         ));
+        self.render_room_rule(ui, room);
         ui.set_room_menu_open(true);
+    }
+
+    /// The room menu's "Lights follow people" part. Hidden until the rules
+    /// are loaded, and for a server without them.
+    fn render_room_rule(&self, ui: &AppWindow, room: i64) {
+        let rule = self
+            .automations
+            .as_ref()
+            .filter(|a| a.ha_configured)
+            .and_then(|a| a.room_rules.iter().find(|r| r.room_id == room && r.rule == arbitrator_api::room_rules::LIGHTS_FOLLOW));
+        ui.set_room_menu_follow_on(rule.is_some_and(|r| r.enabled));
+        ui.set_room_menu_follow_any(rule.is_some_and(|r| !r.controls.is_empty()));
+        ui.set_room_menu_lights(model(rule.into_iter().flat_map(|r| &r.lights).map(|l| RuleLightItem {
+            device: l.device_id as i32,
+            name: l.name.as_str().into(),
+            included: l.included,
+        })));
     }
 
     /// Fill the device menu: name and routes.
@@ -1317,6 +1339,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let worker = worker.clone();
         move |rule, room, enabled| worker.send(Command::SetRoomRule { room: room as i64, rule: rule.to_string(), enabled })
     });
+    ui.on_set_light_follows({
+        let worker = worker.clone();
+        move |device, follows| worker.send(Command::SetLightFollows { device: device as i64, follows })
+    });
     ui.on_run_automation({
         let worker = worker.clone();
         move |id| worker.send(Command::RunAutomation { id: id.to_string() })
@@ -1401,10 +1427,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
     ui.on_open_room_menu({
-        let (ui, screen) = (ui.as_weak(), screen.clone());
+        let (ui, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
         move |id| {
             let Some(ui) = ui.upgrade() else { return };
             screen.borrow().open_room_menu(&ui, id as i64);
+            // For its "Lights follow people" switches.
+            worker.send(Command::LoadAutomations);
         }
     });
     ui.on_rename_room({

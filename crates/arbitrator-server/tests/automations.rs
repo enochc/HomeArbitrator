@@ -217,6 +217,12 @@ fn rule_of(list: &Value, room: i64) -> &Value {
     list["room_rules"].as_array().unwrap().iter().find(|r| r["room_id"] == room).unwrap()
 }
 
+/// The lights a compiled light rule turns on.
+fn lights_of(config: &Value) -> Vec<&str> {
+    let steps = config["actions"][0]["choose"][0]["sequence"].as_array().unwrap();
+    steps.iter().filter_map(|s| s["then"][0]["target"]["entity_id"].as_str()).collect()
+}
+
 const LIGHTS: &str = "/v1/rooms/1/rules/lights_follow";
 const LIGHTS_ID: &str = "arbitrator_room_rule__lights_follow_1";
 
@@ -226,7 +232,11 @@ async fn a_ready_made_rule_is_switched_on_and_off_per_room() {
     assert_eq!(call(&r, &token, "PUT", LIGHTS, json!({ "enabled": true })).await, StatusCode::UNPROCESSABLE_ENTITY, "no lights yet");
     add_devices(&app).await;
     let list = automations(&r, &token).await;
-    assert_eq!(rule_of(&list, 1), &json!({ "rule": "lights_follow", "room_id": 1, "enabled": false, "controls": ["Fan light", "Lamp"] }));
+    assert_eq!(rule_of(&list, 1), &json!({ "rule": "lights_follow", "room_id": 1, "enabled": false, "controls": ["Fan light", "Lamp"], "lights": [
+        { "device_id": 2, "name": "Fan light", "included": true },
+        { "device_id": 1, "name": "Lamp", "included": true },
+        { "device_id": 3, "name": "Plug", "included": false },
+    ] }));
 
     assert_eq!(call(&r, &token, "PUT", LIGHTS, json!({ "enabled": true })).await, StatusCode::NO_CONTENT);
     let (path, config) = ha.take(1).await.remove(0);
@@ -236,15 +246,21 @@ async fn a_ready_made_rule_is_switched_on_and_off_per_room() {
     assert!(config["triggers"][1]["value_template"].as_str().unwrap().ends_with("length == 0 }}"));
     let choose = &config["actions"][0]["choose"];
     // One route per light, and no plug.
-    assert_eq!(choose[0]["sequence"][0], json!({ "action": "homeassistant.turn_on", "target": { "entity_id": ["light.fan", "light.lamp"] } }));
-    assert_eq!(choose[1]["sequence"][0]["action"], "homeassistant.turn_off");
-    // Both only in the dark; lights it turned on go off whenever the room empties.
-    for c in choose.as_array().unwrap() {
-        assert_eq!(c["conditions"][1], json!({ "condition": "state", "entity_id": "sun.sun", "state": "below_horizon" }));
-    }
-    assert_eq!(choose[0]["sequence"][1]["wait_template"], config["triggers"][1]["value_template"]);
-    assert_eq!(choose[0]["sequence"][2], choose[1]["sequence"][0]);
-    assert_eq!(config["mode"], "parallel", "the wait must not block the next trigger");
+    assert_eq!(lights_of(&config), ["light.fan", "light.lamp"]);
+    // Only a light that is in the other state gets a command, and only once.
+    let step = |from: &str, service: &str| json!({
+        "if": [{ "condition": "state", "entity_id": "light.fan", "state": from }],
+        "then": [{ "action": format!("homeassistant.{service}"), "target": { "entity_id": "light.fan" } }],
+    });
+    assert_eq!(choose[0]["sequence"][0], step("off", "turn_on"));
+    assert_eq!(choose[1]["sequence"][0], step("on", "turn_off"));
+    assert_eq!(choose[0]["sequence"].as_array().unwrap().len(), 3, "two lights, then it waits");
+    // On only in the dark; off in the dark, or while the run that turned them on waits.
+    let night = json!({ "condition": "state", "entity_id": "sun.sun", "state": "below_horizon" });
+    assert_eq!(choose[0]["conditions"][1], night);
+    assert_eq!(choose[1]["conditions"][1]["conditions"][0], night);
+    assert!(choose[1]["conditions"][1]["conditions"][1]["value_template"].as_str().unwrap().contains("this.attributes.current"));
+    assert_eq!(config["mode"], "restart");
 
     // On here, off in the other room, and not among the other automations.
     ha.states.lock().unwrap().push(json!({ "entity_id": "automation.loft_lights", "state": "on", "attributes": { "id": LIGHTS_ID } }));
@@ -274,7 +290,7 @@ async fn a_ready_made_rule_follows_its_room() {
     // A light moves out, then the room gets another name.
     assert_eq!(call(&r, &token, "PATCH", "/v1/devices/1", json!({ "room_id": 2 })).await, StatusCode::OK);
     let config = ha.take(1).await.remove(0).1;
-    assert_eq!(config["actions"][0]["choose"][0]["sequence"][0]["target"]["entity_id"], json!(["light.fan"]));
+    assert_eq!(lights_of(&config), ["light.fan"]);
     assert_eq!(call(&r, &token, "PATCH", "/v1/rooms/1", json!({ "name": "View Room" })).await, StatusCode::OK);
     let config = ha.take(1).await.remove(0).1;
     assert_eq!(config["alias"], "View Room: lights follow people");
@@ -294,6 +310,32 @@ async fn a_ready_made_rule_follows_its_room() {
     assert_eq!(call(&r, &token, "POST", "/v1/rooms/2/merge", json!({ "from": 1 })).await, StatusCode::OK);
     let w = ha.take(2).await;
     assert_eq!(w[0].0, format!("{CONFIG}arbitrator_room_rule__lights_follow_2"));
-    assert_eq!(w[0].1["actions"][0]["choose"][0]["sequence"][0]["target"]["entity_id"], json!(["light.den", "light.lamp"]));
+    assert_eq!(lights_of(&w[0].1), ["light.den", "light.lamp"]);
     assert_eq!(w[1].0, format!("DELETE {CONFIG}{LIGHTS_ID}"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lights_are_put_in_and_taken_out_of_the_rule_one_by_one() {
+    let (r, app, ha, token) = setup();
+    add_devices(&app).await;
+    // A plug named after a light is one; any other plug has to be put in.
+    assert_eq!(call(&r, &token, "PATCH", "/v1/devices/3", json!({ "name": "Smart Light1 Socket" })).await, StatusCode::OK);
+    assert_eq!(call(&r, &token, "PUT", LIGHTS, json!({ "enabled": true })).await, StatusCode::NO_CONTENT);
+    assert_eq!(lights_of(&ha.take(1).await[0].1), ["light.fan", "light.lamp", "switch.plug"]);
+    let choose = |v: Value| json!({ "lights_follow": v });
+
+    assert_eq!(call(&r, &token, "PATCH", "/v1/devices/1", choose(json!(false))).await, StatusCode::OK);
+    assert_eq!(lights_of(&ha.take(1).await[0].1), ["light.fan", "switch.plug"]);
+    // The choice holds when a plug's name stops saying it is a light.
+    assert_eq!(call(&r, &token, "PATCH", "/v1/devices/3", choose(json!(true))).await, StatusCode::OK);
+    assert_eq!(call(&r, &token, "PATCH", "/v1/devices/3", json!({ "name": "Corner" })).await, StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(ha.writes.lock().unwrap().is_empty());
+    let list = automations(&r, &token).await;
+    let of = |id: i64| rule_of(&list, 1)["lights"].as_array().unwrap().iter().find(|l| l["device_id"] == id).unwrap()["included"].clone();
+    assert_eq!((of(1), of(2), of(3)), (json!(false), json!(true), json!(true)));
+
+    // Back to the default: out, now that its name says nothing.
+    assert_eq!(call(&r, &token, "PATCH", "/v1/devices/3", choose(Value::Null)).await, StatusCode::OK);
+    assert_eq!(lights_of(&ha.take(1).await[0].1), ["light.fan"]);
 }

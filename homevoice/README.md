@@ -17,7 +17,7 @@ the [main README](../README.md).
 | `evk/llm-setup.sh` | Builds and installs that app, puts the model in it, and starts it. Also `status`, `restart`, `stop`. |
 | `nanoc6-ble/` | BLE room scanner firmware for the M5Stack NanoC6. See its [README](nanoc6-ble/README.md). |
 | `pi-ble/` | The same scanner for a Raspberry Pi. See its [README](pi-ble/README.md). |
-| `home-assistant/arrive-leave.yaml` | Reference copy of the `homevoice_*` automations in Home Assistant. |
+| `home-assistant/arrive-leave.yaml` | The old `homevoice_*` automations, kept for reference. Arbitrator's rules replaced them. |
 | `tools/make-icon.py` | Regenerates the launcher icon and mic drawables from one set of shapes. |
 
 The Gradle files here build `evk/` only.
