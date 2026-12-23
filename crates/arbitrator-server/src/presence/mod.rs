@@ -22,6 +22,7 @@
 //! Only phone names are saved (the `phones` table). Rooms and last heard
 //! times are memory only, and reset on restart.
 
+pub mod trace;
 pub mod tracker;
 
 use std::{
@@ -29,7 +30,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arbitrator_api::{codes, PersonPresence, Presence, PresenceForget, PresenceName, PresenceRoom, RoomChange, ScannerReading, ScannerStatus};
+use arbitrator_api::{codes, PersonPresence, Presence, PresenceForget, PresenceMark, PresenceName, PresenceRoom, RoomChange, ScannerReading, ScannerStatus};
 use arbitrator_core::{home, phones};
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
@@ -57,6 +58,7 @@ const MAX_WATCH: Duration = Duration::from_secs(60);
 /// The engine plus what the HTTP side needs alongside it.
 pub struct PresenceState {
     pub tracker: tracker::Presence,
+    pub trace: trace::Trace,
     floors_loaded: Mutex<Option<Instant>>,
     /// Held while one change is written to Home Assistant, so two changes
     /// can't interleave there.
@@ -69,7 +71,7 @@ pub struct PresenceState {
 impl PresenceState {
     pub fn new(entity_id: String, phones: Vec<phones::Phone>) -> Self {
         let entity_id = if entity_id.trim().is_empty() { "sensor.homevoice_room".to_string() } else { entity_id };
-        PresenceState { tracker: tracker::Presence::new(entity_id, phones), floors_loaded: Mutex::new(None), ha_writes: Mutex::new(()), moves: watch::Sender::new(false) }
+        PresenceState { tracker: tracker::Presence::new(entity_id, phones), trace: Default::default(), floors_loaded: Mutex::new(None), ha_writes: Mutex::new(()), moves: watch::Sender::new(false) }
     }
 
     /// Answer every held `watch` request now, and any later one at once.
@@ -198,8 +200,25 @@ pub async fn post_room(State(app): State<Arc<App>>, body: Result<Json<PresenceRo
     };
     if upd.changed {
         tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, "presence: room set by hand");
+        app.presence.trace.add(json!({ "e": "room", "beacon": upd.beacon, "room": upd.room, "why": "by hand" }));
         announce(&app, upd);
     }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /v1/presence/mark {room}`: someone walked into `room` just now. It
+/// changes nothing; it puts the last and next 10 minutes in the log (see
+/// [trace]), to see how long presence took to notice. Answers `204`.
+pub async fn post_mark(State(app): State<Arc<App>>, body: Result<Json<PresenceMark>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    let room = req.room.trim();
+    if room.is_empty() || room.len() > 60 {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    app.presence.trace.mark(json!(app.presence.tracker.floors()), room);
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -264,7 +283,9 @@ pub async fn post_report(State(app): State<Arc<App>>, body: Result<Json<ScannerR
     if room.is_empty() || room.len() > 60 || req.beacon.trim().is_empty() || !sane(req.rssi) || !sane(req.offset) {
         return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
     }
+    let was = app.presence.tracker.announced_room(&req.beacon);
     let upd = app.presence.tracker.record_at(&req.beacon, room, req.rssi, req.offset, Instant::now());
+    app.presence.trace.add(json!({ "e": "report", "beacon": upd.beacon, "room": room, "rssi": req.rssi, "offset": req.offset, "was": was }));
     let resp = json!({
         "ok": true,
         "beacon": upd.beacon,
@@ -275,10 +296,15 @@ pub async fn post_report(State(app): State<Arc<App>>, body: Result<Json<ScannerR
     });
     if upd.changed {
         tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, why = %app.presence.tracker.why(&upd.beacon), "presence: room changed");
+        trace_room(&app, &upd);
         recheck_later(app.clone(), upd.beacon.clone());
         announce(&app, upd);
     }
     Json(resp).into_response()
+}
+
+fn trace_room(app: &App, upd: &Update) {
+    app.presence.trace.add(json!({ "e": "room", "beacon": upd.beacon, "room": upd.room, "why": app.presence.tracker.why(&upd.beacon) }));
 }
 
 /// After a room change, look again once [tracker::MIN_STAY] is over: a move
@@ -290,6 +316,7 @@ fn recheck_later(app: Arc<App>, beacon: String) {
             match app.presence.tracker.recheck_at(&beacon, Instant::now()) {
                 Some(upd) if upd.changed => {
                     tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, why = %app.presence.tracker.why(&upd.beacon), "presence: room changed");
+                    trace_room(&app, &upd);
                     announce(&app, upd);
                 }
                 _ => return,
@@ -321,6 +348,12 @@ pub struct PhoneMotion {
     /// the barometer.
     #[serde(default)]
     climb_m: Option<f64>,
+    /// For the log: what made the phone say so ("step"), and how old that
+    /// sensor reading was.
+    #[serde(default)]
+    why: Option<String>,
+    #[serde(default)]
+    lag_ms: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -359,9 +392,12 @@ pub async fn post_motion(State(app): State<Arc<App>>, body: Result<Json<PhoneMot
         return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
     }
     let now = Instant::now();
+    let beacon = tracker::norm_beacon(&req.beacon);
+    let why: Option<String> = req.why.map(|w| w.chars().take(40).collect());
     if app.presence.tracker.set_motion_at(&req.beacon, req.moving, req.climb_m, now) {
-        tracing::debug!(beacon = %tracker::norm_beacon(&req.beacon), moving = ?req.moving, climb_m = ?req.climb_m, "presence: motion");
+        tracing::info!(%beacon, moving = ?req.moving, climb_m = ?req.climb_m, ?why, lag_ms = ?req.lag_ms, "presence: motion");
     }
+    app.presence.trace.add(json!({ "e": "motion", "beacon": beacon, "moving": req.moving, "climb_m": req.climb_m, "why": why, "lag_ms": req.lag_ms }));
     if req.moving == Some(true) && app.presence.floors_due(now) {
         // A walk starts from the floors as they are in the database now.
         load_floors(&app).await;
@@ -458,7 +494,10 @@ fn push_to_ha(app: &Arc<App>, upd: Update) {
                 "occupants": occupants,
             }
         });
-        match crate::voice::ha(v, "POST", &format!("/api/states/{house}"), Some(&body)) {
+        let started = Instant::now();
+        let told = crate::voice::ha(v, "POST", &format!("/api/states/{house}"), Some(&body));
+        app.presence.trace.add(json!({ "e": "ha", "room": state, "ms": started.elapsed().as_millis() as u64 }));
+        match told {
             Ok((s, _)) if (200..300).contains(&s) => {}
             Ok((s, _)) => tracing::warn!(status = s, "presence: Home Assistant refused {house}"),
             Err(e) => tracing::warn!("presence: Home Assistant {house}: {e:#}"),

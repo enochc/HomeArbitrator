@@ -5,6 +5,37 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-23: Lights come on sooner, and walk tests that can be replayed
+
+On the evening of 2026-12-22 lights took a minute or so to follow a walk. The
+lights came on within 3 s of each room change; noticing the change was slow.
+
+- Two rooms on one floor: a few steps often don't register as walking, and a
+  phone that says it is still needed the new room 12 dB louder for 20 s. On the
+  same floor that is now 4 s, with a second report. Other floors keep 20 s and
+  60 s.
+- Stopping in a room: the room could no longer change once the phone said it
+  was still, but people stop just inside and the signal settles after that. The
+  room can now change for 60 s more, with the same small lead as while walking.
+  After that, or after "I'm here", a still phone keeps its room as before.
+- Stairs: the phone's barometer readings could arrive up to 60 s late, and a
+  room on another floor waits for the climb. The app now reads the barometer
+  live while walking, and in batches again when still.
+- The room left behind: its last loud reading counted for 30 s after it stopped
+  hearing the phone. While walking it now fades after 3 s.
+
+Walk test: the Debug tab has a button per scanner room. Tap it when walking in.
+`POST /v1/presence/mark` then logs the last and next 10 minutes as
+`presence_trace` lines: scanner reports, walking and climb (and how old those
+readings were), room changes, Home Assistant and lights. To see the delays, and
+what the current code does with the same walk:
+
+```bash
+cargo run -p arbitrator-server --example replay -- walk.log
+```
+
+Walking and still reports are now in the normal log too.
+
 ## 2026-12-22: Turning the beacon off takes you out of your room
 
 - Arbitrator keeps a quiet phone in its last room, which is right for one on a

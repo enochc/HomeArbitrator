@@ -176,6 +176,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/presence/motion", post(presence::post_motion))
         .route("/v1/presence/away", post(presence::post_away))
         .route("/v1/presence/off", post(presence::post_off))
+        .route("/v1/presence/mark", post(presence::post_mark))
         .merge(automations::routes())
         .merge(voice::routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));

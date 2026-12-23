@@ -354,6 +354,12 @@ pub struct PresenceRoom {
     pub room: String,
 }
 
+/// `POST /v1/presence/mark`: "I just walked into this room", for the log only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresenceMark {
+    pub room: String,
+}
+
 /// `POST /v1/presence/forget`: drop a phone from the People list, such as
 /// one from an old app install. A phone that is still around comes back the
 /// next time a scanner hears it.

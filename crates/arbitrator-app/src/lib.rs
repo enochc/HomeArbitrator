@@ -1528,6 +1528,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let worker = worker.clone();
         move |beacon, room| worker.send(Command::SetPresenceRoom { beacon: beacon.to_string(), room: room.to_string() })
     });
+    ui.on_mark_presence({
+        let worker = worker.clone();
+        move |room| worker.send(Command::MarkPresence { room: room.to_string() })
+    });
     ui.on_forget_person({
         let worker = worker.clone();
         move |beacon| worker.send(Command::ForgetPerson { beacon: beacon.to_string() })

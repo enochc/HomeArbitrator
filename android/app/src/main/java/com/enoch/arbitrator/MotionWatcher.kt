@@ -38,8 +38,10 @@ import kotlin.math.abs
  *
  * Phones with a barometer also report how far they have climbed since the walk
  * started ([StairTracker]), so the server knows whether the stairs were taken
- * and can rule out rooms on the wrong floor. The barometer samples once a
- * second in the sensor hub with batched delivery, so it doesn't wake the CPU;
+ * and can rule out rooms on the wrong floor. While still, the barometer samples
+ * once a second in the sensor hub with batched delivery, so it doesn't wake the
+ * CPU. During a walk it is read live ([liveListener]): a batch can come up to a
+ * minute late, and the room upstairs would wait for it;
  * an extra report goes out each time the climb changes by about a third of a storey.
  *
  * While walking, a short partial wake lock keeps the CPU awake so step events
@@ -82,8 +84,18 @@ class MotionWatcher(
             stairs.add(event.timestamp, event.values[0])
             if (!moving) return
             val climb = stairs.climbM() ?: return
-            if (abs(climb - (lastSentClimb ?: 0f)) >= CLIMB_REPORT_M) send(true)
+            if (abs(climb - (lastSentClimb ?: 0f)) >= CLIMB_REPORT_M) send(true, "climb", event.timestamp)
         }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    /**
+     * Registered without batching during a walk. The sensor hub then delivers
+     * every reading at once, to [pressureListener] too, which keeps its own
+     * registration (and the readings from before the walk). Nothing to do here.
+     */
+    private val liveListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {}
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
@@ -126,7 +138,7 @@ class MotionWatcher(
             // slowly", so let the server go by signal strength alone.
             Log.i(TAG, "no step detector (permission ${hasPermission(context)}); motion gate off")
             statusText = if (!hasPermission(context)) "Off (allow Physical activity)" else "Off (no step sensor)"
-            send(null)
+            send(null, "no step sensor")
             return
         }
         stepSensor = steps
@@ -140,7 +152,7 @@ class MotionWatcher(
         // Assume still until the first step: an idle phone must not flip rooms.
         moving = false
         statusText = "Still"
-        send(false)
+        send(false, "started")
         Log.i(
             TAG,
             "watching steps (${if (steps.isWakeUpSensor) "wake-up" else "normal"})" +
@@ -154,6 +166,7 @@ class MotionWatcher(
         running = false
         sensors?.unregisterListener(stepListener)
         sensors?.unregisterListener(pressureListener)
+        sensors?.unregisterListener(liveListener)
         stairs.endWalk()
         sigMotion?.let { sensors?.cancelTriggerSensor(sigListener, it) }
         stillJob?.cancel()
@@ -174,11 +187,14 @@ class MotionWatcher(
             Log.i(TAG, "moving ($source)")
             stairs.startWalk(eventNs)
             // Deliver the readings the hub batched while still: they hold the baseline.
-            if (barometer != null) sensors?.flush(pressureListener)
-            send(true)
+            barometer?.let {
+                sensors?.flush(pressureListener)
+                sensors?.registerListener(liveListener, it, LIVE_PERIOD_US, 0)
+            }
+            send(true, source, eventNs)
             onWalking(true)
         } else if (now - lastSentMs >= REPEAT_MOVING_MS) {
-            send(true)
+            send(true, "still walking", eventNs)
         }
         if (stillJob?.isActive != true) {
             stillJob = scope.launch(Dispatchers.Main) {
@@ -190,7 +206,8 @@ class MotionWatcher(
                 if (running && moving) {
                     moving = false
                     statusText = "Still"
-                    send(false)
+                    send(false, "no steps")
+                    sensors?.unregisterListener(liveListener)
                     Log.i(TAG, "still (climbed ${lastSentClimb ?: "?"} m)")
                     stairs.endWalk()
                     onWalking(false)
@@ -204,8 +221,12 @@ class MotionWatcher(
         wakeLock?.let { if (it.isHeld) runCatching { it.release() } }
     }
 
-    /** Send the latest state; a newer state cancels an older one still retrying. */
-    private fun send(state: Boolean?) {
+    /**
+     * Send the latest state; a newer state cancels an older one still retrying.
+     * [why] and the time of the sensor reading behind it ([eventNs]) go in the
+     * server's log, to see where time is lost.
+     */
+    private fun send(state: Boolean?, why: String, eventNs: Long = SystemClock.elapsedRealtimeNanos()) {
         lastSentMs = SystemClock.elapsedRealtime()
         val climb = if (state != null && barometer != null) stairs.climbM() else null
         lastSentClimb = climb
@@ -215,7 +236,7 @@ class MotionWatcher(
             val api = PresenceApi.from(context) ?: return@launch
             val beacon = BleBeacon.id(context)
             for (attempt in 0 until 3) {
-                val ok = runCatching { api.motion(beacon, state, climb) }
+                val ok = runCatching { api.motion(beacon, state, climb, why, (SystemClock.elapsedRealtimeNanos() - eventNs) / 1_000_000) }
                     .onFailure { Log.w(TAG, "motion report failed: ${it.message}") }
                     .isSuccess
                 if (ok) return@launch
@@ -237,6 +258,7 @@ class MotionWatcher(
         const val CLIMB_REPORT_M = 0.9f
         private const val BARO_PERIOD_US = 1_000_000
         private const val BARO_BATCH_US = 60_000_000
+        private const val LIVE_PERIOD_US = 250_000
 
         /** Live state for Settings: "Moving", "Still" or why it is off. */
         @Volatile

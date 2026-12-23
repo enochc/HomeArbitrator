@@ -150,7 +150,12 @@ async fn write(app: Arc<App>, mut rx: mpsc::Receiver<Push>) {
                         });
                     }
                 }
-                Push::Change(c) => by_source.entry(c.source).or_default().push((c.external_id, c.state)),
+                Push::Change(c) => {
+                    if c.external_id.starts_with("light.") || c.external_id.starts_with("switch.") {
+                        app.presence.trace.add(serde_json::json!({ "e": "light", "entity": c.external_id, "state": c.state.value }));
+                    }
+                    by_source.entry(c.source).or_default().push((c.external_id, c.state));
+                }
             }
         }
         for (source, changes) in by_source {

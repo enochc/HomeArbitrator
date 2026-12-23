@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
     ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Device,
-    DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceName,
+    DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceMark, PresenceName,
     PresenceRoom, Room, RoomPatch, RoomRulePatch,
 };
 
@@ -143,6 +143,12 @@ impl Client {
     /// `POST /v1/presence/room`: "this person is in this room".
     pub fn set_presence_room(&self, beacon: &str, room: &str) -> Result<(), ClientError> {
         self.send("POST", "/v1/presence/room", &PresenceRoom { beacon: beacon.into(), room: room.into() })?;
+        Ok(())
+    }
+
+    /// `POST /v1/presence/mark`: "I just walked in here", for the server's log.
+    pub fn mark_presence(&self, room: &str) -> Result<(), ClientError> {
+        self.send("POST", "/v1/presence/mark", &PresenceMark { room: room.into() })?;
         Ok(())
     }
 

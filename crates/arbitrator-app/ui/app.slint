@@ -296,6 +296,9 @@ component DebugPanel inherits VerticalLayout {
     callback poll-now();
     callback clear-log();
     callback set-filter(string);
+    callback mark(string);
+    // The walk test's last mark, so a tap shows.
+    property <string> marked;
     callback here(string, string);
     callback forget(string);
     callback rename(string, string);
@@ -398,6 +401,44 @@ component DebugPanel inherits VerticalLayout {
             label: @tr("Errors");
             value: root.poll-errors;
             value-color: root.poll-errors > 0 ? Theme.danger : Theme.muted;
+        }
+    }
+
+    // Walk test: says when someone really walked in, to compare with when
+    // presence noticed.
+    if root.scanners.length > 0: Rectangle {
+        background: Theme.surface;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.border;
+        height: walk-test.preferred-height;
+        walk-test := VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+            Text {
+                text: root.marked != "" ? @tr("Marked {}. Recording for 10 minutes.", root.marked)
+                    : @tr("Walk test: tap a room as you walk into it.");
+                color: root.marked != "" ? Theme.ok : Theme.text;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            // Two to a row: names have to fit a phone.
+            for row in Math.ceil(root.scanners.length / 2): HorizontalLayout {
+                spacing: 8px;
+                for col in 2: Rectangle {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    if row * 2 + col < root.scanners.length: ActionButton {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.scanners[row * 2 + col].room;
+                        clicked => {
+                            root.marked = self.text;
+                            root.mark(self.text);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1735,6 +1776,7 @@ export component AppWindow inherits Window {
     callback live-changed();
     callback poll-presence-now();
     callback clear-debug-log();
+    callback mark-presence(string);
     callback set-poll-interval(int);
     callback set-debug-filter(string);
     callback prefs-changed();
@@ -1956,6 +1998,7 @@ export component AppWindow inherits Window {
                 toggle-pause => { root.live-paused = !root.live-paused; }
                 poll-now => { root.poll-presence-now(); }
                 clear-log => { root.clear-debug-log(); }
+                mark(room) => { root.mark-presence(room); }
                 set-filter(f) => { root.set-debug-filter(f); }
                 here(beacon, room) => { root.set-presence-room(beacon, room); }
                 forget(beacon) => { root.forget-person(beacon); }

@@ -267,6 +267,8 @@ async fn scanners_place_phones_and_only_names_are_saved() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = post("/v1/presence/mark", serde_json::json!({ "room": "Office" })).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let res = post("/v1/presence/room", serde_json::json!({ "beacon": "1111-2222", "room": "Loft" })).await.unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let res = post("/v1/presence/name", serde_json::json!({ "beacon": "1111-2222", "name": "Dad" })).await.unwrap();
@@ -344,6 +346,7 @@ async fn presence_rejects_bad_reports() {
         ("/v1/presence/report", serde_json::json!({ "room": "Office", "beacon": "1-2", "rssi": 1e9 })),
         ("/v1/presence/register", serde_json::json!({ "beacon": " ", "person": "Enoch" })),
         ("/v1/presence/forget", serde_json::json!({ "beacon": "  " })),
+        ("/v1/presence/mark", serde_json::json!({ "room": " " })),
         ("/v1/presence/name", serde_json::json!({ "beacon": "1-2", "name": "x".repeat(41) })),
         ("/v1/presence/motion", serde_json::json!({ "beacon": "1-2", "moving": true, "climb_m": 500.0 })),
         ("/v1/presence/room", serde_json::json!({ "beacon": "1-2", "room": " " })),

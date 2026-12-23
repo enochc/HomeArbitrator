@@ -17,10 +17,14 @@ class PresenceApi(private val login: Login) {
     fun register(beacon: String, person: String) =
         post("/v1/presence/register", JSONObject().put("beacon", beacon).put("person", person))
 
-    /** Walking or still (null: can't tell), and metres climbed since the walk began. */
-    fun motion(beacon: String, moving: Boolean?, climbM: Float?) {
+    /**
+     * Walking or still (null: can't tell), and metres climbed since the walk
+     * began. [why] and [lagMs] (how old the sensor reading was) are for the log.
+     */
+    fun motion(beacon: String, moving: Boolean?, climbM: Float?, why: String, lagMs: Long) {
         val body = JSONObject().put("beacon", beacon).put("moving", moving ?: JSONObject.NULL)
         if (climbM != null) body.put("climb_m", climbM.toDouble())
+        body.put("why", why).put("lag_ms", lagMs)
         post("/v1/presence/motion", body)
     }
 
