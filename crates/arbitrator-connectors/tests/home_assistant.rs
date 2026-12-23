@@ -1,5 +1,7 @@
 //! The Home Assistant connector against a scripted fake of its websocket API.
 
+use std::time::Duration;
+
 use arbitrator_connectors::{
     home_assistant::{Config, HomeAssistant},
     Connector, ConnectorError, Push,
@@ -172,6 +174,71 @@ async fn subscribe_reports_kept_changes_until_the_connection_drops() {
     assert_eq!(t.entities[0].entity_id, "light.one", "busiest first");
     let skip = get("update.skip");
     assert_eq!((skip.received, skip.kept, skip.dropped), (1, 0, 1));
+}
+
+/// Accepts subscriptions and then says nothing by itself. The first
+/// `answered` pings of each connection get a pong and later ones silence,
+/// with the socket left open, like a server that lost power. Reports each
+/// command as (connection, type).
+async fn quiet_ha(answered: usize) -> (String, tokio::sync::mpsc::UnboundedReceiver<(usize, String)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut conn = 0;
+        while let Ok((sock, _)) = listener.accept().await {
+            conn += 1;
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+                ws.send(Message::text(json!({ "type": "auth_required" }).to_string())).await.unwrap();
+                let mut pings = 0;
+                while let Some(Ok(Message::Text(t))) = ws.next().await {
+                    let m: Value = serde_json::from_str(t.as_str()).unwrap();
+                    let kind = m["type"].as_str().unwrap().to_string();
+                    let reply = match kind.as_str() {
+                        "auth" => Some(json!({ "type": "auth_ok" })),
+                        "subscribe_events" => {
+                            Some(json!({ "id": m["id"], "type": "result", "success": true, "result": null }))
+                        }
+                        "ping" => {
+                            pings += 1;
+                            (pings <= answered).then(|| json!({ "id": m["id"], "type": "pong" }))
+                        }
+                        other => panic!("unexpected command {other}"),
+                    };
+                    let _ = tx.send((conn, kind));
+                    if let Some(r) = reply {
+                        ws.send(Message::text(r.to_string())).await.unwrap();
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://{addr}"), rx)
+}
+
+#[tokio::test]
+async fn a_silent_connection_is_pinged_then_given_up_and_can_be_reopened() {
+    let (url, mut seen) = quiet_ha(2).await;
+    let ha = connector(url, "good").with_quiet_check(Duration::from_millis(50), Duration::from_millis(500));
+    let push = ha.push().unwrap();
+    for conn in 1..=2 {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let err = tokio::time::timeout(Duration::from_secs(10), push.subscribe(tx))
+            .await
+            .expect("a dead connection must not hang")
+            .unwrap_err();
+        assert_eq!(err.code(), "source_unreachable");
+        assert_eq!(rx.try_recv().unwrap(), Push::Subscribed("ha_main".into()));
+        let mut kinds = Vec::new();
+        while let Ok((c, kind)) = seen.try_recv() {
+            assert_eq!(c, conn);
+            kinds.push(kind);
+        }
+        // Two answered pings keep it open; the third gets no answer.
+        assert_eq!(kinds, ["auth", "subscribe_events", "ping", "ping", "ping"]);
+    }
 }
 
 #[tokio::test]

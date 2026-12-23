@@ -14,7 +14,7 @@ boot, and it runs from any USB port.
 ## What it does
 
 - Passive BLE scan for the HomeVoice iBeacon (UUID `484f4d45-564f-4943-4500-000000000001`),
-  so any phone with HomeVoice and **Room presence beacon** on is picked up with no setup.
+  so any phone with the Arbitrator app and **Room presence beacon** on is picked up with no setup.
 - At most one report per phone per second, smoothed 50/50 between reports like the Pi.
 - Remembers at most 16 phones; the one heard longest ago makes room. Memory never grows.
 - Keeps its room, MeatHandler address, token, RSSI offset and Wi-Fi in flash. Change any of
@@ -78,7 +78,7 @@ From anywhere on the home network:
 ```
 
 Use the unit's IP if your router does not resolve the `nanoc6-xxxx` name. Use
-the room name you already use in HomeVoice. The change is saved on the board
+the room name you already use in Arbitrator. The change is saved on the board
 and applies from the next report. Within a few seconds of a phone being nearby
 the serial log shows `Presence report accepted: room="Family Room" ...`.
 

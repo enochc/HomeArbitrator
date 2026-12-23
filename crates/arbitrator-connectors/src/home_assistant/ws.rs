@@ -1,6 +1,8 @@
 //! A Home Assistant websocket session: connect, authenticate, send numbered
 //! requests, read their results, and read subscribed events.
 
+use std::{future::Future, time::Duration};
+
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -17,6 +19,14 @@ pub struct Session {
 
 fn unreachable(e: impl std::fmt::Display) -> ConnectorError {
     ConnectorError::Unreachable(e.to_string())
+}
+
+/// `f`, or [`ConnectorError::Unreachable`] if it takes longer than `limit`.
+pub async fn within<T>(
+    limit: Duration,
+    f: impl Future<Output = Result<T, ConnectorError>>,
+) -> Result<T, ConnectorError> {
+    tokio::time::timeout(limit, f).await.map_err(|_| unreachable("timed out"))?
 }
 
 impl Session {
@@ -60,13 +70,37 @@ impl Session {
 
     /// Wait for the next subscribed event message and its size in bytes.
     /// Results and pongs in between are skipped.
-    pub async fn next_event(&mut self) -> Result<(Value, usize), ConnectorError> {
+    ///
+    /// A server that loses power never closes the connection, so waiting
+    /// alone would last forever. After `quiet` with no message this sends one
+    /// ping, and gives up if nothing at all comes back within `answer`. While
+    /// events keep arriving, no ping is sent.
+    pub async fn next_event(&mut self, quiet: Duration, answer: Duration) -> Result<(Value, usize), ConnectorError> {
+        let mut pinged = false;
         loop {
-            let m = self.read_json().await?;
-            if m["type"] == "event" {
-                return Ok((m, self.last_len));
+            let wait = if pinged { answer } else { quiet };
+            match tokio::time::timeout(wait, self.read_json()).await {
+                Ok(m) => {
+                    let m = m?;
+                    pinged = false;
+                    if m["type"] == "event" {
+                        return Ok((m, self.last_len));
+                    }
+                }
+                Err(_) if pinged => return Err(unreachable("connection went quiet and a ping got no answer")),
+                Err(_) => {
+                    within(answer, self.ping()).await?;
+                    pinged = true;
+                }
             }
         }
+    }
+
+    /// Ask for a pong, without waiting for it.
+    async fn ping(&mut self) -> Result<(), ConnectorError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({ "id": id, "type": "ping" })).await
     }
 
     pub async fn close(mut self) {

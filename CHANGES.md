@@ -5,6 +5,17 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-22: Reconnect when Home Assistant goes down silently
+
+- When Home Assistant lost power or froze, its push connection was never
+  closed, so Arbitrator waited on it forever and needed a restart. After
+  5 minutes with no message the connector now sends one ping. No answer in
+  30 seconds ends the subscription, and the existing reconnect (2 s doubling
+  to 5 minutes) and refresh take over. A busy connection is never pinged
+  (`Session::next_event` in `home_assistant/ws.rs`).
+- Subscribing now has the same 30 second limit as connecting, so a server
+  that stalls right after login can't hang the push task either.
+
 ## 2026-12-22: Scanner rows stay in place
 
 - People view: each person's scanner rows were in the server's order,
@@ -12,6 +23,16 @@ why. For the overall design and current state, see
   by floor (top first), then room name, and so does the Scanners list. Rooms
   on no floor come after the floors, unknown names last
   (`view::scanner_order`).
+
+## 2026-12-22: Old HomeVoice phone app removed
+
+- `homevoice/app` (Kotlin/Compose) and `homevoice/tools/voice-test.sh` are gone;
+  the Arbitrator app replaced them. `homevoice/` keeps the EVK LLM app, the
+  NanoC6 and Pi scanners, and the reference copy of the `homevoice_*`
+  automations. The Gradle project there now builds `:evk` only.
+- MeatHandler (meatpi repo) dropped its own voice, facts, weather and
+  automation code. It only forwards `/v1/*` and passes the scanners'
+  `/api/voice/presence` reports on.
 
 ## 2026-12-21: Fixes from the review of recent changes
 

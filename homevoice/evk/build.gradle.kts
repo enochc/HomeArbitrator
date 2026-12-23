@@ -1,14 +1,16 @@
 // "HomeVoice LLM": runs llama-server on the NXP EVK as a foreground service
 // that starts at boot and restarts it if it stops. Installed on the EVK, not
 // the phone. See evk/llm-setup.sh.
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
 // Real addresses never go in the repo. They come from local.properties
-// (gitignored) or -P flags, e.g. homevoice.serverUrl=https://<host>:<port>.
-val localProps = java.util.Properties().apply {
+// (gitignored) or -P flags, e.g. homevoice.llmPort=<port>.
+val localProps = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 fun localSetting(key: String): String =

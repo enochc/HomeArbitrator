@@ -36,7 +36,7 @@ The database is the product: Home Assistant becomes one source feeding it, not t
 
 &#91;embedded content: Home Arbitrator architecture · clients, service, sources\]
 
-Every client goes through MeatHandler's TLS to Arbitrator, and Arbitrator alone talks to Home Assistant, the LLM and future sources. The BLE scanners and the old HomeVoice app still call MeatHandler's old routes, which it passes on.
+Every client goes through MeatHandler's TLS to Arbitrator, and Arbitrator alone talks to Home Assistant, the LLM and future sources. The BLE scanners still post to MeatHandler's old `/api/voice/presence` route, which it passes on.
 
 ## Arbitrator service
 
@@ -189,13 +189,11 @@ Notifications are not asked for; the beacon runs without them.
 
 ## Moving off MeatHandler
 
-The current HomeVoice app keeps working at every step, because MeatHandler forwards the old routes until the new app replaces it.
-
 1. **Done.** Run Arbitrator beside MeatHandler on loopback: Home Assistant connector, database, `GET /v1/home`.
 2. **Done.** Import `house-facts.md`, `answer-rules.json` and `voice-log.jsonl` into the database.
-3. **Done in Arbitrator.** Voice, house facts, weather, room presence, and structured Home Assistant-backed automations (`/v1/automations`) run in Arbitrator. MeatHandler still fronts `/api/voice` and presence routes so the old app and scanners see no change.
+3. **Done in Arbitrator.** Voice, house facts, weather, room presence, and structured Home Assistant-backed automations (`/v1/automations`) run in Arbitrator. MeatHandler still passes the scanners' `/api/voice/presence` reports on, so they need no change.
 4. **Done.** Ship the Slint app against `/v1`, on desktop and Android.
-5. **To do.** Recreate the 4 rules in Arbitrator, remove `homevoice_*` from Home Assistant, remove `automations.rs` (and later the voice modules) from MeatHandler in the `meatpi` repo, and retire the old HomeVoice app. MeatHandler keeps the car, WiCAN ingest, the Home Assistant proxy and its TLS front.
+5. **Done.** The old HomeVoice phone app is removed, and so are MeatHandler's own voice, weather, facts and automation modules in the `meatpi` repo. MeatHandler keeps the car, WiCAN ingest, the Home Assistant proxy, its TLS front and the scanners' route. **To do:** recreate the 4 `homevoice_*` rules in Arbitrator and remove them from Home Assistant.
 6. **To do.** Move to the NUC: copy the binary and `arbitrator.db`, point MeatHandler's upstream at the NUC.
 
 ## Milestones
@@ -212,7 +210,7 @@ Each milestone ends with something usable on its own.
 
 ## Decisions made
 
-- **Repo:** its own repo, `HomeArbitrator`, apart from the car code in `meatpi`. HomeVoice and the scanners live in it too.
+- **Repo:** its own repo, `HomeArbitrator`, apart from the car code in `meatpi`. The EVK LLM app and the scanners live in it too, under `homevoice/`.
 - **Live state:** subscribe to Home Assistant's `state_changed` push. It stays on the LAN and keeps the database current; the phone still only pulls.
 - **App shape:** Slint with a Kotlin shell on Android.
 - **Presence:** the BLE scanners report to Arbitrator (through MeatHandler's old route), not through Home Assistant. Arbitrator writes the result to Home Assistant.

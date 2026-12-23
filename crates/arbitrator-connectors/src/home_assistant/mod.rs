@@ -9,7 +9,9 @@
 //! `state_changed`. Home Assistant sends every entity's changes, so the
 //! connector drops other domains and changes to attributes Arbitrator does
 //! not keep before anything reaches the server. The server writes only
-//! entities it already knows; new devices still need a refresh.
+//! entities it already knows; new devices still need a refresh. If nothing
+//! arrives for [`QUIET`], one ping checks that Home Assistant is still there;
+//! no answer ends the subscription, and the server reconnects.
 
 mod map;
 mod ws;
@@ -30,6 +32,8 @@ pub use map::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the push connection may be silent before it is checked with a ping.
+const QUIET: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -58,6 +62,10 @@ pub struct HomeAssistant {
     /// Entities of ignored integrations, from the last discovery. Push drops
     /// their events before anything else looks at them.
     ignored: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Silence on the push connection before a ping, and how long the ping
+    /// may go unanswered.
+    quiet: Duration,
+    answer: Duration,
 }
 
 /// The entity and its kept state from one `state_changed` event, or `None`
@@ -82,7 +90,15 @@ impl HomeAssistant {
         if cfg.ignore_platforms.is_empty() {
             cfg.ignore_platforms = DEFAULT_IGNORE_PLATFORMS.iter().map(|s| s.to_string()).collect();
         }
-        Self { cfg, traffic, ignored: Default::default() }
+        Self { cfg, traffic, ignored: Default::default(), quiet: QUIET, answer: TIMEOUT }
+    }
+
+    /// Check a silent push connection after `quiet`, and give the ping
+    /// `answer` to be answered. For tests; the defaults suit a real home.
+    pub fn with_quiet_check(mut self, quiet: Duration, answer: Duration) -> Self {
+        self.quiet = quiet;
+        self.answer = answer;
+        self
     }
 
     fn ws_url(&self) -> String {
@@ -157,10 +173,12 @@ impl HomeAssistant {
     }
 
     async fn subscribe_inner(&self, tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
-        let mut s = tokio::time::timeout(TIMEOUT, ws::Session::connect(&self.ws_url(), &self.cfg.token))
-            .await
-            .map_err(|_| ConnectorError::Unreachable("timed out".into()))??;
-        s.request(json!({ "type": "subscribe_events", "event_type": "state_changed" })).await?;
+        let mut s = ws::within(TIMEOUT, async {
+            let mut s = ws::Session::connect(&self.ws_url(), &self.cfg.token).await?;
+            s.request(json!({ "type": "subscribe_events", "event_type": "state_changed" })).await?;
+            Ok(s)
+        })
+        .await?;
         if tx.send(Push::Subscribed(self.cfg.id.clone())).await.is_err() {
             return Ok(());
         }
@@ -168,7 +186,7 @@ impl HomeAssistant {
         // changes Arbitrator drops (media positions, pictures); those stop here.
         let mut last: HashMap<String, EntityState> = HashMap::new();
         loop {
-            let (event, bytes) = s.next_event().await?;
+            let (event, bytes) = s.next_event(self.quiet, self.answer).await?;
             let entity = event.pointer("/event/data/entity_id").and_then(Value::as_str);
             let ignored =
                 entity.is_some_and(|id| self.ignored.lock().unwrap_or_else(|p| p.into_inner()).contains(id));

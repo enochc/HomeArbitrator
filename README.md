@@ -6,73 +6,52 @@ that database from Home Assistant and future sources through connectors, and
 serves two clients: the voice LLM path and a Slint app for Android and
 desktop. The design and milestones are in [Home Arbitrator.md](Home%20Arbitrator.md).
 
-This repo also holds HomeVoice, the voice setup in use today, which the
-Arbitrator is gradually taking over from MeatHandler.
+`homevoice/` holds the EVK's LLM app and the room scanners, left from the
+first voice setup, HomeVoice. Its phone app has been replaced by the
+Arbitrator app and removed.
 
 ## The services
 
 | Service | Runs on | Lives in | Status |
 | --- | --- | --- | --- |
-| **Home Arbitrator** (`arbitrator`) | MeatHandler Pi, loopback only (`ARB_LISTEN`) | `crates/` here | Running. M1 and M2: Home Assistant sync, naming, facts, imports |
+| **Home Arbitrator** (`arbitrator`) | MeatHandler Pi, loopback only (`ARB_LISTEN`) | `crates/` here | Running. Home Assistant sync, naming, facts, voice, automations, room presence |
 | **Home Assistant** | its own box on the LAN | its own box | In use. Talks to Control4, Zigbee and Z-Wave |
-| **MeatHandler** | MeatHandler Pi | [meatpi](https://github.com/enochc/meatpi) `meathandler-server/` | In use. TLS front, today's voice route, car data |
+| **MeatHandler** | MeatHandler Pi | [meatpi](https://github.com/enochc/meatpi) `meathandler-server/` | In use. TLS front, Home Assistant proxy, car data |
 | **Voice LLM** (llama-server) | NXP EVK | `homevoice/evk/`, `scripts/llm-build.sh` | In use |
-| **HomeVoice app** | Android phone | `homevoice/app/` | In use. Push-to-talk, widget, room detection |
 | **BLE room scanners** | NanoC6 boards and Pi Zeros | `homevoice/nanoc6-ble/`, `homevoice/pi-ble/` | In use. Post sightings to MeatHandler, which passes them to Arbitrator |
-| **Arbitrator app** (Slint) | Desktop now, Android in M5 | `crates/arbitrator-app` | Desktop in M4: rooms, devices and controls |
+| **Arbitrator app** (Slint) | Desktop and Android | `crates/arbitrator-app`, `android/` | In use. Rooms, devices, controls, push-to-talk, widget, room presence |
 
-### How they connect today
-
-```
-HomeVoice app --HTTPS--> MeatHandler /api/voice ---> llama-server on the EVK
-                              |
-BLE scanners ---HTTP----> /api/voice/presence
-                              |
-                              +---> Home Assistant ---> Control4, Zigbee, Z-Wave
-```
-
-1. The phone turns speech into text with Android's recognizer and posts it,
-   with the room it detected from Wi-Fi, to MeatHandler's `/api/voice` over
-   HTTPS (MeatHandler's public port, with its No-IP certificate).
-2. MeatHandler answers clock, facts, weather and sun questions itself, matches
-   plain "turn on the porch light" phrases, then tries Home Assistant's Assist,
-   and only then asks the model on the EVK. The model replies with a single
-   action line held to a grammar built from Home Assistant's device list.
-3. MeatHandler turns the action into a Home Assistant service call and sends
-   back a short reply, which the phone speaks.
-4. The BLE scanners hear each phone's HomeVoice beacon and post room sightings
-   to MeatHandler, which publishes per-person room sensors to Home Assistant.
-5. MeatHandler also proxies Home Assistant on a second TLS port, so the Home
-   Assistant phone app works at home and away.
-
-### Where it is going
+### How they connect
 
 ```
-Slint app, HomeVoice --HTTPS--> MeatHandler --/v1/*--> Arbitrator (loopback)
-                                                                 |  SQLite: arbitrator.db
-                                                                 +--> Home Assistant (connector)
-                                                                 +--> llama-server on the EVK
-                                                                 +--> later: Bond, Z-Wave garage, BLE scanners
+Arbitrator app --HTTPS--> MeatHandler --/v1/*--> Arbitrator (loopback)
+Alexa relay ----HTTPS-------^   ^                    |  SQLite: arbitrator.db
+BLE scanners ---HTTP------------+                    +--> Home Assistant ---> Control4, Zigbee, Z-Wave
+             /api/voice/presence                     +--> llama-server on the EVK
+                                                     +--> later: Bond, Z-Wave garage
 ```
 
 - **Arbitrator** keeps its own database and its own names for devices and
-  rooms. Home Assistant becomes one source that feeds it. Each connector
+  rooms. Home Assistant is one source that feeds it. Each connector
   implements the `Connector` trait (`discover`, `execute`, optional
   `subscribe`), so a new source does not touch the core.
 - **Sync**: discovery runs once at start and on `POST /v1/refresh`. Between
   those, connectors that support push keep a subscription open, so state in
   the database stays current (Home Assistant pushes `state_changed`). Nothing
   polls, and the phone still only pulls.
-- **MeatHandler** keeps TLS and forwards `/v1/*` and the voice routes to
-  Arbitrator on localhost when `MH_ARBITRATOR_URL` is set, so there is no new
-  port forward and no second certificate, and the current app keeps working
-  unchanged.
-- **The voice pipeline** runs in Arbitrator (`/v1/voice`) and builds the
-  model's prompt and grammar from the database, using Arbitrator's device
-  names, aliases and rooms.
-- **The Slint app** replaces the HomeVoice screens in M4 (desktop) and M5
-  (Android, with a thin Kotlin shell for speech, Wi-Fi scans, BLE and the
-  widget).
+- **MeatHandler** keeps TLS and forwards `/v1/*` to Arbitrator on localhost
+  when `MH_ARBITRATOR_URL` is set, so there is no new port forward and no
+  second certificate. It also passes on the scanners' reports, and proxies
+  Home Assistant on a second TLS port, so the Home Assistant phone app works
+  at home and away.
+- **The voice pipeline** runs in Arbitrator (`/v1/voice`). It answers clock,
+  facts, weather and sun questions itself, matches plain "turn on the porch
+  light" phrases, tries Home Assistant's Assist when it is on, and only then
+  asks the model on the EVK, with a prompt and grammar built from the
+  database, using Arbitrator's device names, aliases and rooms.
+- **Room presence**: the BLE scanners hear each phone's beacon and report it.
+  Arbitrator works out the room and publishes per-person room sensors to Home
+  Assistant.
 - **Car and WiCAN data** stay in MeatHandler.
 
 ### Milestones
@@ -96,13 +75,11 @@ Slint app, HomeVoice --HTTPS--> MeatHandler --/v1/*--> Arbitrator (loopback)
 | `crates/arbitrator-app` | The Slint app for desktop and (M5) Android. See [The app](#the-app). |
 | `deploy/` | systemd unit and an example environment file for the Pi. |
 | `scripts/llm-build.sh` | Builds llama.cpp (llama-server, llama-bench) for the EVK or this machine and fetches the model. See [The voice LLM](#the-voice-llm). |
-| `homevoice/` | HomeVoice: the Android app, the EVK LLM app and the BLE scanners (Kotlin, Gradle, Python). See [homevoice/README.md](homevoice/README.md). |
+| `homevoice/` | The EVK LLM app and the BLE scanners (Kotlin, Rust, Python). See [homevoice/README.md](homevoice/README.md). |
 
-Voice and room presence run here now. Automations still run inside
-MeatHandler in the [meatpi](https://github.com/enochc/meatpi) repo.
-MeatHandler fronts Arbitrator with TLS and passes the scanners' and the old
-phone app's `/api/voice/presence` routes on to `/v1/presence/*`, so neither
-needed changing.
+Voice, automations and room presence run here. MeatHandler, in the
+[meatpi](https://github.com/enochc/meatpi) repo, fronts Arbitrator with TLS and
+passes the scanners' `/api/voice/presence` reports on to `/v1/presence/report`.
 
 ## Running it
 
@@ -177,10 +154,10 @@ the phone speaks.
 MeatHandler's `house-facts.md`, `answer-rules.json` and `voice-log.jsonl`
 (with its rotated files) are copied in with
 `scripts/arbitrator-deploy.sh --import`, or on the Pi with
-`arbitrator import facts|rules|voice-log <file|->`. Running it again is safe:
-facts and rules are replaced and voice log lines already imported are skipped.
-MeatHandler keeps writing its own files until it forwards voice here, so
-import again just before switching it over.
+`arbitrator import facts|rules|voice-log <file|->`. This was a one-time move:
+MeatHandler no longer writes these files, and importing again would replace
+the facts and rules here with its old ones (voice log lines already imported
+are skipped).
 
 Clients are managed from the command line on the Pi:
 `arbitrator client add <name>`, `arbitrator client list`,
@@ -203,7 +180,11 @@ implementing `PushSource` and returning it from `Connector::push`. Its
 `subscribe` sends `Push::Subscribed` and then one `Push::Change` per change. The
 server keeps each subscription open, reconnects with backoff (2 s doubling to
 5 minutes), writes changes in small batches, and refreshes after a reconnect
-to catch what it missed. Home Assistant's subscription is one more websocket
+to catch what it missed. A source that loses power never closes its
+connection, so after 5 minutes with no message the Home Assistant connector
+sends one ping, and if nothing comes back within 30 seconds it drops the
+connection and the server reconnects. While events keep arriving no ping is
+sent. Home Assistant's subscription is one more websocket
 with `subscribe_events` for `state_changed`; the connector drops other
 domains and changes to attributes Arbitrator does not keep before they reach
 the database. Push only updates entities Arbitrator already knows: a new
@@ -254,20 +235,13 @@ reuses MeatHandler's Home Assistant token (`MH_HA_TOKEN`) if there is one. It
 listens on the Pi's loopback only, so test it there:
 `ssh enoch@MeatHandler.local 'curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:<port>/v1/home'`. Keep the single quotes: without them ssh drops the inner quotes and curl hangs.
 
-### Switching voice over to Arbitrator
+### Connecting MeatHandler
 
-1. Deploy this build and import MeatHandler's latest facts, rules and voice
-   log: `scripts/arbitrator-deploy.sh --import`.
-2. Make a token for MeatHandler: `scripts/arbitrator-deploy.sh --token meathandler`.
-3. On the Pi, add to `/etc/meathandler/env` and restart MeatHandler (with the
-   meatpi build that has `arbitrator.rs`):
+1. Make a token for MeatHandler: `scripts/arbitrator-deploy.sh --token meathandler`.
+2. On the Pi, add to `/etc/meathandler/env` and restart MeatHandler:
    `MH_ARBITRATOR_URL=http://<ARB_LISTEN>` and `MH_ARBITRATOR_TOKEN=<that token>`.
-4. The phone app keeps working unchanged. Remove the two lines and restart
-   MeatHandler to go back.
 
-Arbitrator warms the LLM on its own (`ARB_LLM_WARM`). Until step 3,
-MeatHandler warms it too with its own prompt, so the first command after
-either one warms may be slow.
+Arbitrator warms the LLM on its own (`ARB_LLM_WARM`).
 
 ## The app
 
@@ -353,14 +327,13 @@ same screens as the desktop. Kotlin does only what needs Android:
   on home Wi-Fi, `MotionWatcher.kt` and `StairTracker.kt` report walking and
   stairs. They report to Arbitrator (`POST /v1/presence/register`, `/motion`,
   `/away`), which tracks rooms itself, so the phone needs only its Arbitrator
-  token. The beacon keeps the old app's UUID, so the scanners need
-  no change, but a new install has a new beacon id.
+  token. The beacon uses the HomeVoice UUID the scanners look
+  for, and each new install has a new beacon id.
 - `PttWidget.kt`: the home screen push-to-talk button. It opens the app
   listening and shows the last reply.
 
 Settings live in `settings.json` in the app's files folder, where the
-presence services will read them too. The old `homevoice/` app stays as it
-is until this one replaces it.
+presence services will read them too.
 
 Build and install from a Mac with Android Studio's SDK and NDK:
 

@@ -4,12 +4,11 @@
 # Assistant when you cross the edge of the "Home" zone. Setup steps are in
 # ../README.md under "Arriving and leaving".
 #
-# To install: HomeVoice > Settings > Home & Away > Install, which sends each
-# block to Home Assistant through MeatHandler. Each block keeps its "id", so
-# installing again replaces it rather than adding a copy; Home Assistant's own
-# automation editor works on them as usual. The "---" lines separate the blocks.
+# The old HomeVoice phone app installed these; this file is the reference copy.
+# New automations are made in the Arbitrator app, which can also switch off or
+# remove these. The "---" lines separate the blocks.
 #
-# By hand instead: Settings > Automations & scenes > Create automation > Create
+# To install one by hand: Settings > Automations & scenes > Create automation > Create
 # new automation, three-dot menu > Edit in YAML, paste ONE block, save.
 #
 # Replace before saving:
@@ -21,7 +20,7 @@
 # The garage door parts are commented out until the door is added. Opening is
 # a question on your phone, not automatic: a GPS glitch while you're away
 # shouldn't be able to open the house. Closing on the way out is automatic.
-# When turning them on, add the garage to the description too (HomeVoice shows it).
+# When turning them on, add the garage to the description too.
 
 ---
 id: homevoice_arriving_home

@@ -8,7 +8,7 @@
 # <address> is the unit's IP or hostname (nanoc6-xxxx, printed on the serial
 # log and shown in the router's client list). The new room is saved on the
 # board and used from the next report. Use the exact room name you use in
-# HomeVoice and Home Assistant (capitals and spaces matter).
+# Arbitrator and Home Assistant (capitals and spaces matter).
 set -euo pipefail
 cd "$(dirname "$0")"
 

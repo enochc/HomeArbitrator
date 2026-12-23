@@ -52,7 +52,8 @@ pub trait Connector: Send + Sync {
 pub trait PushSource: Send + Sync {
     /// Sends [`Push::Subscribed`] once the subscription is in place, then a
     /// [`Push::Change`] per state change, and runs until the connection
-    /// drops. The server reconnects with backoff.
+    /// drops. The server reconnects with backoff. It relies on this returning:
+    /// a source must notice a connection that died without closing.
     async fn subscribe(&self, tx: mpsc::Sender<Push>) -> Result<(), ConnectorError>;
     /// What the subscription has received so far, per entity.
     fn traffic(&self) -> SourceTraffic;
