@@ -286,6 +286,43 @@ async fn scanners_place_phones_and_only_names_are_saved() {
 }
 
 #[tokio::test]
+async fn a_watch_answers_when_the_room_changes() {
+    let (r, app, _, token) = setup();
+    let report = |room: &str| {
+        json_req("POST", "/v1/presence/report", &token, serde_json::json!({ "room": room, "beacon": "1111-2222", "rssi": -55.0 }))
+    };
+    let watch = |query: &str| {
+        let (r, rq) = (r.clone(), req("GET", &format!("/v1/presence/watch?{query}"), Some(&token)));
+        tokio::spawn(async move { body::<serde_json::Value>(r.oneshot(rq).await.unwrap()).await })
+    };
+    let soon = std::time::Duration::from_secs(5);
+
+    // Held while the room is the one the caller knows, answered on the change.
+    let held = watch("beacon=1111-2222&room=&wait_s=60");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!held.is_finished());
+    r.clone().oneshot(report("Office")).await.unwrap();
+    assert_eq!(tokio::time::timeout(soon, held).await.expect("answers at once").unwrap()["room"], "Office");
+
+    // A caller that is behind, or doesn't say what it knows, hears at once.
+    assert_eq!(tokio::time::timeout(soon, watch("beacon=1111-2222&room=Loft&wait_s=60")).await.unwrap().unwrap()["room"], "Office");
+    assert_eq!(tokio::time::timeout(soon, watch("beacon=1111-2222&wait_s=60")).await.unwrap().unwrap()["room"], "Office");
+
+    // No change: the same room again once the wait is over.
+    assert_eq!(watch("beacon=1111-2222&room=Office&wait_s=0").await.unwrap()["room"], "Office");
+
+    // A stopping server lets go of the held ones.
+    let held = watch("beacon=1111-2222&room=Office&wait_s=60");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!held.is_finished());
+    app.release_watchers();
+    assert_eq!(tokio::time::timeout(soon, held).await.expect("released").unwrap()["room"], "Office");
+
+    let res = r.oneshot(req("GET", "/v1/presence/watch?beacon=%20", Some(&token))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn saved_names_come_back_after_a_restart() {
     let conn = db::open_in_memory().unwrap();
     let token = clients::add_client(&conn, "test", 0).unwrap();

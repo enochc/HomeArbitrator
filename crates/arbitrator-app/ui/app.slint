@@ -1,11 +1,11 @@
 import { AboutSlint, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
-import { AutomationCardItem, AutomationEditorModal, AutomationsView, DraftListItem } from "automations.slint";
+import { AutomationCardItem, AutomationEditorModal, AutomationsView, DraftListItem, RoomRuleGroup, RoomRuleItem } from "automations.slint";
 import { ExchangeItem, MicButton, VoicePanel } from "voice.slint";
 import { Icons, VectorIcon } from "icons.slint";
 import { Theme } from "theme.slint";
 import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomChoiceItem, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomChoiceItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem }
+export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, ScannerItem, ScannerStatusItem }
 
 // "These two look like one device", with the answer buttons.
 // First "is it one thing?", then which name to keep.
@@ -1161,6 +1161,7 @@ component Settings inherits ScrollView {
     in property <bool> is-android;
     in-out property <bool> ble-beacon;
     in-out property <bool> ble-fast;
+    in-out property <bool> room-alerts;
     in-out property <string> home-ssid;
     in property <string> phone-status;
     // The server's answer gate: may the model answer any question?
@@ -1382,11 +1383,24 @@ component Settings inherits ScrollView {
                 if root.ble-beacon: SettingsDivider {}
                 if root.ble-beacon: SettingRow {
                     title: @tr("Faster room changes");
-                    note: @tr("Advertises more often. Uses a little more battery.");
+                    note: @tr("Advertises more often even when you're still. It always does while you walk.");
                     VerticalLayout {
                         alignment: center;
                         ToggleSwitch {
                             checked <=> root.ble-fast;
+                            active-color: Theme.accent;
+                            toggled => { root.prefs-changed(); }
+                        }
+                    }
+                }
+                if root.ble-beacon: SettingsDivider {}
+                if root.ble-beacon: SettingRow {
+                    title: @tr("Tell me when my room changes");
+                    note: @tr("A silent notification as you walk into a room.");
+                    VerticalLayout {
+                        alignment: center;
+                        ToggleSwitch {
+                            checked <=> root.room-alerts;
                             active-color: Theme.accent;
                             toggled => { root.prefs-changed(); }
                         }
@@ -1498,6 +1512,7 @@ export component AppWindow inherits Window {
     in property <bool> is-android;
     in-out property <bool> ble-beacon: true;
     in-out property <bool> ble-fast;
+    in-out property <bool> room-alerts;
     in-out property <string> home-ssid;
 
     // Push-to-talk.
@@ -1600,6 +1615,7 @@ export component AppWindow inherits Window {
     in property <[AutomationCardItem]> arbitrator-automations;
     in property <[AutomationCardItem]> legacy-automations;
     in property <[AutomationCardItem]> ha-automations;
+    in property <[RoomRuleGroup]> room-rules;
     in-out property <bool> auto-editor-open;
     in property <bool> auto-editor-editing;
     in-out property <string> auto-editor-error;
@@ -1652,6 +1668,7 @@ export component AppWindow inherits Window {
     callback delete-automation(string);
     callback toggle-automation(string, bool);
     callback run-automation(string);
+    callback set-room-rule(string, int, bool);
 
     // Phones and narrow windows get room chips, a stacked device list, and a
     // bottom navigation bar; wider windows get a room sidebar beside the grid.
@@ -1846,6 +1863,7 @@ export component AppWindow inherits Window {
                 is-android: root.is-android;
                 ble-beacon <=> root.ble-beacon;
                 ble-fast <=> root.ble-fast;
+                room-alerts <=> root.room-alerts;
                 home-ssid <=> root.home-ssid;
                 phone-status: root.phone-status;
                 gate-known: root.gate-known;
@@ -2052,6 +2070,8 @@ export component AppWindow inherits Window {
                     arbitrator-items: root.arbitrator-automations;
                     legacy-items: root.legacy-automations;
                     ha-items: root.ha-automations;
+                    room-rules: root.room-rules;
+                    set-room-rule(rule, room, on) => { root.set-room-rule(rule, room, on); }
                     open-new(t) => { root.open-new-automation(t); }
                     edit-item(id) => { root.open-edit-automation(id); }
                     remove-item(id) => { root.delete-automation(id); }
@@ -2215,6 +2235,8 @@ export component AppWindow inherits Window {
                         arbitrator-items: root.arbitrator-automations;
                         legacy-items: root.legacy-automations;
                         ha-items: root.ha-automations;
+                    room-rules: root.room-rules;
+                    set-room-rule(rule, room, on) => { root.set-room-rule(rule, room, on); }
                         open-new(t) => { root.open-new-automation(t); }
                         edit-item(id) => { root.open-edit-automation(id); }
                         remove-item(id) => { root.delete-automation(id); }

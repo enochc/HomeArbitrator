@@ -193,6 +193,7 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
         let app = app.clone();
         tokio::spawn(async move {
             app.refresh().await;
+            arbitrator_server::automations::room_rules::resync(&app).await;
         });
     }
     arbitrator_server::push::spawn(app.clone());
@@ -202,7 +203,14 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!(listen = %listen, "serving");
-    axum::serve(listener, router(app)).with_graceful_shutdown(shutdown()).await?;
+    let stop = {
+        let app = app.clone();
+        async move {
+            shutdown().await;
+            app.release_watchers();
+        }
+    };
+    axum::serve(listener, router(app)).with_graceful_shutdown(stop).await?;
     Ok(())
 }
 

@@ -117,6 +117,7 @@ ever read from the environment.
 | `POST /v1/duplicates/dismiss` | bearer | `{"a": 10, "b": 11}`: not the same, stop suggesting it |
 | `PATCH /v1/rooms/{id}` | bearer | Set `name`, `aliases`, `floor_id`, same rules |
 | `POST /v1/rooms/{id}/merge` | bearer | `{"from": 7}`: one room known by two names. `from`'s devices move into this room, its name and aliases become aliases here, it takes `from`'s floor if it had none, and `from` is deleted. Later syncs put anything still in `from`'s source area here. With layout write-back on, Home Assistant gets the same merge: devices and entities move to the kept area, the old name joins its aliases, and the old area is deleted. |
+| `PUT /v1/rooms/{id}/rules/{rule}` | bearer | `{"enabled": true}`: switch a ready-made rule on or off in one room. `lights_follow` turns the room's lights on when the first tracked person comes in and off when the last one leaves, from sunset to sunrise. `204`, or `422 no_lights`. `GET /v1/automations` lists every rule and room under `room_rules`. |
 | `POST /v1/floors` | bearer | Add a floor: `name`, optional `level` (0 ground, 1 up, -1 basement) and `house_id` |
 | `PATCH /v1/floors/{id}` | bearer | Set `name`, `level`, `height_m` (metres up to the next floor, for room presence). Values set here win over the source. |
 | `PATCH /v1/houses/{id}` | bearer | Rename a house |
@@ -129,6 +130,7 @@ ever read from the environment.
 | `POST /v1/presence/away` | bearer | `{"beacon": "..."}`: the phone left home Wi-Fi. `204` |
 | `POST /v1/presence/room` | bearer | `{"beacon": "...", "room": "..."}`: "I'm here", past what the scanners say. `204` |
 | `GET /v1/presence/phone` | bearer | `?beacon=...[&person=...]`: one phone's room and readings in MeatHandler's old shape, for the old phone app. |
+| `GET /v1/presence/watch` | bearer | `?beacon=...&room=...&wait_s=...`: held open until the phone's room is no longer `room` (empty: in no room), or for `wait_s` seconds (60 at most), then `{"room": "..."}` (`null`: in no room). Without `room` it answers at once. For a client that wants to know about a move as it happens. |
 | `POST /v1/presence/forget` | bearer | `{"beacon": "..."}`. Drops a phone from the presence list (name, room, recent moves), such as one left over from an old app install. A phone that is still around comes back the next time a scanner hears it. Its saved name goes too. `204` |
 | `POST /v1/presence/name` | bearer | `{"beacon": "...", "name": "..."}` (name up to 40 characters). Renames a phone by hand; the name sticks over the one the phone registers. An empty name hands naming back to the phone. Saved in the `phones` table, the only presence data kept on disk. `404` for an unknown phone, else `204` |
 | `POST /v1/voice` | bearer | `{"text": "...", "room": "...", "beacon": "..."}` (without a room, the room presence puts `beacon` in). Runs the voice pipeline and answers with what MeatHandler's `/api/voice` did: `heard`, `room`, `ok`, `say`, `can_refresh`, `source`, `action`, `entity_id`, `value`, `gate`, `ms` |
@@ -321,14 +323,21 @@ same screens as the desktop. Kotlin does only what needs Android:
   and the permission prompts. Rule: ask for a permission only when something
   in use needs it. The microphone is asked for on the first voice command,
   nearby devices and physical activity once the beacon is on and a server is
-  saved, location once a Home Wi-Fi name is set. Notifications are never asked
-  for: the beacon's service runs without them.
+  saved, location once a Home Wi-Fi name is set, notifications once "Tell me
+  when my room changes" is on. The beacon's service itself runs without them.
 - Room presence: `BleBeaconService.kt` advertises this phone's beacon while
   on home Wi-Fi, `MotionWatcher.kt` and `StairTracker.kt` report walking and
   stairs. They report to Arbitrator (`POST /v1/presence/register`, `/motion`,
   `/away`), which tracks rooms itself, so the phone needs only its Arbitrator
-  token. The beacon uses the HomeVoice UUID the scanners look
+  token. The beacon goes out once a second while the phone is still and ten
+  times a second while walking, so the scanners notice a move sooner. The
+  beacon uses the HomeVoice UUID the scanners look
   for, and each new install has a new beacon id.
+- `RoomWatcher.kt`: while walking (and 15 s after), holds one
+  `GET /v1/presence/watch` request open and shows a silent notification when
+  the room changes. An open app also refreshes who is where. It runs only with
+  the setting on or the app on screen, and sends nothing while the phone is
+  still.
 - `PttWidget.kt`: the home screen push-to-talk button. It opens the app
   listening and shows the last reply.
 

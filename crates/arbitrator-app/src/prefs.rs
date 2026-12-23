@@ -30,6 +30,8 @@ pub struct Prefs {
     pub ble_beacon: bool,
     /// Faster room changes (beacon advertises more often).
     pub ble_fast: bool,
+    /// Notify when this phone's room changes.
+    pub room_alerts: bool,
     /// Home Wi-Fi name; empty means any Wi-Fi.
     pub home_ssid: String,
 }
@@ -45,6 +47,7 @@ impl Default for Prefs {
             voice: String::new(),
             ble_beacon: true,
             ble_fast: false,
+            room_alerts: false,
             home_ssid: String::new(),
         }
     }

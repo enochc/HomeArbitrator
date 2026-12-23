@@ -361,6 +361,20 @@ impl Screen {
                 }
             }
         }
+        let rules = match (&self.automations, home) {
+            (Some(resp), Some(h)) => view::room_rule_groups(h, &resp.room_rules, self.presence.as_ref()),
+            _ => Vec::new(),
+        };
+        ui.set_room_rules(model(rules.into_iter().map(|(rule, rooms)| RoomRuleGroup {
+            rule: rule.into(),
+            rooms: model(rooms.into_iter().map(|r| RoomRuleItem {
+                room_id: r.room_id as i32,
+                room: r.room.into(),
+                controls: r.controls.into(),
+                enabled: r.enabled,
+                sensor: r.sensor,
+            })),
+        })));
         ui.set_automations_ha_configured(ha_configured);
         ui.set_automations_note(self.automations_note.as_str().into());
         ui.set_arbitrator_automations(model(arb.into_iter()));
@@ -1299,6 +1313,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let worker = worker.clone();
         move |id, enabled| worker.send(Command::SetAutomationEnabled { id: id.to_string(), enabled })
     });
+    ui.on_set_room_rule({
+        let worker = worker.clone();
+        move |rule, room, enabled| worker.send(Command::SetRoomRule { room: room as i64, rule: rule.to_string(), enabled })
+    });
     ui.on_run_automation({
         let worker = worker.clone();
         move |id| worker.send(Command::RunAutomation { id: id.to_string() })
@@ -1649,6 +1667,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 }
             });
         }));
+        // The phone heard its room changed: fetch who is where, once.
+        let ui_w = ui.as_weak();
+        android::set_room_sink(Box::new(move || {
+            let _ = ui_w.upgrade_in_event_loop(|ui| ui.invoke_poll_presence_now());
+        }));
     }
     ui.on_set_gate({
         let worker = worker.clone();
@@ -1702,6 +1725,7 @@ impl Talk {
         ui.set_reply_volume(p.reply_volume as f32);
         ui.set_ble_beacon(p.ble_beacon);
         ui.set_ble_fast(p.ble_fast);
+        ui.set_room_alerts(p.room_alerts);
         ui.set_home_ssid(p.home_ssid.as_str().into());
         ui.set_is_android(cfg!(target_os = "android"));
         ui.set_can_measure_height(altimeter::available());
@@ -1734,6 +1758,7 @@ impl Talk {
                 .unwrap_or_default(),
             ble_beacon: ui.get_ble_beacon(),
             ble_fast: ui.get_ble_fast(),
+            room_alerts: ui.get_room_alerts(),
             home_ssid: ui.get_home_ssid().trim().to_string(),
         };
         let mut p = self.prefs.borrow_mut();

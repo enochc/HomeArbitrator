@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use arbitrator_api::{
     AutomationAction, AutomationCondition, AutomationSpec, AutomationTrigger, Device, Duplicate, Entity, HaPerson,
-    Home, PersonPresence, Presence,
+    Home, PersonPresence, Presence, RoomRule,
 };
 use serde_json::Value;
 
@@ -1243,6 +1243,45 @@ pub fn automation_then_summary(spec: &AutomationSpec, home: &Home) -> String {
     spec.actions.iter().map(|a| format_action_label(a, home)).collect::<Vec<_>>().join(" -> ")
 }
 
+/// One room under a ready-made rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoomRuleRow {
+    pub room_id: i64,
+    pub room: String,
+    /// What the rule controls there, as one line; empty for nothing.
+    pub controls: String,
+    pub enabled: bool,
+    /// A room sensor has reported from here, so the rule can work.
+    pub sensor: bool,
+}
+
+/// The ready-made rules, each with its rooms in the order the home lists
+/// them (top floor first). A room without lights comes last in its rule.
+pub fn room_rule_groups(home: &Home, rules: &[RoomRule], presence: Option<&Presence>) -> Vec<(String, Vec<RoomRuleRow>)> {
+    let order: Vec<i64> = home.houses.iter().flat_map(|h| floors(home, h.id)).flat_map(|f| f.rooms).map(|r| r.id).collect();
+    let heard: Vec<i64> =
+        presence.iter().flat_map(|p| &p.scanners).filter_map(|s| home.room_named(&s.room)).map(|r| r.id).collect();
+    let mut out: Vec<(String, Vec<RoomRuleRow>)> = Vec::new();
+    for r in rules {
+        let Some(room) = home.rooms.iter().find(|x| x.id == r.room_id) else { continue };
+        let row = RoomRuleRow {
+            room_id: r.room_id,
+            room: room.name.clone(),
+            controls: r.controls.join(", "),
+            enabled: r.enabled,
+            sensor: heard.contains(&r.room_id),
+        };
+        match out.iter_mut().find(|(name, _)| *name == r.rule) {
+            Some((_, rows)) => rows.push(row),
+            None => out.push((r.rule.clone(), vec![row])),
+        }
+    }
+    for (_, rows) in &mut out {
+        rows.sort_by_key(|r| (r.controls.is_empty(), order.iter().position(|id| *id == r.room_id).unwrap_or(usize::MAX)));
+    }
+    out
+}
+
 /// Starter template for the new-automation wizard, including equivalents of
 /// the 4 legacy MeatHandler automations.
 pub fn automation_template(
@@ -1705,6 +1744,28 @@ mod tests {
         assert_eq!(person_room(&h, &presence, "Nobody"), None);
         assert_eq!(person_room(&h, &presence, ""), None);
         assert_eq!(person_room(&h, &presence, "   "), None);
+    }
+
+    #[test]
+    fn room_rules_list_rooms_like_the_home_with_the_useless_ones_last() {
+        let h = crate::sample::home();
+        let p = crate::sample::presence();
+        let id = |name: &str| h.room_named(name).unwrap().id;
+        let rule = |room: &str, controls: &[&str]| RoomRule {
+            rule: "lights_follow".into(),
+            room_id: id(room),
+            enabled: false,
+            controls: controls.iter().map(|c| c.to_string()).collect(),
+        };
+        let gone = RoomRule { rule: "lights_follow".into(), room_id: 999, enabled: true, controls: vec![] };
+        let rules = [gone, rule("Kitchen", &[]), rule("Living Room", &["Lamp", "Fan light"]), rule("Bedroom", &["Bedside"])];
+        let groups = room_rule_groups(&h, &rules, Some(&p));
+        assert_eq!(groups.len(), 1);
+        let rows = &groups[0].1;
+        assert_eq!(rows.iter().map(|r| r.room.as_str()).collect::<Vec<_>>(), ["Bedroom", "Living Room", "Kitchen"]);
+        assert_eq!(rows[1].controls, "Lamp, Fan light");
+        assert!(rows.iter().all(|r| r.sensor));
+        assert!(room_rule_groups(&h, &rules, None)[0].1.iter().all(|r| !r.sensor));
     }
 
     #[test]

@@ -73,6 +73,11 @@ impl App {
         self.voice.config()
     }
 
+    /// The server is stopping: answer the held presence watches now.
+    pub fn release_watchers(&self) {
+        self.presence.release_watchers();
+    }
+
     /// Run `f` against the database on a blocking thread.
     pub async fn db<T, F>(&self, f: F) -> anyhow::Result<T>
     where
@@ -162,6 +167,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/push/traffic", get(push::get_traffic))
         .route("/v1/presence", get(presence::get_presence))
         .route("/v1/presence/phone", get(presence::get_phone))
+        .route("/v1/presence/watch", get(presence::get_watch))
         .route("/v1/presence/report", post(presence::post_report))
         .route("/v1/presence/room", post(presence::post_room))
         .route("/v1/presence/forget", post(presence::post_forget))
@@ -241,7 +247,11 @@ async fn get_home(State(app): State<Arc<App>>, Query(q): Query<HomeQuery>, heade
 /// `POST /v1/refresh`. `409` with `refresh_busy` if one is already running.
 async fn post_refresh(State(app): State<Arc<App>>) -> Response {
     match app.refresh().await {
-        Some(report) => Json(report).into_response(),
+        Some(report) => {
+            // New, moved or removed lights change what the room rules control.
+            automations::room_rules::resync_soon(&app);
+            Json(report).into_response()
+        }
         None => error(StatusCode::CONFLICT, codes::REFRESH_BUSY),
     }
 }
@@ -419,6 +429,7 @@ async fn patch_device(
     match app.db(move |c| Ok(edit::patch_device(c, id, &p))).await {
         Ok(Ok(d)) => {
             layout::device_moved(&app, id, &sent).await;
+            automations::room_rules::resync_soon(&app);
             Json(d).into_response()
         }
         Ok(Err(e)) => edit_error(e),
@@ -439,6 +450,7 @@ async fn post_merge(
     match app.db(move |c| Ok(edit::merge_devices(c, id, req.from))).await {
         Ok(Ok(d)) => {
             tracing::info!(device = id, from = req.from, "merged devices");
+            automations::room_rules::resync_soon(&app);
             Json(d).into_response()
         }
         Ok(Err(e)) => edit_error(e),
@@ -483,6 +495,7 @@ async fn patch_room(
             layout::room_changed(&app, id, &sent).await;
             if sent.name.is_some() || sent.aliases.is_some() {
                 automations::room_changed(&app, id).await;
+                automations::room_rules::resync_soon(&app);
             }
             Json(r).into_response()
         }
@@ -516,10 +529,12 @@ async fn post_room_merge(
             tracing::info!(room = id, from, "merged rooms");
             layout::rooms_merged(&app, id, &into, &old, names).await;
             automations::room_changed(&app, id).await;
+            automations::room_rules::room_merged(&app, from, id).await;
             Json(r).into_response()
         }
         Ok(Ok((r, ..))) => {
             automations::room_changed(&app, id).await;
+            automations::room_rules::room_merged(&app, from, id).await;
             Json(r).into_response()
         }
         Ok(Err(e)) => edit_error(e),

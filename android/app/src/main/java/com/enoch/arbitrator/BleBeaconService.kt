@@ -196,24 +196,28 @@ class BleBeaconService : Service() {
     private var advertising = false
     /** startAdvertising was called and its callback hasn't answered yet. */
     private var starting = false
-    /** Power mode the current broadcast was started with (true = medium/balanced). */
-    private var advertisingFast = false
+    /** Advertise mode the current broadcast was started with. */
+    private var advertisingMode = AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
+    private var walking = false
     private var wasOnHomeWifi = false
     private var awayJob: Job? = null
     private var onWifi = false
     private var lastWifiInfo: WifiInfo? = null
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private var btReceiverRegistered = false
-    private val motion by lazy { MotionWatcher(this, scope) }
+    private val motion by lazy { MotionWatcher(this, scope, ::onWalking) }
+    private val rooms by lazy { RoomWatcher(this, scope) }
 
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
             advertising = true
             starting = false
             motion.start()
-            Log.i(TAG, "broadcasting ${BleBeacon.id(this@BleBeaconService)} (${if (advertisingFast) "medium" else "low"} power)")
+            Log.i(TAG, "broadcasting ${BleBeacon.id(this@BleBeaconService)} (mode $advertisingMode)")
             val ssidNote = currentSsid()?.let { " on $it" }.orEmpty()
             BleBeacon.statusText = "Broadcasting$ssidNote (${BleBeacon.id(this@BleBeaconService)})"
+            // Walking started or stopped while this one was starting.
+            matchMode()
         }
 
         override fun onStartFailure(errorCode: Int) {
@@ -266,11 +270,9 @@ class BleBeaconService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        // Settings changed the power mode: restart the broadcast with the new mode.
-        if ((advertising || starting) && advertisingFast != wantFast()) {
-            Log.i(TAG, "power mode changed; restarting broadcast")
-            stopAdvertising()
-        }
+        // Settings may have changed how often to broadcast, or turned on room notifications.
+        matchMode()
+        rooms.sync()
         // Re-register callback if permissions changed so Android 12+ delivers WifiInfo SSID.
         registerWifiWatch()
         // Physical activity permission may have just been granted.
@@ -285,6 +287,7 @@ class BleBeaconService : Service() {
         awayJob?.cancel()
         scope.cancel()
         stopAdvertising()
+        rooms.stop()
         unregisterWifiWatch()
         if (btReceiverRegistered) {
             runCatching { unregisterReceiver(btReceiver) }
@@ -391,7 +394,36 @@ class BleBeaconService : Service() {
         return ssidOf(wifi?.connectionInfo)
     }
 
-    private fun wantFast(): Boolean = AppSettings.load(this).bleFast
+    /**
+     * How often to broadcast. The scanners share their radio with Wi-Fi and
+     * listen a quarter of the time, so at one a second (low power) they catch
+     * a phone only every several seconds. That is plenty while it is still,
+     * when its room can't change; while walking, ten a second (low latency)
+     * lets them hear every second. Balanced is four a second. TX power is the
+     * same in all of them, so signal strengths stay comparable.
+     */
+    private fun wantMode(): Int = when {
+        walking -> AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
+        AppSettings.load(this).bleFast -> AdvertiseSettings.ADVERTISE_MODE_BALANCED
+        else -> AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
+    }
+
+    private fun onWalking(now: Boolean) {
+        walking = now
+        matchMode()
+        rooms.walking(now)
+    }
+
+    /** Restart a running broadcast if it should be faster or slower. The motion watch keeps going. */
+    @SuppressLint("MissingPermission")
+    private fun matchMode() {
+        if (!advertising || advertisingMode == wantMode()) return
+        runCatching { advertiser?.stopAdvertising(advertiseCallback) }
+        advertising = false
+        startBroadcast()
+        // Bluetooth just went off: nothing left to watch.
+        if (!starting) motion.stop()
+    }
 
     private fun configuredHomeSsids(): List<String> = AppSettings.load(this).homeSsids
 
@@ -451,20 +483,20 @@ class BleBeaconService : Service() {
             BleBeacon.statusText = "Broadcasting$ssidNote (${BleBeacon.id(this)})"
             return
         }
-        val adv = adapter.bluetoothLeAdvertiser
+        startBroadcast()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startBroadcast() {
+        val adv = getSystemService(BluetoothManager::class.java)?.adapter?.bluetoothLeAdvertiser
         if (adv == null) {
             BleBeacon.statusText = "Phone doesn't support BLE advertising"
             return
         }
         val (major, minor) = BleBeacon.majorMinor(this)
-        val fast = wantFast()
-        advertisingFast = fast
-        // Low power: ~1 s interval. Fast: ~250 ms (Android "balanced"). TX power stays medium
-        // so room signal strengths are comparable in either mode.
+        advertisingMode = wantMode()
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(
-                if (fast) AdvertiseSettings.ADVERTISE_MODE_BALANCED else AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
-            )
+            .setAdvertiseMode(advertisingMode)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
             .setConnectable(false)
             .setTimeout(0)

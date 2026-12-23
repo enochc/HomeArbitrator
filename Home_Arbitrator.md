@@ -118,8 +118,10 @@ The main routes; the README covers most of them in more detail:
 | `GET`, `PATCH /v1/voice/gate` | Read or switch the answer gate |
 | `GET`, `PUT /v1/facts` | House facts |
 | `GET /v1/presence` | Who is in which room, the scanners and recent moves |
+| `GET /v1/presence/watch` | Held open until one phone's room changes |
 | `POST /v1/presence/report`, `/register`, `/motion`, `/away`, `/room`, `/name`, `/forget` | Scanner sightings, and what phones and people report |
 | `POST /v1/alexa` | A private Alexa skill, "Alexa, tell Arbi to ...". Off unless set up; see [docs/alexa/README.md](docs/alexa/README.md) |
+| `PUT /v1/rooms/{id}/rules/{rule}` | Switch a ready-made rule on or off in one room (`lights_follow`: from sunset to sunrise, lights on when someone comes in, off when the last person leaves) |
 | `GET`, `POST /v1/automations`, `PUT`, `DELETE /v1/automations/{id}`, `POST /v1/automations/{id}/state`, `/run` | Structured When / If / Then automations compiled to Home Assistant (`arbitrator_*`), plus listing/removing legacy `homevoice_*` automations and toggling/running other HA automations |
 
 Not built yet: `GET /v1/events?since=` (activity feed).
@@ -131,7 +133,10 @@ Auth: one bearer token per client, stored hashed in `clients`, so a lost phone c
 BLE scanners (NanoC6 boards and Pi Zeros) hear each phone's beacon and post sightings, which MeatHandler passes to `/v1/presence/report`. Arbitrator picks the room and writes changes to Home Assistant as `sensor.homevoice_room_<person>`.
 
 - **A still phone keeps its room.** The phone reports when it starts and stops moving, so a noisy signal can't move it.
+- **A room is kept for at least 5 seconds.** Walking past or between two scanners can't flip rooms and their lights; a room still louder after that is taken right then.
 - **Floors need stairs.** The phone's barometer reports the climb; a walk without stairs stays on its floor, and one flight only reaches the next floor.
+- **The phone hears at once.** While its owner walks, the phone holds one request open (`GET /v1/presence/watch`) that answers when the room changes. No always-on connection and no Google push service: the room can't change while the phone is still, so nothing is open then.
+- **Faster beacon while walking.** Ten a second instead of one, because the scanners listen only a quarter of the time and otherwise took 5 to 15 seconds to notice a move.
 - **People can correct it.** "I'm here" in the app overrides the scanners, and phones can be renamed or removed.
 - **Voice uses it.** "Turn off the lights" acts on the speaker's room, looked up from the phone's beacon.
 
@@ -165,6 +170,7 @@ What Slint does not wrap is the Android platform work, so it is split like this:
 | Text to speech, reply volume | Kotlin shell |
 | Server address and token (Android Keystore) | Kotlin shell |
 | BLE beacon, motion and stairs | Kotlin shell, reported straight to Arbitrator |
+| Room change notification | Kotlin shell |
 | Home screen push-to-talk widget | Kotlin only (Android widgets can't be Slint) |
 
 On desktop the same Slint app runs with no shell. Talk uses Whisper on the computer (a one-time model download) and the system voice, or typed text. The token is kept in the OS keychain.
@@ -176,8 +182,9 @@ On desktop the same Slint app runs with no shell. Talk uses Whisper on the compu
 | Microphone | The app first listens | Voice commands |
 | Nearby devices, physical activity | The beacon is on and a server is saved | Broadcast the beacon, notice walking |
 | Location, then "All the time" | A Home Wi-Fi name is set | Android treats the Wi-Fi name as location. The app never looks up where the phone is |
+| Notifications | "Tell me when my room changes" is turned on | Show the new room |
 
-Notifications are not asked for; the beacon runs without them.
+The beacon itself runs without notifications.
 
 **Screens:** the home by floor and room with device controls (defaulting to your current presence room when placed, matched by your name in Settings), device and room editing, duplicates, Automations (structured When / If / Then cards, starter templates, legacy `homevoice_*` cleanup, and an editor wizard), People, Debug (live presence telemetry and event feed), Talk and Settings. Facts and Activity screens are not built yet. Data loads on open and on Refresh (and once after a voice command changes a device), using the ETag.
 

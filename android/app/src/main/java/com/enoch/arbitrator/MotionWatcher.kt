@@ -49,7 +49,12 @@ import kotlin.math.abs
  * All state is touched on the main thread: sensor callbacks arrive there, and
  * [start] and [stop] hop there from whatever thread calls them.
  */
-class MotionWatcher(private val context: Context, private val scope: CoroutineScope) {
+class MotionWatcher(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    /** Called on the main thread when walking starts and stops. */
+    private val onWalking: (Boolean) -> Unit,
+) {
     private val main = Handler(Looper.getMainLooper())
     private val sensors = context.getSystemService(SensorManager::class.java)
     private val power = context.getSystemService(PowerManager::class.java)
@@ -153,6 +158,7 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
         sigMotion?.let { sensors?.cancelTriggerSensor(sigListener, it) }
         stillJob?.cancel()
         releaseWakeLock()
+        if (moving) onWalking(false)
         moving = false
         statusText = "Off"
     }
@@ -170,6 +176,7 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
             // Deliver the readings the hub batched while still: they hold the baseline.
             if (barometer != null) sensors?.flush(pressureListener)
             send(true)
+            onWalking(true)
         } else if (now - lastSentMs >= REPEAT_MOVING_MS) {
             send(true)
         }
@@ -186,6 +193,7 @@ class MotionWatcher(private val context: Context, private val scope: CoroutineSc
                     send(false)
                     Log.i(TAG, "still (climbed ${lastSentClimb ?: "?"} m)")
                     stairs.endWalk()
+                    onWalking(false)
                 }
                 releaseWakeLock()
             }

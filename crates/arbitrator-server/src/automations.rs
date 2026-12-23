@@ -33,6 +33,8 @@ use serde_json::{json, Map, Value};
 
 use crate::{bad_body, error, internal, presence, voice, App};
 
+pub mod room_rules;
+
 pub const MANAGED_PREFIX: &str = "arbitrator_";
 pub const LEGACY_PREFIX: &str = "homevoice_";
 
@@ -48,6 +50,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/v1/automations/{id}", put(update).delete(remove))
         .route("/v1/automations/{id}/state", post(set_state))
         .route("/v1/automations/{id}/run", post(run_now))
+        .route("/v1/rooms/{id}/rules/{rule}", put(room_rules::put))
 }
 
 fn valid_slug_chars(rest: &str) -> bool {
@@ -829,10 +832,10 @@ async fn list(State(app): State<Arc<App>>) -> Response {
             let home = home::load_home(c, false)?;
             let saved = house::list_rules(c, house::AUTOMATION_KIND)?;
             let saved_phones = phones::list(c)?;
-            Ok((home, saved, saved_phones))
+            Ok((home, saved, saved_phones, room_rules::saved_ids(c)?))
         })
         .await;
-    let (home, saved_raw, saved_phones) = match db_data {
+    let (home, saved_raw, saved_phones, saved_room_rules) = match db_data {
         Ok(x) => x,
         Err(e) => return internal(e),
     };
@@ -873,7 +876,8 @@ async fn list(State(app): State<Arc<App>>) -> Response {
         Ok(x) => x,
         Err(e) => return internal(e),
     };
-    let live = if ha_states.is_empty() { db_states } else { ha_states };
+    let asked_ha = !ha_states.is_empty();
+    let live = if asked_ha { ha_states } else { db_states };
 
     let mut by_config_id: HashMap<String, &HaAutoState> = HashMap::new();
     for s in &live {
@@ -905,7 +909,7 @@ async fn list(State(app): State<Arc<App>>) -> Response {
 
     for st in &live {
         let id = st.config_id.clone().unwrap_or_else(|| st.entity_id.clone());
-        if seen_ids.contains(&id) {
+        if seen_ids.contains(&id) || room_rules::is_room_rule(&id) {
             continue;
         }
         let origin = if id.starts_with(LEGACY_PREFIX) {
@@ -930,7 +934,8 @@ async fn list(State(app): State<Arc<App>>) -> Response {
     }
 
     items.sort_by_key(|a| (origin_rank(&a.origin), a.name.to_lowercase()));
-    Json(AutomationsResponse { automations: items, ha_people, presence_people, ha_configured }).into_response()
+    let room_rules = room_rules::list(&home, &saved_room_rules, asked_ha.then_some(&by_config_id));
+    Json(AutomationsResponse { automations: items, ha_people, presence_people, ha_configured, room_rules }).into_response()
 }
 
 async fn save_impl(app: Arc<App>, id: Option<String>, spec: AutomationSpec) -> Response {

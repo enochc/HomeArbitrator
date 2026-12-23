@@ -355,5 +355,15 @@ pub fn automations() -> arbitrator_api::AutomationsResponse {
         ],
         presence_people: vec!["Alex".into(), "Sam".into()],
         ha_configured: true,
+        room_rules: home()
+            .rooms
+            .iter()
+            .map(|r| arbitrator_api::RoomRule {
+                rule: arbitrator_api::room_rules::LIGHTS_FOLLOW.into(),
+                room_id: r.id,
+                enabled: r.name == "Bedroom",
+                controls: home().devices.iter().filter(|d| d.room_id == Some(r.id) && d.kind == "light").map(|d| d.name.clone()).collect(),
+            })
+            .collect(),
     }
 }

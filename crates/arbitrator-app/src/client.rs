@@ -7,7 +7,7 @@ use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
     ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Device,
     DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceName,
-    PresenceRoom, Room, RoomPatch,
+    PresenceRoom, Room, RoomPatch, RoomRulePatch,
 };
 
 /// Why a request failed. `code` values are the server's machine codes
@@ -183,6 +183,12 @@ impl Client {
     /// `POST /v1/automations/{id}/state`: enable or disable an automation.
     pub fn set_automation_enabled(&self, id: &str, enabled: bool) -> Result<(), ClientError> {
         self.send("POST", &format!("/v1/automations/{id}/state"), &AutomationStatePatch { enabled })?;
+        Ok(())
+    }
+
+    /// `PUT /v1/rooms/{id}/rules/{rule}`: switch a ready-made rule on or off in a room.
+    pub fn set_room_rule(&self, room: i64, rule: &str, enabled: bool) -> Result<(), ClientError> {
+        self.send("PUT", &format!("/v1/rooms/{room}/rules/{rule}"), &RoomRulePatch { enabled })?;
         Ok(())
     }
 

@@ -144,7 +144,9 @@ async fn write(app: Arc<App>, mut rx: mpsc::Receiver<Push>) {
                         tokio::spawn(async move {
                             if app.refresh().await.is_none() {
                                 tracing::debug!("push: a refresh was already running");
+                                return;
                             }
+                            crate::automations::room_rules::resync(&app).await;
                         });
                     }
                 }

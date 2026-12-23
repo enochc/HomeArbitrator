@@ -230,6 +230,7 @@ async fn refresh(State(app): State<Arc<App>>) -> Response {
     if let Some(bad) = report.sources.iter().find(|s| !s.ok) {
         return error(StatusCode::BAD_GATEWAY, bad.error.as_deref().unwrap_or(codes::INTERNAL));
     }
+    crate::automations::room_rules::resync_soon(&app);
     let a = app.clone();
     let out = tokio::task::spawn_blocking(move || {
         let after = snapshot(&a.lock_db())?.entities;

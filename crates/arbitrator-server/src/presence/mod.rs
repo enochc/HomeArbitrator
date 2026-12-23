@@ -9,6 +9,8 @@
 //! - Phones register a name, and report motion, stairs and leaving home.
 //! - The app reads `GET /v1/presence` and corrects the room, renames or
 //!   forgets a phone.
+//! - A client that wants to know about a move at once holds
+//!   `GET /v1/presence/watch` open; it answers when the room changes.
 //! - Each room change is written to Home Assistant as
 //!   `sensor.homevoice_room_<person>` and the house-wide "Current Room"
 //!   sensor, for automations.
@@ -36,6 +38,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::watch;
 
 use self::tracker::{floors_from_home, person_entity_id, PhoneWrite, Update};
 use crate::{bad_body, error, App};
@@ -46,6 +49,9 @@ const FLOORS_EVERY: Duration = Duration::from_secs(10);
 /// How often to check Home Assistant's `person.*` states while someone may
 /// have left without their phone saying so.
 const AWAY_CHECK_EVERY: Duration = Duration::from_secs(30);
+/// How long `GET /v1/presence/watch` holds on without a change, at most.
+/// Below MeatHandler's own limit on a forwarded request.
+const MAX_WATCH: Duration = Duration::from_secs(60);
 
 /// The engine plus what the HTTP side needs alongside it.
 pub struct PresenceState {
@@ -54,12 +60,20 @@ pub struct PresenceState {
     /// Held while one change is written to Home Assistant, so two changes
     /// can't interleave there.
     ha_writes: Mutex<()>,
+    /// Bumped on every room change, to wake the held `watch` requests. `true`
+    /// once the server is stopping, so they answer instead of delaying it.
+    moves: watch::Sender<bool>,
 }
 
 impl PresenceState {
     pub fn new(entity_id: String, phones: Vec<phones::Phone>) -> Self {
         let entity_id = if entity_id.trim().is_empty() { "sensor.homevoice_room".to_string() } else { entity_id };
-        PresenceState { tracker: tracker::Presence::new(entity_id, phones), floors_loaded: Mutex::new(None), ha_writes: Mutex::new(()) }
+        PresenceState { tracker: tracker::Presence::new(entity_id, phones), floors_loaded: Mutex::new(None), ha_writes: Mutex::new(()), moves: watch::Sender::new(false) }
+    }
+
+    /// Answer every held `watch` request now, and any later one at once.
+    pub fn release_watchers(&self) {
+        self.moves.send_replace(true);
     }
 
     /// True (and marks the time) when the floors are due to be read again.
@@ -130,11 +144,41 @@ pub async fn get_phone(State(app): State<Arc<App>>, Query(q): Query<PhoneQuery>)
         if let Some(upd) = app.presence.tracker.register_person(b, p) {
             save_names(&app).await;
             if upd.room.is_some() && upd.person.is_some() {
-                push_to_ha(&app, upd);
+                announce(&app, upd);
             }
         }
     }
     Json(app.presence.tracker.snapshot(beacon)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WatchQuery {
+    beacon: String,
+    /// The room the caller last knew; empty for none. Left out: answer now.
+    #[serde(default)]
+    room: Option<String>,
+    #[serde(default)]
+    wait_s: u64,
+}
+
+/// `GET /v1/presence/watch?beacon=...&room=...&wait_s=...`: answers
+/// `{"room": ...}` as soon as the phone's room is not `room`, or after
+/// `wait_s` seconds with the room unchanged.
+pub async fn get_watch(State(app): State<Arc<App>>, Query(q): Query<WatchQuery>) -> Response {
+    if q.beacon.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    // Listen before the first look, so a change in between isn't missed.
+    let mut moves = app.presence.moves.subscribe();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(q.wait_s).min(MAX_WATCH);
+    loop {
+        let stopping = *moves.borrow_and_update();
+        let room = app.presence.tracker.announced_room(&q.beacon);
+        let moved = q.room.as_deref().is_none_or(|known| known.trim() != room.as_deref().unwrap_or(""));
+        if moved || stopping || !matches!(tokio::time::timeout_at(deadline, moves.changed()).await, Ok(Ok(()))) {
+            return Json(json!({ "room": room })).into_response();
+        }
+    }
 }
 
 /// `POST /v1/presence/room {beacon, room}`: "I'm here". Puts the person in
@@ -153,7 +197,7 @@ pub async fn post_room(State(app): State<Arc<App>>, body: Result<Json<PresenceRo
     };
     if upd.changed {
         tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, "presence: room set by hand");
-        push_to_ha(&app, upd);
+        announce(&app, upd);
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -230,9 +274,27 @@ pub async fn post_report(State(app): State<Arc<App>>, body: Result<Json<ScannerR
     });
     if upd.changed {
         tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, why = %app.presence.tracker.why(&upd.beacon), "presence: room changed");
-        push_to_ha(&app, upd);
+        recheck_later(app.clone(), upd.beacon.clone());
+        announce(&app, upd);
     }
     Json(resp).into_response()
+}
+
+/// After a room change, look again once [tracker::MIN_STAY] is over: a move
+/// it held back goes through then, even if no scanner reports again.
+fn recheck_later(app: Arc<App>, beacon: String) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(tracker::MIN_STAY + Duration::from_millis(50)).await;
+            match app.presence.tracker.recheck_at(&beacon, Instant::now()) {
+                Some(upd) if upd.changed => {
+                    tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, why = %app.presence.tracker.why(&upd.beacon), "presence: room changed");
+                    announce(&app, upd);
+                }
+                _ => return,
+            }
+        }
+    });
 }
 
 // ---------- The phone's own reports ----------
@@ -278,7 +340,7 @@ pub async fn post_register(State(app): State<Arc<App>>, body: Result<Json<PhoneR
     if let Some(upd) = app.presence.tracker.register_person(beacon, person) {
         save_names(&app).await;
         if upd.room.is_some() && upd.person.is_some() {
-            push_to_ha(&app, upd);
+            announce(&app, upd);
         }
     }
     StatusCode::NO_CONTENT.into_response()
@@ -318,12 +380,20 @@ pub async fn post_away(State(app): State<Arc<App>>, body: Result<Json<PhoneAway>
     let upd = app.presence.tracker.mark_away(&req.beacon);
     if upd.changed {
         tracing::info!(beacon = %upd.beacon, person = ?upd.person, "presence: left home Wi-Fi, away");
-        push_to_ha(&app, upd);
+        announce(&app, upd);
     }
     StatusCode::NO_CONTENT.into_response()
 }
 
-// ---------- Home Assistant ----------
+// ---------- Telling others ----------
+
+/// Pass a room change on: to whoever holds a `watch` request, then to Home
+/// Assistant.
+fn announce(app: &Arc<App>, upd: Update) {
+    // Wakes the watchers without touching the value.
+    app.presence.moves.send_modify(|_| {});
+    push_to_ha(app, upd);
+}
 
 /// Write a room change to Home Assistant: the house-wide "Current Room"
 /// sensor, then the person's own (when the phone has a name). Runs in the
@@ -332,7 +402,7 @@ pub async fn post_away(State(app): State<Arc<App>>, body: Result<Json<PhoneAway>
 /// The order matters. Automations trigger on the person's sensor and their
 /// "nobody is in the room" conditions read `occupants` on the house-wide one,
 /// so `occupants` has to be current before the trigger fires.
-pub fn push_to_ha(app: &Arc<App>, upd: Update) {
+fn push_to_ha(app: &Arc<App>, upd: Update) {
     if app.voice.config().ha.is_none() {
         return;
     }
@@ -428,7 +498,7 @@ pub fn spawn_away_check(app: Arc<App>) {
             let Some(states) = states else { continue };
             for upd in app.presence.tracker.apply_ha_states(&states, Instant::now()) {
                 tracing::info!(beacon = %upd.beacon, person = ?upd.person, "presence: Home Assistant says they left home, away");
-                push_to_ha(&app, upd);
+                announce(&app, upd);
             }
         }
     });

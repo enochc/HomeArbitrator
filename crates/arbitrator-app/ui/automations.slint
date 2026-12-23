@@ -15,6 +15,20 @@ export struct AutomationCardItem {
     last-triggered: string,
 }
 
+// One room under a ready-made rule.
+export struct RoomRuleItem {
+    room-id: int,
+    room: string,
+    controls: string, // names of its lights, "" for none
+    enabled: bool,
+    sensor: bool, // a room sensor has reported from here
+}
+
+export struct RoomRuleGroup {
+    rule: string, // "lights_follow"
+    rooms: [RoomRuleItem],
+}
+
 export struct DraftListItem {
     index: int,
     label: string,
@@ -252,6 +266,76 @@ component AutomationCard inherits Rectangle {
     }
 }
 
+// A ready-made rule with a switch for every room.
+component RoomRuleCard inherits Rectangle {
+    in property <RoomRuleGroup> group;
+    in property <bool> busy;
+    callback set(int, bool);
+
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    height: rule-col.preferred-height;
+
+    rule-col := VerticalLayout {
+        padding: 14px;
+        spacing: 4px;
+        Text {
+            text: root.group.rule == "lights_follow" ? @tr("Lights follow people") : root.group.rule;
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 700;
+            wrap: word-wrap;
+        }
+        if root.group.rule == "lights_follow": Text {
+            text: @tr("From sunset to sunrise, the room's lights turn on when someone comes in, and off when they leave and no one else is there. Only people whose phone Arbitrator tracks count.");
+            color: Theme.text-secondary;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        for r in root.group.rooms: HorizontalLayout {
+            padding-top: 8px;
+            spacing: 10px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 1px;
+                Text {
+                    text: r.room;
+                    color: r.controls != "" ? Theme.text : Theme.muted;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    text: r.controls != "" ? r.controls : @tr("No lights in this room");
+                    color: Theme.muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                if r.controls != "" && !r.sensor: Text {
+                    text: @tr("No room sensor heard here yet");
+                    color: Theme.active;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                ToggleSwitch {
+                    checked: r.enabled;
+                    controlled: true;
+                    enabled: !root.busy && (r.enabled || r.controls != "");
+                    active-color: Theme.accent;
+                    toggled(on) => { root.set(r.room-id, on); }
+                }
+            }
+        }
+    }
+}
+
 export component AutomationsView inherits VerticalLayout {
     in property <bool> narrow;
     in property <bool> busy;
@@ -260,7 +344,9 @@ export component AutomationsView inherits VerticalLayout {
     in property <[AutomationCardItem]> arbitrator-items;
     in property <[AutomationCardItem]> legacy-items;
     in property <[AutomationCardItem]> ha-items;
+    in property <[RoomRuleGroup]> room-rules;
 
+    callback set-room-rule(string, int, bool);
     callback open-new(string);
     callback edit-item(string);
     callback remove-item(string);
@@ -369,6 +455,21 @@ export component AutomationsView inherits VerticalLayout {
                     font-size: 12px;
                     wrap: word-wrap;
                     vertical-alignment: center;
+                }
+            }
+
+            if root.ha-configured && root.room-rules.length > 0: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: @tr("Ready-made rules");
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                }
+                for g in root.room-rules: RoomRuleCard {
+                    group: g;
+                    busy: root.busy;
+                    set(room, on) => { root.set-room-rule(g.rule, room, on); }
                 }
             }
 

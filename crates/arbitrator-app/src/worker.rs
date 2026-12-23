@@ -71,6 +71,8 @@ pub enum Command {
     DeleteAutomation { id: String },
     /// Enable or disable an automation in Home Assistant.
     SetAutomationEnabled { id: String, enabled: bool },
+    /// Switch a ready-made rule on or off in one room.
+    SetRoomRule { room: i64, rule: String, enabled: bool },
     /// Trigger an automation immediately in Home Assistant.
     RunAutomation { id: String },
 }
@@ -259,6 +261,12 @@ impl Worker {
                         },
                         Command::SetAutomationEnabled { id, enabled } => match &client {
                             Some(c) => c.set_automation_enabled(&id, enabled).map(|_| {
+                                emit_automations(c, &emit);
+                            }),
+                            None => Err(no_server()),
+                        },
+                        Command::SetRoomRule { room, rule, enabled } => match &client {
+                            Some(c) => c.set_room_rule(room, &rule, enabled).map(|_| {
                                 emit_automations(c, &emit);
                             }),
                             None => Err(no_server()),

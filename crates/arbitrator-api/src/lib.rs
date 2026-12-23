@@ -572,6 +572,35 @@ pub struct AutomationsResponse {
     pub presence_people: Vec<String>,
     #[serde(default)]
     pub ha_configured: bool,
+    /// Every ready-made rule for every room, on or off. Empty from a server
+    /// without them.
+    #[serde(default)]
+    pub room_rules: Vec<RoomRule>,
+}
+
+/// The ready-made rules a room can have. The app words them.
+pub mod room_rules {
+    /// After dark: lights on when the first person comes in, off when the
+    /// last one leaves.
+    pub const LIGHTS_FOLLOW: &str = "lights_follow";
+}
+
+/// One ready-made rule in one room.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomRule {
+    /// One of [`room_rules`].
+    pub rule: String,
+    pub room_id: i64,
+    pub enabled: bool,
+    /// Names of what it controls there. Empty: it can't be turned on.
+    #[serde(default)]
+    pub controls: Vec<String>,
+}
+
+/// `PUT /v1/rooms/{id}/rules/{rule}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomRulePatch {
+    pub enabled: bool,
 }
 
 /// `POST /v1/automations/{id}/state`.
@@ -630,6 +659,8 @@ pub mod codes {
     pub const PRESENCE_OFF: &str = "presence_off";
     /// Automation changes require Home Assistant REST access on the server.
     pub const AUTOMATIONS_OFF: &str = "automations_off";
+    /// A ready-made light rule for a room with no lights.
+    pub const NO_LIGHTS: &str = "no_lights";
     /// Attempted to combine two incompatible device kinds (e.g. an automation).
     pub const INCOMPATIBLE_DEVICES: &str = "incompatible_devices";
 }

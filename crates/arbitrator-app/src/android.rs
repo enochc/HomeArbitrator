@@ -28,6 +28,9 @@ type SpeechSink = Box<dyn Fn(SpeechEvent) + Send>;
 /// Where a widget tap goes while the app is open.
 static LISTEN: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 
+/// Where news of this phone's room change goes while the app is on screen.
+static ROOM: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
+
 /// Called by NativeActivity once the activity is up.
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
@@ -249,6 +252,11 @@ pub fn set_listen_sink(f: Box<dyn Fn() + Send>) {
     *LISTEN.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
 }
 
+/// What to do when this phone's room changes while the app is on screen.
+pub fn set_room_sink(f: Box<dyn Fn() + Send>) {
+    *ROOM.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
+}
+
 pub fn set_speech_sink(f: SpeechSink) {
     *SPEECH.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
 }
@@ -287,6 +295,14 @@ pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeSpeech<'l>(
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeVoicesReady<'l>(_env: JNIEnv<'l>, _class: JObject<'l>) {
     emit(SpeechEvent::VoicesReady);
+}
+
+/// This phone's room changed (`RoomWatcher.kt`), while the app is on screen.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeRoomChanged<'l>(_env: JNIEnv<'l>, _class: JObject<'l>) {
+    if let Some(f) = ROOM.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        f();
+    }
 }
 
 /// The widget was tapped while the app was already open.

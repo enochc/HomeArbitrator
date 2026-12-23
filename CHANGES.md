@@ -5,6 +5,50 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-22: Ready-made rules for any room
+
+- Automations now starts with a "Ready-made rules" list: one card per rule,
+  with a switch for every room. The first is "Lights follow people": the
+  room's lights turn on when someone comes in, and off when they leave and no
+  one else is there. All rooms start switched off.
+- It only works from sunset to sunrise. The one exception: lights it turned on
+  before sunrise still go off when the last person leaves after sunrise, so
+  they don't stay on all day. Someone already in a room at sunset gets no
+  light until the room has been empty and someone comes in again.
+- A rule that is on is one Home Assistant automation with a fixed id
+  (`arbitrator_room_rule__<rule>_<room id>`); switching it off deletes it. It
+  triggers on `occupants` of the "Current Room" sensor, so it works for
+  everyone Arbitrator tracks, not one named person.
+- It controls the room's `light` entities, one route per device, including a
+  fan's own light. Plugs don't count. When lights move, or a room is renamed
+  or merged, the automation is sent again (`room_rules::resync`), and only if
+  it came out different.
+- Rooms are compared by letters and digits only, so a scanner that says
+  "ViewRoom" matches "View Room".
+- New `PUT /v1/rooms/{id}/rules/{rule}`, and `room_rules` in
+  `GET /v1/automations`. To add a rule, see the top of
+  `automations/room_rules.rs`.
+
+## 2026-12-22: The phone shows a room change right away
+
+- Nothing told the phone about a room change: Arbitrator only wrote it to Home
+  Assistant, and the app read it every few seconds with People or Debug open.
+  New `GET /v1/presence/watch` holds a request until a phone's room changes
+  (60 s at most). A stopping server answers held requests so a restart isn't
+  delayed.
+- Settings > "Tell me when my room changes" (off by default) shows a silent
+  notification with the new room, and asks for the notification permission
+  only when turned on. `RoomWatcher.kt` holds the request only while walking
+  and 15 s after. With the app on screen the rooms refresh too.
+- The beacon now goes out ten times a second while walking. At once a second
+  the NanoC6 boards, which listen a quarter of the time, reported a phone only
+  every 5 to 10 seconds, and a move took up to 15 seconds to notice.
+- A room is kept for at least 5 seconds before the next change (`MIN_STAY` in
+  `presence/tracker.rs`), so a quick pass between two scanners can't flip rooms
+  or their lights. If the other room is still louder when that ends, the change
+  goes through then, with no new scanner report needed. "I'm here" and leaving
+  home are not held back.
+
 ## 2026-12-22: Reconnect when Home Assistant goes down silently
 
 - When Home Assistant lost power or froze, its push connection was never

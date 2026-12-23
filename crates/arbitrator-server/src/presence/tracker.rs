@@ -15,6 +15,10 @@
 //! While it is moving, the usual quick switch applies. A phone that never
 //! reports motion keeps the plain signal strength behaviour.
 //!
+//! Shortest stay: a room is kept for at least [MIN_STAY], so walking past or
+//! between two scanners can't flip rooms (and their lights) back and forth. A
+//! room that is still louder when that time is up is taken then.
+//!
 //! Floor gate: phones with a barometer also report how far they have climbed
 //! (`climb_m`) since they started walking. With each room's floor known (the
 //! rooms and floors in the database), a walking phone that hasn't taken the
@@ -63,6 +67,8 @@ const STALE_AFTER: Duration = Duration::from_secs(30);
 const HYSTERESIS_DB: f64 = 4.0;
 /// Challenger must stay ahead for at least this long before switching rooms.
 const HOLD_FOR: Duration = Duration::from_secs(2);
+/// A room is kept at least this long before the next change.
+pub const MIN_STAY: Duration = Duration::from_secs(5);
 /// Ignore ultra-faint readings below this (dBm).
 const MIN_RSSI: f64 = -96.0;
 /// Smoothing factor for per-room RSSI EWMA (0..1; higher reacts faster).
@@ -213,6 +219,8 @@ struct BeaconTracker {
     rooms: HashMap<String, RoomReading>,
     current: Option<String>,
     pending: Option<(String, Instant)>,
+    /// When `current` was last set (see [MIN_STAY]).
+    entered: Option<Instant>,
     last_any: Option<Instant>,
     /// `None` until the phone reports motion; then room changes need it moving.
     motion: Option<Motion>,
@@ -390,7 +398,6 @@ impl Presence {
         stat.beacon = b.clone();
         stat.rssi = adjusted;
         let tracker = st.beacons.entry(b.clone()).or_default();
-        let before = tracker.announced.clone();
         if adjusted >= MIN_RSSI {
             let entry = tracker.rooms.entry(room.to_string()).or_insert(RoomReading { rssi: adjusted, seen: now });
             if now.saturating_duration_since(entry.seen) > STALE_AFTER {
@@ -401,6 +408,21 @@ impl Presence {
             entry.seen = now;
             tracker.last_any = Some(now);
         }
+        Self::update(st, b, now)
+    }
+
+    /// Look at `beacon` again with no new report: a change [MIN_STAY] held
+    /// back may be due. `None` for an unknown phone.
+    pub fn recheck_at(&self, beacon: &str, now: Instant) -> Option<Update> {
+        let b = norm_beacon(beacon);
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.beacons.contains_key(&b).then(|| Self::update(&mut st, b, now))
+    }
+
+    /// Resolve `b`'s room and compare it with the one last announced.
+    fn update(st: &mut StateInner, b: String, now: Instant) -> Update {
+        let tracker = st.beacons.entry(b.clone()).or_default();
+        let before = tracker.announced.clone();
         let (resolved_room, _, scanners) = Self::resolve_beacon(tracker, &st.floors, now);
         tracker.announced = resolved_room.clone();
         let changed = resolved_room != before;
@@ -477,6 +499,7 @@ impl Presence {
         let left = st.beacons.get_mut(&b).and_then(|t| {
             t.pending = None;
             t.rooms.clear();
+            t.entered = None;
             let current = t.current.take();
             t.announced.take().or(current)
         });
@@ -767,7 +790,7 @@ impl Presence {
                             st.current = Some(room);
                             st.pending = None;
                             st.why = "much louder for a while";
-                            return Self::settle(st, prev, None, fresh);
+                            return Self::settle(st, prev, None, fresh, now);
                         }
                         Some((r, _)) if r == &room => {}
                         _ => st.overriding = Some((room, now)),
@@ -840,6 +863,7 @@ impl Presence {
         };
         // While unsure, a room that went quiet is only given up like a faint one.
         let quiet = st.unsure.then_some(MIN_RSSI);
+        let too_soon = st.entered.is_some_and(|t| now.saturating_duration_since(t) < MIN_STAY);
         match st.current.clone() {
             None => {
                 st.current = Some(best_room);
@@ -849,12 +873,13 @@ impl Presence {
                 st.pending = None;
             }
             Some(ref cur) => match candidates.get(cur).copied().or(quiet) {
+                None if too_soon => {}
                 None => {
                     st.current = Some(best_room);
                     st.pending = None;
                 }
                 Some(cur_rssi) if best_rssi >= cur_rssi + margin => match &st.pending {
-                    Some((p, since)) if p == &best_room && now.saturating_duration_since(*since) >= hold => {
+                    Some((p, since)) if p == &best_room && !too_soon && now.saturating_duration_since(*since) >= hold => {
                         st.current = Some(best_room);
                         st.pending = None;
                     }
@@ -872,7 +897,7 @@ impl Presence {
             (Some(a), Some(b)) => Some(storeys.between(a, b)),
             _ => None,
         };
-        Self::settle(st, prev, moved, fresh)
+        Self::settle(st, prev, moved, fresh, now)
     }
 
     /// After a room change, measure stairs from the new room's floor. The
@@ -884,8 +909,10 @@ impl Presence {
         prev: Option<String>,
         moved: Option<f64>,
         fresh: HashMap<String, f64>,
+        now: Instant,
     ) -> (Option<String>, bool, HashMap<String, f64>) {
         if st.current != prev {
+            st.entered = Some(now);
             st.overriding = None;
             if let Some(climb) = st.motion.and_then(|m| m.climb) {
                 st.climb_at_room = match moved {
@@ -909,6 +936,7 @@ impl Presence {
         let st = &mut *st;
         let t = st.beacons.entry(b.clone()).or_default();
         t.current = Some(room.to_string());
+        t.entered = Some(now);
         let before = t.announced.replace(room.to_string());
         t.pending = None;
         t.overriding = None;
@@ -1139,13 +1167,55 @@ mod tests {
         let at = |s: u64| t0 + Duration::from_secs(s);
         p.record_at("1111-2222", "Office", -58.0, 0.0, t0);
         p.record_at("1111-2222", "Kitchen", -40.0, 0.0, at(1));
-        // Another phone reports after the 2 s hold: this settles the move.
-        let other = p.record_at("3333-4444", "Den", -50.0, 0.0, at(4));
+        // Another phone reports after the shortest stay: this settles the move.
+        let other = p.record_at("3333-4444", "Den", -50.0, 0.0, at(5));
         assert_eq!(other.occupants.get("1111-2222").map(String::as_str), Some("Kitchen"));
-        let u = p.record_at("1111-2222", "Kitchen", -40.0, 0.0, at(5));
+        let u = p.record_at("1111-2222", "Kitchen", -40.0, 0.0, at(6));
         assert_eq!(u.room.as_deref(), Some("Kitchen"));
         assert!(u.changed, "the move was never announced");
-        assert!(!p.record_at("1111-2222", "Kitchen", -40.0, 0.0, at(6)).changed, "announced once");
+        assert!(!p.record_at("1111-2222", "Kitchen", -40.0, 0.0, at(7)).changed, "announced once");
+    }
+
+    /// Two bedrooms side by side: a room is kept for 5 s, then the one still
+    /// louder is taken without waiting for another report.
+    #[test]
+    fn a_room_is_kept_for_the_shortest_stay() {
+        let p = Presence::new_for_test();
+        let b = "1111-2222";
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        p.set_motion_at(b, Some(true), None, t0);
+        p.record_at(b, "View Room", -80.0, 0.0, t0);
+        p.record_at(b, "Master Bedroom", -50.0, 0.0, at(5_000));
+        assert!(p.record_at(b, "Master Bedroom", -50.0, 0.0, at(7_000)).changed, "in at 7 s");
+        // Straight back: louder for over 2 s, but only 4 s after the last change.
+        for ms in [7_500, 8_500, 9_500, 10_500, 11_000] {
+            let u = p.record_at(b, "View Room", -30.0, 0.0, at(ms));
+            assert_eq!(u.room.as_deref(), Some("Master Bedroom"));
+        }
+        assert!(!p.recheck_at(b, at(11_900)).unwrap().changed);
+        let u = p.recheck_at(b, at(12_000)).unwrap();
+        assert!(u.changed);
+        assert_eq!(u.room.as_deref(), Some("View Room"));
+        assert!(p.recheck_at("9999-9999", at(12_000)).is_none());
+    }
+
+    /// Heard briefly by the next room on the way past: no change at all.
+    #[test]
+    fn a_room_that_fades_during_the_stay_is_not_taken() {
+        let p = Presence::new_for_test();
+        let b = "1111-2222";
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        p.set_motion_at(b, Some(true), None, t0);
+        p.record_at(b, "Master Bedroom", -60.0, 0.0, t0);
+        p.record_at(b, "View Room", -50.0, 0.0, at(500));
+        p.record_at(b, "View Room", -50.0, 0.0, at(3_000));
+        for ms in [3_500, 4_000, 4_500] {
+            p.record_at(b, "Master Bedroom", -40.0, 0.0, at(ms));
+        }
+        let u = p.recheck_at(b, at(5_050)).unwrap();
+        assert_eq!((u.room.as_deref(), u.changed), (Some("Master Bedroom"), false));
     }
 
     #[test]
@@ -1412,13 +1482,13 @@ mod tests {
         p.record_at("1111-2222", "Loft", -60.0, 0.0, t0);
         p.set_motion_at("1111-2222", Some(true), None, t0);
         p.record_at("1111-2222", "Family Room", -45.0, 0.0, t0 + Duration::from_secs(1));
-        let u = p.record_at("1111-2222", "Family Room", -45.0, 0.0, t0 + Duration::from_secs(4));
+        let u = p.record_at("1111-2222", "Family Room", -45.0, 0.0, t0 + Duration::from_secs(5));
         assert_eq!(u.room.as_deref(), Some("Family Room"));
 
         p.record_at("3333-4444", "Loft", -60.0, 0.0, t0);
         p.set_motion_at("3333-4444", Some(true), Some(0.0), t0);
         p.record_at("3333-4444", "Garage", -45.0, 0.0, t0 + Duration::from_secs(1));
-        let u = p.record_at("3333-4444", "Garage", -45.0, 0.0, t0 + Duration::from_secs(4));
+        let u = p.record_at("3333-4444", "Garage", -45.0, 0.0, t0 + Duration::from_secs(5));
         assert_eq!(u.room.as_deref(), Some("Garage"));
     }
 

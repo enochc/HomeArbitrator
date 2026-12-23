@@ -49,6 +49,16 @@ class MainActivity : NativeActivity() {
         if (intent.action == ACTION_LISTEN) nativeListenRequested()
     }
 
+    override fun onStart() {
+        super.onStart()
+        RoomWatcher.setOnScreen(true)
+    }
+
+    override fun onStop() {
+        RoomWatcher.setOnScreen(false)
+        super.onStop()
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(askForPresence)
         floorMeter.cancel()
@@ -125,7 +135,8 @@ class MainActivity : NativeActivity() {
     // Each permission is asked for when something in use needs it, never
     // ahead of time: the microphone for the first voice command, nearby
     // devices and physical activity once the beacon is on and the app has a
-    // server, location once a Home Wi-Fi name is set.
+    // server, location once a Home Wi-Fi name is set, notifications once
+    // "Tell me when my room changes" is on.
 
     private fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
@@ -151,6 +162,7 @@ class MainActivity : NativeActivity() {
             add(Manifest.permission.ACCESS_FINE_LOCATION)
             add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
+        if (settings.roomAlerts && !RoomWatcher.mayNotify(this@MainActivity)) add(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     /**
@@ -188,6 +200,7 @@ class MainActivity : NativeActivity() {
         val missing = presencePermissions(settings).filterNot(::granted)
         if (Manifest.permission.BLUETOOTH_ADVERTISE in missing) add("nearby devices")
         if (Manifest.permission.ACTIVITY_RECOGNITION in missing) add("physical activity")
+        if (Manifest.permission.POST_NOTIFICATIONS in missing) add("notifications")
         if (Manifest.permission.ACCESS_FINE_LOCATION in missing) {
             add("location")
         } else if (settings.homeSsids.isNotEmpty() && !BleBeacon.hasBackgroundLocation(this@MainActivity)) {
@@ -257,6 +270,10 @@ class MainActivity : NativeActivity() {
 
         @JvmStatic
         external fun nativeVoicesReady()
+
+        /** This phone's room changed while the app was on screen. */
+        @JvmStatic
+        external fun nativeRoomChanged()
 
         /** The widget was tapped while the app was open. */
         @JvmStatic
