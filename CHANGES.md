@@ -5,6 +5,74 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-24: Home opens on your room, and everything else is one tab away
+
+Second part of making the app simpler. App only, no server change. Nothing was
+removed; some things moved.
+
+- Home opens on the room you're in when presence knows it (by "Your name" in
+  Settings), and on the list of all rooms otherwise: rooms by floor, who is
+  there, how many things are on. "All rooms" at the top left of a room, the
+  Home tab or Back goes to the list.
+- Home picks its view once per visit (`Screen::settle`), so walking to another
+  room never swaps the controls under a finger. While who is where is still on
+  its way it says "Finding your room...", for 1.5 s at most.
+- On the phone, coming back to the app after 30 seconds or more counts as
+  opening it: one refresh, and Home picks again. An older reading of who is
+  where is not trusted for this. New `nativeShown` call from `MainActivity`.
+  People and Room tracking stop refreshing while the app is off screen.
+- The home and who is where are fetched side by side, so Home knows your room
+  sooner.
+- A switch, slider or temperature shows what you asked for right away and
+  keeps it until the server answers (`Tile::ask`), then shows what the server
+  says. It used to jump back in between.
+- Leaving Talk while it listens turns the microphone off and drops what it
+  heard.
+- Three tabs on the phone: Home, Talk, More. More has People, Automations,
+  Devices, Settings and Room tracking (the page that was called Debug). A wide
+  window has the rooms, People, Automations, Set up and Talk in its sidebar.
+- New Devices page: Find new devices, look-alikes and hidden devices, which
+  were in Settings or in a banner above the tiles. In a room the look-alike
+  question is now one line under the devices.
+- Tiles are smaller: a light's colors and whites are behind the colored circle
+  next to its brightness, a lock's button is on the first line, and sensors are
+  plain lines after the tiles.
+- Automations are a page instead of a room in the list. The up and down arrows
+  for floors are gone from the sidebar; dragging floors in the room menu does
+  the same.
+- First run shows only the server and token.
+- In code: `ui/nav.slint` has the header, tabs, sidebar, room list and More
+  page, and one `page` property replaces the four "open" flags. `go-back()` in
+  `app.slint` still has the order for Back.
+
+## 2026-12-24: The Back button, and a slow device no longer locks the app
+
+First part of making the app simpler to use: fixes that keep every screen where
+it was. App only, no server change.
+
+- Android's Back button and the Esc key close whatever is on top, one layer at
+  a time (stairs height, floors, room menu, device menu, settings, talk, ...).
+  Back leaves the app only when nothing is open. `go-back()` in `app.slint` has
+  the order; a new page or dialog has to be added there and to `layers`.
+- Device actions run on a thread per device (`Actions` in `worker.rs`): in order
+  for one device, side by side for different ones. A device that is slow to
+  answer grays out only its own controls, and only after 150 ms, so a quick one
+  doesn't blink. Finished actions are numbered, and a home asked for before a
+  device's last action keeps that device as it is on screen, so a refresh can't
+  put the old state back.
+- Thermostat tile: the number between - and + is the temperature those buttons
+  set. The room's temperature is in the line under the name.
+- Larger text (12 px at least) and touch areas (44 px where there is room), and
+  names on icon buttons, switches and sliders for screen readers.
+- Problems are described in one plain sentence. The error code and what to
+  check on the server are behind "Details", and the message can be dismissed.
+  Replies on the Talk page keep their technical line behind "Details" too.
+- People: a new reading no longer closes the box a name is being typed in, times
+  aren't cut off, and the badge counts only phones heard in the last 10 minutes.
+- "Find new devices" moved from the Server card to a Devices card in Settings,
+  next to the hidden devices.
+- New `tests/screen.rs` drives the real window without a display.
+
 ## 2026-12-23: "Lights follow people" waits for a light that dropped out
 
 - The View Room's Smart Light1 is off the network for seconds to over a minute,

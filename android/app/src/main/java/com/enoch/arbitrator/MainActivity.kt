@@ -52,10 +52,12 @@ class MainActivity : NativeActivity() {
     override fun onStart() {
         super.onStart()
         RoomWatcher.setOnScreen(true)
+        nativeShown(true)
     }
 
     override fun onStop() {
         RoomWatcher.setOnScreen(false)
+        nativeShown(false)
         super.onStop()
     }
 
@@ -274,6 +276,10 @@ class MainActivity : NativeActivity() {
         /** This phone's room changed while the app was on screen. */
         @JvmStatic
         external fun nativeRoomChanged()
+
+        /** The app came on screen (true) or left it. */
+        @JvmStatic
+        external fun nativeShown(shown: Boolean)
 
         /** The widget was tapped while the app was open. */
         @JvmStatic

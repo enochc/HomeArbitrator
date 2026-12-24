@@ -9,9 +9,10 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use jni::objects::{JObject, JObjectArray, JString, JValue};
-use jni::sys::{jfloat, jint};
+use jni::sys::{jboolean, jfloat, jint};
 use jni::{JNIEnv, JavaVM};
 use slint::android::AndroidApp;
 
@@ -30,6 +31,12 @@ static LISTEN: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 
 /// Where news of this phone's room change goes while the app is on screen.
 static ROOM: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
+
+/// Where news of the app leaving the screen or being back goes, and since
+/// when it is away. Wall-clock time: the monotonic clock stops while the
+/// phone sleeps.
+static SHOWN: Mutex<Option<Box<dyn Fn(Option<Duration>) + Send>>> = Mutex::new(None);
+static LEFT: Mutex<Option<SystemTime>> = Mutex::new(None);
 
 /// Called by NativeActivity once the activity is up.
 #[unsafe(no_mangle)]
@@ -257,6 +264,12 @@ pub fn set_room_sink(f: Box<dyn Fn() + Send>) {
     *ROOM.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
 }
 
+/// What to do when the app leaves the screen (`None`) or is back, given how
+/// long it was away.
+pub fn set_shown_sink(f: Box<dyn Fn(Option<Duration>) + Send>) {
+    *SHOWN.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
+}
+
 pub fn set_speech_sink(f: SpeechSink) {
     *SPEECH.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
 }
@@ -302,6 +315,23 @@ pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeVoicesReady<
 pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeRoomChanged<'l>(_env: JNIEnv<'l>, _class: JObject<'l>) {
     if let Some(f) = ROOM.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
         f();
+    }
+}
+
+/// The app came on screen (`onStart`) or left it (`onStop`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeShown<'l>(_env: JNIEnv<'l>, _class: JObject<'l>, shown: jboolean) {
+    let mut left = LEFT.lock().unwrap_or_else(|p| p.into_inner());
+    let away = if shown == 0 {
+        *left = Some(SystemTime::now());
+        None
+    } else {
+        // The first time on screen isn't a return.
+        let Some(since) = left.take() else { return };
+        Some(since.elapsed().unwrap_or_default())
+    };
+    if let Some(f) = SHOWN.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        f(away);
     }
 }
 

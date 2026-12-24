@@ -1,11 +1,22 @@
 import { AboutSlint, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
 import { AutomationCardItem, AutomationEditorModal, AutomationsView, DraftListItem, RoomRuleGroup, RoomRuleItem, RuleLightItem } from "automations.slint";
-import { ExchangeItem, MicButton, VoicePanel } from "voice.slint";
+import { ExchangeItem, VoicePanel } from "voice.slint";
 import { Icons, VectorIcon } from "icons.slint";
+import { AskLine, BottomNav, MorePage, Page, PageHeader, RoomsList, Sidebar } from "nav.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChip, RoomChoiceItem, RoomItem, RoomRow, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
+import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChoiceItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, ScannerItem, ScannerStatusItem }
+export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, ScannerItem, ScannerStatusItem }
+
+// Two devices that look like one (view.rs DupView).
+struct LookAlikeItem {
+    keep: int,
+    keep-name: string,
+    from: int,
+    from-name: string,
+    // Parts of one fixture rather than the same thing twice.
+    parts: bool,
+}
 
 // "These two look like one device", with the answer buttons.
 // First "is it one thing?", then which name to keep.
@@ -30,7 +41,7 @@ component DuplicateBanner inherits Rectangle {
                 : root.parts ? @tr("“{}” and “{}” look like parts of one fixture, such as a fan and its light.", root.keep-name, root.from-name)
                 : @tr("“{}” and “{}” look like the same device reached two ways.", root.keep-name, root.from-name);
             color: Theme.text;
-            font-size: 13px;
+            font-size: 14px;
             wrap: word-wrap;
         }
         HorizontalLayout {
@@ -61,13 +72,70 @@ component DuplicateBanner inherits Rectangle {
     }
 }
 
+// What went wrong in one sentence; the codes and commands that help whoever
+// runs the server wait behind "Details".
+component ErrorBanner inherits Rectangle {
+    in property <string> code;
+    in property <string> detail;
+    callback dismiss();
+    property <string> hint: Labels.error-hint(root.code);
+    property <bool> open;
+    background: Theme.danger.with-alpha(0.16);
+    border-width: 1px;
+    border-color: Theme.danger.with-alpha(0.35);
+    height: banner.preferred-height;
+    banner := VerticalLayout {
+        padding-left: 16px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: Labels.error(root.code);
+                color: Theme.text;
+                font-size: 14px;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                ActionButton {
+                    text: root.open ? @tr("Hide") : @tr("Details");
+                    variant: "ghost";
+                    compact: true;
+                    clicked => { root.open = !root.open; }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: Icons.close;
+                    label: @tr("Dismiss");
+                    button-size: 34px;
+                    ghost: true;
+                    clicked => { root.dismiss(); }
+                }
+            }
+        }
+        if root.open: Text {
+            text: (root.hint != "" ? root.hint + "\n" : "") + root.code + (root.detail != "" ? ": " + root.detail : "");
+            color: Theme.text-secondary;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+    }
+}
+
 component FilterPill inherits Rectangle {
     in property <string> text;
     in property <bool> active;
     in property <bool> enabled: true;
     callback clicked();
-    height: 26px;
-    min-width: label.preferred-width + 18px;
+    height: 34px;
+    min-width: label.preferred-width + 22px;
     border-radius: self.height / 2;
     background: root.active ? Theme.accent.with-alpha(0.22)
         : touch.pressed ? Theme.border
@@ -79,7 +147,7 @@ component FilterPill inherits Rectangle {
     label := Text {
         text: root.text;
         color: root.active ? Theme.text : Theme.muted;
-        font-size: 12px;
+        font-size: 13px;
         font-weight: root.active ? 600 : 400;
         vertical-alignment: center;
         horizontal-alignment: center;
@@ -115,7 +183,7 @@ component ScannerStatusRow inherits Rectangle {
             Text {
                 text: sc.room;
                 color: sc.ago-s <= 60 ? Theme.text : Theme.muted;
-                font-size: 13px;
+                font-size: 14px;
                 font-weight: 600;
                 overflow: elide;
                 horizontal-stretch: 1;
@@ -124,13 +192,13 @@ component ScannerStatusRow inherits Rectangle {
             Text {
                 text: @tr("{} reports", sc.reports);
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: 13px;
                 vertical-alignment: center;
             }
             if sc.delta-reports > 0: Text {
                 text: @tr("(+{})", sc.delta-reports);
                 color: Theme.ok;
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 600;
                 vertical-alignment: center;
             }
@@ -139,7 +207,7 @@ component ScannerStatusRow inherits Rectangle {
                 horizontal-alignment: right;
                 text: Labels.ago(sc.ago-s);
                 color: sc.ago-s <= 15 ? Theme.ok : sc.ago-s <= 60 ? Theme.accent : Theme.muted;
-                font-size: 12px;
+                font-size: 13px;
                 vertical-alignment: center;
             }
         }
@@ -148,7 +216,7 @@ component ScannerStatusRow inherits Rectangle {
             Text {
                 text: @tr("Last heard {}", sc.who);
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: 13px;
                 overflow: elide;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
@@ -164,7 +232,7 @@ component ScannerStatusRow inherits Rectangle {
             Text {
                 text: sc.rssi-text != "" ? sc.rssi-text : @tr("{} dBm", sc.rssi);
                 color: sc.ago-s <= 30 ? Theme.text-secondary : Theme.muted;
-                font-size: 12px;
+                font-size: 13px;
                 min-width: 64px;
                 horizontal-alignment: right;
                 vertical-alignment: center;
@@ -173,7 +241,7 @@ component ScannerStatusRow inherits Rectangle {
         if !sc.known-room: Text {
             text: @tr("No room in the app is called “{}”.", sc.room);
             color: Theme.active;
-            font-size: 12px;
+            font-size: 13px;
             wrap: word-wrap;
         }
     }
@@ -198,7 +266,7 @@ component StatCard inherits Rectangle {
         Text {
             text: root.label;
             color: Theme.muted;
-            font-size: 11px;
+            font-size: 12px;
             overflow: elide;
         }
         Text {
@@ -240,7 +308,7 @@ component DebugEventRow inherits Rectangle {
                         : item.kind == "scanner" ? Theme.accent
                         : item.kind == "error" ? Theme.danger
                         : Theme.ok;
-                    font-size: 10px;
+                    font-size: 12px;
                     font-weight: 700;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -249,13 +317,13 @@ component DebugEventRow inherits Rectangle {
             Text {
                 text: item.stamp;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: 13px;
                 vertical-alignment: center;
             }
             Text {
                 text: item.summary;
                 color: Theme.text;
-                font-size: 13px;
+                font-size: 14px;
                 font-weight: 600;
                 wrap: word-wrap;
                 horizontal-stretch: 1;
@@ -265,7 +333,7 @@ component DebugEventRow inherits Rectangle {
         if item.detail != "": Text {
             text: item.detail;
             color: Theme.muted;
-            font-size: 12px;
+            font-size: 13px;
             wrap: word-wrap;
         }
     }
@@ -283,7 +351,6 @@ component DebugPanel inherits VerticalLayout {
     in property <int> last-latency-ms;
     in property <int> avg-latency-ms;
     in property <int> last-updated-s;
-    in property <int> people-count;
     in property <int> active-scanners-count;
     in property <string> presence-note;
     in property <string> debug-filter;
@@ -304,6 +371,7 @@ component DebugPanel inherits VerticalLayout {
     callback rename(string, string);
 
     padding: 14px;
+    padding-top: 0px;
     spacing: 10px;
 
     // Top live telemetry toolbar.
@@ -318,24 +386,27 @@ component DebugPanel inherits VerticalLayout {
             spacing: 8px;
             HorizontalLayout {
                 spacing: 8px;
-                Rectangle {
-                    width: 60px;
-                    height: 22px;
-                    border-radius: 11px;
-                    background: root.presence-note != "" ? Theme.danger.with-alpha(0.20)
-                        : root.live-active ? Theme.ok.with-alpha(0.20)
-                        : Theme.surface-alt;
-                    Text {
-                        text: root.presence-note != "" ? @tr("WARN")
-                            : root.live-active ? @tr("LIVE")
-                            : @tr("PAUSED");
-                        color: root.presence-note != "" ? Theme.danger
-                            : root.live-active ? Theme.ok
-                            : Theme.muted;
-                        font-size: 11px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 60px;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: root.presence-note != "" ? Theme.danger.with-alpha(0.20)
+                            : root.live-active ? Theme.ok.with-alpha(0.20)
+                            : Theme.surface-alt;
+                        Text {
+                            text: root.presence-note != "" ? @tr("WARN")
+                                : root.live-active ? @tr("LIVE")
+                                : @tr("PAUSED");
+                            color: root.presence-note != "" ? Theme.danger
+                                : root.live-active ? Theme.ok
+                                : Theme.muted;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
                 }
                 Text {
@@ -343,7 +414,7 @@ component DebugPanel inherits VerticalLayout {
                         ? @tr("{} polls · {} ms (avg {} ms) · {}s ago", root.poll-count, root.last-latency-ms, root.avg-latency-ms, root.last-updated-s)
                         : @tr("Waiting for first presence poll...");
                     color: Theme.text;
-                    font-size: 12px;
+                    font-size: 13px;
                     overflow: elide;
                     horizontal-stretch: 1;
                     vertical-alignment: center;
@@ -380,9 +451,10 @@ component DebugPanel inherits VerticalLayout {
         warn-txt := Text {
             x: 12px;
             width: parent.width - 24px;
-            text: Labels.presence-note(root.presence-note);
+            text: Labels.presence-note(root.presence-note)
+                + (Labels.error-hint(root.presence-note) != "" ? "\n" + Labels.error-hint(root.presence-note) : "");
             color: Theme.text;
-            font-size: 13px;
+            font-size: 14px;
             wrap: word-wrap;
             vertical-alignment: center;
         }
@@ -390,7 +462,7 @@ component DebugPanel inherits VerticalLayout {
 
     HorizontalLayout {
         spacing: 8px;
-        StatCard { label: @tr("Phones"); value: root.people-count; }
+        StatCard { label: @tr("Phones"); value: root.people.length; }
         StatCard {
             label: @tr("Active scanners");
             value: @tr("{}/{}", root.active-scanners-count, root.scanners.length);
@@ -419,7 +491,7 @@ component DebugPanel inherits VerticalLayout {
                 text: root.marked != "" ? @tr("Marked {}. Recording for 10 minutes.", root.marked)
                     : @tr("Walk test: tap a room as you walk into it.");
                 color: root.marked != "" ? Theme.ok : Theme.text;
-                font-size: 12px;
+                font-size: 13px;
                 wrap: word-wrap;
             }
             // Two to a row: names have to fit a phone.
@@ -454,7 +526,7 @@ component DebugPanel inherits VerticalLayout {
             VerticalLayout {
                 padding: 12px;
                 spacing: 8px;
-                Text { text: @tr("Scanners & Signal Margins"); color: Theme.text; font-size: 14px; font-weight: 600; }
+                Text { text: @tr("Scanners & Signal Margins"); color: Theme.text; font-size: 15px; font-weight: 600; }
                 ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
@@ -463,14 +535,14 @@ component DebugPanel inherits VerticalLayout {
                         if root.scanners.length == 0: Text {
                             text: @tr("No scanner has reported yet.");
                             color: Theme.muted;
-                            font-size: 13px;
+                            font-size: 14px;
                             wrap: word-wrap;
                         }
                         for sc in root.scanners: ScannerStatusRow { sc: sc; }
                         if root.people.length > 0: Text {
                             text: @tr("Phones");
                             color: Theme.text;
-                            font-size: 14px;
+                            font-size: 15px;
                             font-weight: 600;
                         }
                         for p in root.people: PersonCard {
@@ -498,7 +570,7 @@ component DebugPanel inherits VerticalLayout {
                     Text {
                         text: @tr("Live Presence Feed");
                         color: Theme.text;
-                        font-size: 14px;
+                        font-size: 15px;
                         font-weight: 600;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
@@ -516,7 +588,7 @@ component DebugPanel inherits VerticalLayout {
                         if root.events.length == 0: Text {
                             text: @tr("No events matching this filter yet.");
                             color: Theme.muted;
-                            font-size: 13px;
+                            font-size: 14px;
                             wrap: word-wrap;
                         }
                         for ev in root.events: DebugEventRow { item: ev; }
@@ -538,7 +610,7 @@ component DebugPanel inherits VerticalLayout {
             VerticalLayout {
                 padding: 10px;
                 spacing: 8px;
-                Text { text: @tr("Scanners & Signal Margins"); color: Theme.text; font-size: 14px; font-weight: 600; }
+                Text { text: @tr("Scanners & Signal Margins"); color: Theme.text; font-size: 15px; font-weight: 600; }
                 ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
@@ -570,7 +642,7 @@ component DebugPanel inherits VerticalLayout {
                     Text {
                         text: @tr("Feed");
                         color: Theme.text;
-                        font-size: 14px;
+                        font-size: 15px;
                         font-weight: 600;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
@@ -588,7 +660,7 @@ component DebugPanel inherits VerticalLayout {
                         if root.events.length == 0: Text {
                             text: @tr("No events matching this filter yet.");
                             color: Theme.muted;
-                            font-size: 13px;
+                            font-size: 14px;
                         }
                         for ev in root.events: DebugEventRow { item: ev; }
                     }
@@ -598,11 +670,10 @@ component DebugPanel inherits VerticalLayout {
     }
 }
 
-// Reusable "Who's where" body: full-bleed on phones, inside a modal on desktop.
+// Who is where, with every scanner's reading.
 component PeopleContent inherits VerticalLayout {
     in property <bool> narrow;
     in property <bool> busy;
-    in property <bool> show-header-actions: true;
     in property <bool> live-active;
     in property <bool> live-paused;
     in property <int> poll-interval-s;
@@ -614,8 +685,6 @@ component PeopleContent inherits VerticalLayout {
     in property <[ScannerStatusItem]> scanners;
     in property <[ChangeItem]> changes;
 
-    callback open-debug();
-    callback close();
     callback set-poll-interval(int);
     callback toggle-pause();
     callback poll-now();
@@ -623,32 +692,9 @@ component PeopleContent inherits VerticalLayout {
     callback forget(string);
     callback rename(string, string);
 
-    padding: root.narrow ? 14px : 18px;
+    padding: 14px;
+    padding-top: 0px;
     spacing: 10px;
-
-    HorizontalLayout {
-        spacing: 8px;
-        Text {
-            text: @tr("Who's where");
-            color: Theme.text;
-            font-size: 18px;
-            font-weight: 700;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-        if root.show-header-actions: ActionButton {
-            text: @tr("Debug");
-            icon: Icons.radar;
-            compact: true;
-            clicked => { root.open-debug(); }
-        }
-        if root.show-header-actions: IconButton {
-            icon: Icons.close;
-            button-size: 28px;
-            ghost: true;
-            clicked => { root.close(); }
-        }
-    }
 
     VerticalLayout {
         spacing: 6px;
@@ -672,7 +718,7 @@ component PeopleContent inherits VerticalLayout {
                         : @tr("Live ({}s) · polling...", root.poll-interval-s))
                     : @tr("Paused");
                 color: root.live-active ? Theme.text-secondary : Theme.muted;
-                font-size: 12px;
+                font-size: 13px;
                 overflow: elide;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
@@ -706,7 +752,7 @@ component PeopleContent inherits VerticalLayout {
             width: parent.width - 20px;
             text: Labels.presence-note(root.presence-note);
             color: Theme.text;
-            font-size: 12px;
+            font-size: 13px;
             wrap: word-wrap;
             vertical-alignment: center;
         }
@@ -715,14 +761,14 @@ component PeopleContent inherits VerticalLayout {
     if root.presence-note == "" && root.people.length == 0: Text {
         text: @tr("No phones tracked yet. A phone shows up once a room scanner hears its HomeVoice beacon.");
         color: Theme.muted;
-        font-size: 13px;
+        font-size: 14px;
         wrap: word-wrap;
     }
 
     if root.people.length > 0: Text {
         text: @tr("Signal is in dBm: closer to 0 is nearer. Grey readings are too old to count.");
         color: Theme.muted;
-        font-size: 12px;
+        font-size: 13px;
         wrap: word-wrap;
     }
 
@@ -743,7 +789,7 @@ component PeopleContent inherits VerticalLayout {
             if root.presence-note == "" || root.scanners.length > 0: Text {
                 text: @tr("Scanners");
                 color: Theme.text;
-                font-size: 14px;
+                font-size: 15px;
                 font-weight: 600;
             }
             if root.presence-note == "" || root.scanners.length > 0: Text {
@@ -751,14 +797,14 @@ component PeopleContent inherits VerticalLayout {
                     ? @tr("No scanner has reported since the server started. A scanner reports only while it hears a HomeVoice phone.")
                     : @tr("A scanner missing here has not reported since the server started.");
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: 13px;
                 wrap: word-wrap;
             }
             for sc in root.scanners: ScannerStatusRow { sc: sc; }
             if root.changes.length > 0: Text {
                 text: @tr("Recent moves");
                 color: Theme.text;
-                font-size: 14px;
+                font-size: 15px;
                 font-weight: 600;
             }
             for c in root.changes: HorizontalLayout {
@@ -768,364 +814,15 @@ component PeopleContent inherits VerticalLayout {
                         : c.from == "" ? @tr("{} entered {}", c.who, c.to)
                         : @tr("{}: {} → {}", c.who, c.from, c.to);
                     color: Theme.text;
-                    font-size: 13px;
+                    font-size: 14px;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
                 Text {
                     text: Labels.ago(c.ago-s);
                     color: Theme.muted;
-                    font-size: 12px;
+                    font-size: 13px;
                 }
-            }
-        }
-    }
-}
-
-component NavTab inherits Rectangle {
-    in property <string> label;
-    in property <string> icon;
-    in property <bool> active;
-    in property <int> badge-count: 0;
-    in property <bool> badge-dot: false;
-    callback clicked();
-
-    horizontal-stretch: 1;
-    height: 58px;
-    background: touch.pressed ? Theme.surface-alt : transparent;
-
-    VerticalLayout {
-        alignment: center;
-        spacing: 3px;
-        HorizontalLayout {
-            alignment: center;
-            Rectangle {
-                width: 44px;
-                height: 28px;
-                border-radius: 14px;
-                background: root.active ? Theme.accent.with-alpha(0.18) : transparent;
-                VectorIcon {
-                    commands: root.icon;
-                    tint: root.active ? Theme.accent : Theme.muted;
-                    icon-size: 20px;
-                }
-                if root.badge-dot: Rectangle {
-                    x: parent.width - 10px;
-                    y: 4px;
-                    width: 6px;
-                    height: 6px;
-                    border-radius: 3px;
-                    background: Theme.ok;
-                }
-                if root.badge-count > 0 && !root.badge-dot: Rectangle {
-                    x: parent.width - self.width + 2px;
-                    y: -1px;
-                    width: Math.max(16px, badge-txt.preferred-width + 8px);
-                    height: 16px;
-                    border-radius: 8px;
-                    background: Theme.accent;
-                    badge-txt := Text {
-                        text: root.badge-count;
-                        color: #09111e;
-                        font-size: 10px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-        }
-        Text {
-            text: root.label;
-            color: root.active ? Theme.accent : Theme.muted;
-            font-size: 11px;
-            font-weight: root.active ? 600 : 500;
-            horizontal-alignment: center;
-        }
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component BottomNav inherits Rectangle {
-    in property <string> active-tab; // "home" | "people" | "talk" | "debug"
-    in property <int> people-count;
-    in property <bool> live-active;
-    callback select-home();
-    callback select-people();
-    callback select-talk();
-    callback select-debug();
-
-    height: 58px;
-    background: Theme.sidebar;
-    Rectangle {
-        y: 0;
-        height: 1px;
-        background: Theme.border-subtle;
-    }
-    HorizontalLayout {
-        NavTab {
-            label: @tr("Home");
-            icon: Icons.home;
-            active: root.active-tab == "home";
-            clicked => { root.select-home(); }
-        }
-        NavTab {
-            label: @tr("People");
-            icon: Icons.people;
-            active: root.active-tab == "people";
-            badge-count: root.people-count;
-            clicked => { root.select-people(); }
-        }
-        NavTab {
-            label: @tr("Talk");
-            icon: Icons.mic;
-            active: root.active-tab == "talk";
-            clicked => { root.select-talk(); }
-        }
-        NavTab {
-            label: @tr("Debug");
-            icon: Icons.radar;
-            active: root.active-tab == "debug";
-            badge-dot: root.live-active;
-            clicked => { root.select-debug(); }
-        }
-    }
-}
-
-component Header inherits Rectangle {
-    in property <string> title;
-    in property <[string]> house-names;
-    in property <int> house-index;
-    in property <bool> narrow;
-    in property <bool> busy;
-    in property <bool> settings-open;
-    in property <bool> debug-open;
-    in property <bool> voice-open;
-    in property <bool> live-active;
-    in property <int> people-count;
-    // The room the scanners put you in (by your name in Settings); empty
-    // when unknown.
-    in property <string> my-room;
-    callback house-chosen(int);
-    callback voice-done();
-    callback my-room-clicked();
-    callback refresh();
-    callback settings();
-    callback people();
-    callback debug();
-
-    min-width: 320px;
-    height: 54px;
-    background: Theme.sidebar;
-
-    Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: Theme.border-subtle;
-    }
-
-    HorizontalLayout {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        padding-left: 14px;
-        padding-right: 12px;
-        spacing: 8px;
-
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 30px;
-                height: 30px;
-                border-radius: 9px;
-                background: Theme.active.with-alpha(0.16);
-                border-width: 1px;
-                border-color: Theme.active.with-alpha(0.32);
-                VectorIcon {
-                    commands: Icons.home;
-                    tint: Theme.active;
-                    icon-size: 16px;
-                }
-            }
-        }
-
-        if !root.narrow: HorizontalLayout {
-            spacing: 10px;
-            horizontal-stretch: 1;
-            Text {
-                text: root.title;
-                color: Theme.text;
-                font-size: 17px;
-                font-weight: 700;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            if root.my-room != "": VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 0;
-                Rectangle {
-                    height: 22px;
-                    width: my-room-row.preferred-width;
-                    border-radius: 11px;
-                    background: my-room-touch.pressed ? Theme.accent.with-alpha(0.28)
-                        : my-room-touch.has-hover ? Theme.accent.with-alpha(0.22)
-                        : Theme.accent.with-alpha(0.14);
-                    border-width: 1px;
-                    border-color: Theme.accent.with-alpha(0.28);
-                    my-room-row := HorizontalLayout {
-                        padding-left: 9px;
-                        padding-right: 9px;
-                        spacing: 5px;
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 6px;
-                                height: 6px;
-                                border-radius: 3px;
-                                background: Theme.accent;
-                            }
-                        }
-                        Text {
-                            text: @tr("In {}", root.my-room);
-                            color: Theme.accent;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                    }
-                    my-room-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.my-room-clicked(); }
-                    }
-                }
-            }
-            Rectangle { horizontal-stretch: 1; }
-        }
-
-        if root.narrow: VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            Text {
-                text: root.title;
-                color: Theme.text;
-                font-size: 16px;
-                font-weight: 700;
-                overflow: elide;
-            }
-            if root.my-room != "": Rectangle {
-                height: narrow-my-room.preferred-height;
-                background: transparent;
-                narrow-my-room := Text {
-                    width: parent.width;
-                    text: @tr("In {}", root.my-room);
-                    color: Theme.accent;
-                    font-size: 11px;
-                    overflow: elide;
-                }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.my-room-clicked(); }
-                }
-            }
-        }
-
-        // Most homes have one house; the picker only shows for more.
-        if house-names.length > 1: ComboBox {
-            model: root.house-names;
-            current-index: root.house-index;
-            selected => { root.house-chosen(self.current-index); }
-        }
-
-        if busy: VerticalLayout {
-            alignment: center;
-            Spinner {
-                indeterminate: true;
-                width: 20px;
-                height: 20px;
-            }
-        }
-
-        // Desktop right-side controls.
-        if !root.narrow && (root.settings-open || root.voice-open || root.debug-open): VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            ActionButton {
-                text: @tr("Done");
-                variant: "primary";
-                clicked => {
-                    if root.settings-open { root.settings(); }
-                    else if root.voice-open { root.voice-done(); }
-                    else { root.debug(); }
-                }
-            }
-        }
-        if !root.narrow && !root.settings-open && !root.voice-open && !root.debug-open: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            ActionButton {
-                text: root.people-count > 0 ? @tr("People ({})", root.people-count) : @tr("People");
-                icon: Icons.people;
-                clicked => { root.people(); }
-            }
-        }
-        if !root.narrow && !root.settings-open && !root.voice-open && !root.debug-open: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            ActionButton {
-                text: @tr("Debug");
-                icon: Icons.radar;
-                badge-dot: root.live-active;
-                clicked => { root.debug(); }
-            }
-        }
-        if !root.narrow && !root.settings-open && !root.voice-open && !root.debug-open: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            IconButton {
-                icon: Icons.refresh;
-                enabled: !root.busy;
-                clicked => { root.refresh(); }
-            }
-        }
-        if !root.narrow && !root.settings-open: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            IconButton {
-                icon: Icons.settings;
-                clicked => { root.settings(); }
-            }
-        }
-
-        // Phone right-side controls (navigation lives in BottomNav).
-        if root.narrow && root.settings-open: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            ActionButton {
-                text: @tr("Done");
-                variant: "primary";
-                clicked => { root.settings(); }
-            }
-        }
-        if root.narrow && !root.settings-open && !root.voice-open: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            IconButton {
-                icon: Icons.refresh;
-                enabled: !root.busy;
-                clicked => { root.refresh(); }
-            }
-        }
-        if root.narrow && !root.settings-open: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            IconButton {
-                icon: Icons.settings;
-                clicked => { root.settings(); }
             }
         }
     }
@@ -1141,8 +838,8 @@ component SettingRow inherits HorizontalLayout {
         horizontal-stretch: 1;
         alignment: center;
         spacing: 2px;
-        Text { text: root.title; color: Theme.text; font-size: 13px; font-weight: 500; wrap: word-wrap; }
-        if root.note != "": Text { text: root.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+        Text { text: root.title; color: Theme.text; font-size: 14px; font-weight: 500; wrap: word-wrap; }
+        if root.note != "": Text { text: root.note; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
     }
     @children
 }
@@ -1162,7 +859,7 @@ component SettingsCard inherits Rectangle {
             Text {
                 text: root.title;
                 color: Theme.text;
-                font-size: 14px;
+                font-size: 15px;
                 font-weight: 700;
             }
         }
@@ -1175,14 +872,126 @@ component SettingsDivider inherits Rectangle {
     background: Theme.border-subtle;
 }
 
+// Where the server is and how to get in.
+component ServerCard inherits SettingsCard {
+    in-out property <string> url;
+    in-out property <string> token;
+    in property <bool> busy;
+    callback save(string, string);
+    title: @tr("Server");
+    Text {
+        text: @tr("The address MeatHandler serves Arbitrator on, and a client token made with: arbitrator client add NAME");
+        color: Theme.muted;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    url-edit := LineEdit {
+        text: root.url;
+        placeholder-text: "https://<meathandler-host>:<port>";
+        accepted => { root.save(url-edit.text, token-edit.text); }
+    }
+    token-edit := LineEdit {
+        text: root.token;
+        input-type: password;
+        placeholder-text: @tr("Client token");
+        accepted => { root.save(url-edit.text, token-edit.text); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        padding-top: 4px;
+        alignment: start;
+        ActionButton {
+            text: @tr("Save and connect");
+            variant: "primary";
+            enabled: !root.busy;
+            clicked => { root.save(url-edit.text, token-edit.text); }
+        }
+    }
+}
+
+// Devices the app found, or might have found twice, or hides.
+component DevicesPage inherits ScrollView {
+    in property <bool> busy;
+    in property <[LookAlikeItem]> look-alikes;
+    in property <[HiddenItem]> hidden;
+    callback find-new();
+    // Keep the first device and fold the second into it.
+    callback merge(int, int);
+    callback dismiss(int, int);
+    callback show(int);
+    HorizontalLayout {
+        alignment: start;
+        VerticalLayout {
+            max-width: 660px;
+            min-width: 280px;
+            preferred-width: 660px;
+            padding: Theme.gap;
+            padding-top: 0px;
+            spacing: 12px;
+            alignment: start;
+
+            SettingsCard {
+                title: @tr("New devices");
+                Text {
+                    text: @tr("Added something to Home Assistant? Look for it here.");
+                    color: Theme.muted;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    ActionButton {
+                        text: @tr("Find new devices");
+                        icon: Icons.refresh;
+                        enabled: !root.busy;
+                        clicked => { root.find-new(); }
+                    }
+                }
+            }
+
+            if root.look-alikes.length > 0: SettingsCard {
+                title: @tr("Look-alikes");
+                for d in root.look-alikes: DuplicateBanner {
+                    keep-name: d.keep-name;
+                    from-name: d.from-name;
+                    parts: d.parts;
+                    busy: root.busy;
+                    same(keep-first) => {
+                        if keep-first { root.merge(d.keep, d.from); } else { root.merge(d.from, d.keep); }
+                    }
+                    different => { root.dismiss(d.keep, d.from); }
+                }
+            }
+
+            SettingsCard {
+                title: @tr("Hidden devices");
+                if hidden.length == 0: Text {
+                    text: @tr("None. Hide a device from its ⋯ menu.");
+                    color: Theme.muted;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                for h in root.hidden: HorizontalLayout {
+                    spacing: 8px;
+                    min-height: 40px;
+                    Text { text: h.name; color: Theme.text; font-size: 15px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    VerticalLayout {
+                        alignment: center;
+                        ActionButton { text: @tr("Show"); compact: true; enabled: !root.busy; clicked => { root.show(h.id); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component Settings inherits ScrollView {
     in-out property <string> url;
     in-out property <string> token;
     in property <bool> busy;
-    in property <[HiddenItem]> hidden;
+    // First run: only what it takes to connect.
+    in property <bool> setup;
     callback save(string, string);
-    callback refresh-sources();
-    callback show(int);
 
     // Shared with the phone: who you are and how replies sound.
     in-out property <string> person-name;
@@ -1215,58 +1024,28 @@ component Settings inherits ScrollView {
     callback download-model();
 
     HorizontalLayout {
-        alignment: center;
+        alignment: start;
         VerticalLayout {
             max-width: 660px;
             min-width: 280px;
             preferred-width: 660px;
-            padding: 16px;
+            padding: Theme.gap;
+            padding-top: 0px;
             spacing: 14px;
             alignment: start;
 
-            SettingsCard {
-                title: @tr("Server");
-                Text {
-                    text: @tr("The address MeatHandler serves Arbitrator on, and a client token made with: arbitrator client add NAME");
-                    color: Theme.muted;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                url-edit := LineEdit {
-                    text: root.url;
-                    placeholder-text: "https://<meathandler-host>:<port>";
-                    accepted => { root.save(url-edit.text, token-edit.text); }
-                }
-                token-edit := LineEdit {
-                    text: root.token;
-                    input-type: password;
-                    placeholder-text: @tr("Client token");
-                    accepted => { root.save(url-edit.text, token-edit.text); }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    padding-top: 4px;
-                    alignment: start;
-                    ActionButton {
-                        text: @tr("Save and connect");
-                        variant: "primary";
-                        enabled: !root.busy;
-                        clicked => { root.save(url-edit.text, token-edit.text); }
-                    }
-                    ActionButton {
-                        text: @tr("Find new devices");
-                        icon: Icons.refresh;
-                        enabled: !root.busy;
-                        clicked => { root.refresh-sources(); }
-                    }
-                }
+            if root.setup: ServerCard {
+                url <=> root.url;
+                token <=> root.token;
+                busy: root.busy;
+                save(u, t) => { root.save(u, t); }
             }
 
-            SettingsCard {
+            if !root.setup: SettingsCard {
                 title: @tr("You");
                 SettingRow {
                     title: @tr("Your name");
-                    note: @tr("As the room scanners know your phone. Voice commands then use the room you're in.");
+                    note: @tr("As the room scanners know your phone. The app then opens on the room you're in, and voice commands use it.");
                     LineEdit {
                         width: 170px;
                         max-height: 34px;
@@ -1277,13 +1056,13 @@ component Settings inherits ScrollView {
                 }
             }
 
-            SettingsCard {
+            if !root.setup: SettingsCard {
                 title: @tr("Voice");
                 if root.has-model-download: VerticalLayout {
                     spacing: 6px;
                     SettingRow {
                         title: @tr("Speech recognition");
-                        note: root.model-ready ? @tr("Whisper turns speech into text on this computer. The recording never leaves it; only the text goes to your server.")
+                        note: root.model-ready ? @tr("Whisper turns speech into text on this device. The recording never leaves it; only the text goes to your server.")
                             : root.model-downloading ? @tr("Downloading the Whisper model: {} of {} MB", root.model-done-mb, root.model-size-mb)
                             : @tr("Talking needs the Whisper model, a one-time {} MB download. Typing works without it.", root.model-size-mb);
                         if !root.model-ready && !root.model-downloading: ActionButton {
@@ -1315,10 +1094,11 @@ component Settings inherits ScrollView {
                 }
                 SettingRow {
                     title: @tr("Speak replies");
-                    note: root.speech-out ? "" : @tr("No system voice found on this computer.");
+                    note: root.speech-out ? "" : @tr("No system voice found on this device.");
                     VerticalLayout {
                         alignment: center;
                         ToggleSwitch {
+                            label: @tr("Speak replies");
                             checked <=> root.speak-replies;
                             enabled: root.speech-out;
                             active-color: Theme.accent;
@@ -1332,6 +1112,7 @@ component Settings inherits ScrollView {
                     VerticalLayout {
                         alignment: center;
                         ToggleSwitch {
+                            label: @tr("Listen when the app opens");
                             checked <=> root.listen-on-open;
                             active-color: Theme.accent;
                             toggled => { root.prefs-changed(); }
@@ -1347,6 +1128,7 @@ component Settings inherits ScrollView {
                             width: 170px;
                             minimum: 0;
                             maximum: 100;
+                            label: @tr("Reply volume");
                             controlled: false;
                             active-color: Theme.accent;
                             value <=> root.reply-volume;
@@ -1385,6 +1167,7 @@ component Settings inherits ScrollView {
                     VerticalLayout {
                         alignment: center;
                         ToggleSwitch {
+                            label: @tr("Let the language model answer any question");
                             checked <=> root.model-answers-all;
                             active-color: Theme.model;
                             toggled(checked) => { root.set-gate(checked); }
@@ -1393,7 +1176,7 @@ component Settings inherits ScrollView {
                 }
             }
 
-            if root.is-android: SettingsCard {
+            if !root.setup && root.is-android: SettingsCard {
                 title: @tr("This phone");
                 if root.phone-status != "": Rectangle {
                     background: Theme.surface-alt;
@@ -1404,7 +1187,7 @@ component Settings inherits ScrollView {
                         width: parent.width - 20px;
                         text: root.phone-status;
                         color: Theme.text-secondary;
-                        font-size: 12px;
+                        font-size: 13px;
                         wrap: word-wrap;
                         vertical-alignment: center;
                     }
@@ -1415,6 +1198,7 @@ component Settings inherits ScrollView {
                     VerticalLayout {
                         alignment: center;
                         ToggleSwitch {
+                            label: @tr("Room presence beacon");
                             checked <=> root.ble-beacon;
                             active-color: Theme.accent;
                             toggled => { root.prefs-changed(); }
@@ -1428,6 +1212,7 @@ component Settings inherits ScrollView {
                     VerticalLayout {
                         alignment: center;
                         ToggleSwitch {
+                            label: @tr("Faster room changes");
                             checked <=> root.ble-fast;
                             active-color: Theme.accent;
                             toggled => { root.prefs-changed(); }
@@ -1441,6 +1226,7 @@ component Settings inherits ScrollView {
                     VerticalLayout {
                         alignment: center;
                         ToggleSwitch {
+                            label: @tr("Tell me when my room changes");
                             checked <=> root.room-alerts;
                             active-color: Theme.accent;
                             toggled => { root.prefs-changed(); }
@@ -1461,15 +1247,11 @@ component Settings inherits ScrollView {
                 }
             }
 
-            if hidden.length > 0: SettingsCard {
-                title: @tr("Hidden devices");
-                for h in root.hidden: HorizontalLayout {
-                    spacing: 8px;
-                    padding-top: 2px;
-                    padding-bottom: 2px;
-                    Text { text: h.name; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                    ActionButton { text: @tr("Show"); compact: true; enabled: !root.busy; clicked => { root.show(h.id); } }
-                }
+            if !root.setup: ServerCard {
+                url <=> root.url;
+                token <=> root.token;
+                busy: root.busy;
+                save(u, t) => { root.save(u, t); }
             }
 
             SettingsCard {
@@ -1493,13 +1275,13 @@ component Settings inherits ScrollView {
                         Text {
                             text: @tr("Home Arbitrator");
                             color: Theme.text;
-                            font-size: 14px;
+                            font-size: 15px;
                             font-weight: 600;
                         }
                         Text {
                             text: @tr("Built with Rust and Slint. Pull-on-open data model with minimal network traffic.");
                             color: Theme.muted;
-                            font-size: 12px;
+                            font-size: 13px;
                             wrap: word-wrap;
                         }
                     }
@@ -1527,13 +1309,34 @@ export component AppWindow inherits Window {
     in property <bool> busy;
     in property <bool> loaded;
     in property <string> error-code;
-    // The reason behind prefs_failed / save_failed (an OS error), if any.
+    // The server's or the OS's own words for it, shown behind "Details".
     in property <string> error-detail;
+    callback dismiss-error();
+    // The room you're in, by your name in Settings, and whether the app has it.
     in property <string> my-room;
+    in property <bool> my-room-known;
     in-out property <string> server-url;
     in-out property <string> token;
-    in-out property <bool> settings-open;
+
+    // Which page shows. On a phone Home is either one room or, with
+    // `all-rooms`, the list of them all; a wide window has that list in its
+    // sidebar.
+    in-out property <Page> page: Page.home;
+    in-out property <bool> all-rooms;
+    // The home is here; who is in which room is still on its way.
+    in property <bool> finding-room;
+    // First run: no server yet.
+    in-out property <bool> setup;
+    // Where Back goes from the pages under More.
+    property <Page> back-to: Page.more;
+    property <string> more-name: root.narrow ? @tr("More") : @tr("Set up");
+    property <string> back-name: root.back-to == Page.talk ? @tr("Talk") : root.more-name;
+    property <string> home-name: root.houses.length == 1 ? root.houses[0].name : @tr("Home");
+
+    property <bool> settings-open: root.page == Page.settings;
     changed settings-open => { if self.settings-open { root.settings-shown(); } else { root.settings-closed(); } }
+    property <bool> automations-open: root.page == Page.automations;
+    changed automations-open => { if self.automations-open { root.load-automations(); } }
     // Android: the beacon's and motion gate's state, read when Settings opens.
     in property <string> phone-status;
 
@@ -1557,7 +1360,6 @@ export component AppWindow inherits Window {
     in-out property <string> home-ssid;
 
     // Push-to-talk.
-    in-out property <bool> voice-open;
     in property <string> voice-phase: "idle";
     in property <float> voice-level;
     in property <string> voice-partial;
@@ -1571,21 +1373,27 @@ export component AppWindow inherits Window {
     in property <int> dup-from;
     in property <string> dup-from-name;
     in property <bool> dup-parts;
+    // The question's answers show, and then which name to keep.
+    in-out property <bool> dup-reviewing;
     in-out property <bool> dup-choosing;
+    in property <[LookAlikeItem]> look-alikes;
     in property <[HiddenItem]> hidden-devices;
 
     // Room presence from the BLE scanners, fetched with the home.
     in property <[PersonItem]> people;
+    // Who is in the room shown, besides you.
     in property <string> room-people;
+    in property <int> room-people-n;
+    in property <bool> room-me;
     // Why presence is missing (a machine code), empty when it loaded.
     in property <string> presence-note;
     in property <[ScannerStatusItem]> scanners;
     in property <[ChangeItem]> changes;
-    in-out property <bool> people-open;
+    out property <bool> people-open: root.page == Page.people;
     changed people-open => { root.live-changed(); }
 
     // Live presence telemetry & Debug panel state.
-    in-out property <bool> debug-open;
+    out property <bool> debug-open: root.page == Page.tracking;
     changed debug-open => { root.live-changed(); }
     in-out property <bool> live-paused;
     changed live-paused => { root.live-changed(); }
@@ -1610,6 +1418,8 @@ export component AppWindow inherits Window {
     in property <[HiddenItem]> menu-mates;
     // Every control the device offers (fan presets, thermostat modes, ...).
     in property <[ControlItem]> menu-controls;
+    // An action on this device is on its way.
+    in property <bool> menu-busy;
     in-out property <string> menu-edit-name;
     // Rooms the device can move to, and whether that list is showing
     // (behind "Move to room").
@@ -1643,7 +1453,7 @@ export component AppWindow inherits Window {
     // Floor row being dragged in the room menu (-1 none), and how far.
     in-out property <int> drag-index: -1;
     in-out property <length> drag-dy;
-    property <length> floor-row-h: 36px;
+    property <length> floor-row-h: 40px;
     // The row the dragged floor would land on now.
     property <int> drag-to: root.drag-index < 0 ? -1
         : Math.max(0, Math.min(root.room-menu-floors.length - 1, root.drag-index + Math.round(root.drag-dy / (root.floor-row-h + 6px))));
@@ -1655,7 +1465,14 @@ export component AppWindow inherits Window {
     in property <string> measure-status;
     in-out property <string> height-note;
 
-    // Automations view & editor wizard (room-id == -1).
+    // Automations page and editor.
+    in property <int> automations-on;
+    in property <int> automations-off;
+    callback load-automations();
+    // False while the phone shows something else.
+    in property <bool> on-screen: true;
+    // The app is on screen again after a while.
+    callback came-back();
     in property <string> automations-note;
     in property <bool> automations-ha-configured;
     in property <[AutomationCardItem]> arbitrator-automations;
@@ -1717,8 +1534,8 @@ export component AppWindow inherits Window {
     callback set-room-rule(string, int, bool);
     callback set-light-follows(int, bool);
 
-    // Phones and narrow windows get room chips, a stacked device list, and a
-    // bottom navigation bar; wider windows get a room sidebar beside the grid.
+    // Phones and narrow windows get one page at a time and three tabs; wider
+    // windows get a sidebar beside the page.
     out property <bool> narrow: self.width < 640px;
 
     callback refresh();
@@ -1741,12 +1558,11 @@ export component AppWindow inherits Window {
     callback rename-room(int, string);
     // Floor id 0 takes the room off any floor.
     callback set-room-floor(int, int);
-    callback move-floor(int, bool);
     callback add-floor(int, string);
     // Floor id and the height as typed (metres; empty forgets it).
     callback save-floor-height(int, string);
     callback measure-start();
-    // Put floor row `i` where it was dropped (rows are 36px plus 6px apart).
+    // Put floor row `i` where it was dropped (rows are floor-row-h plus 6px apart).
     callback place-floor(int, int);
     function drop-floor(i: int, keep: bool) {
         let to = root.drag-to;
@@ -1790,6 +1606,8 @@ export component AppWindow inherits Window {
     callback download-model();
     callback talk();
     callback stop-talk();
+    // Stop listening and forget what was heard.
+    callback cancel-talk();
     callback send-voice-text(string);
     callback voice-retry(string);
 
@@ -1801,1293 +1619,1171 @@ export component AppWindow inherits Window {
     property <length> inset-left: self.safe-area-insets.left;
     property <length> inset-right: self.safe-area-insets.right;
 
-    // Seamless status bar and gesture bar fills matching header / bottom nav.
-    Rectangle {
-        y: 0;
-        height: root.inset-top;
-        background: Theme.sidebar;
+    // The Home tab: your room when it's known, else all rooms. Tapped while in
+    // a room, all rooms.
+    function open-home() {
+        if root.page != Page.home {
+            root.page = Page.home;
+            root.go-home();
+        } else if root.narrow && root.loaded {
+            root.all-rooms = true;
+        }
     }
-    if root.narrow && !root.settings-open: Rectangle {
-        y: parent.height - root.inset-bottom;
-        height: root.inset-bottom;
-        background: Theme.sidebar;
+    function open-page(p: Page) {
+        root.back-to = Page.more;
+        root.page = p;
+    }
+    function open-talk() {
+        root.page = Page.talk;
+        if root.can-listen && root.voice-phase == "idle" { root.talk(); }
     }
 
-    VerticalLayout {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        padding-top: root.inset-top;
-        padding-bottom: root.inset-bottom;
-        padding-left: root.inset-left;
-        padding-right: root.inset-right;
-        Header {
-            title: houses.length > 1 ? @tr("Home Arbitrator") : houses.length == 1 ? houses[0].name : @tr("Home Arbitrator");
-            house-names: root.house-names;
-            house-index: root.house-index;
-            narrow: root.narrow;
-            busy: root.busy;
-            settings-open: root.settings-open;
-            debug-open: root.debug-open;
-            voice-open: root.voice-open;
-            live-active: root.live-active;
-            people-count: root.people-count;
-            my-room: root.my-room;
-            house-chosen(i) => { root.select-house(i); }
-            voice-done => {
-                root.voice-open = false;
-                root.go-home();
+    // Android's Back and the Esc key close whatever is on top, one layer at a
+    // time: a dialog, a page, then a room for the list of all rooms. False
+    // when nothing is left: then Back leaves the app.
+    public function go-back() -> bool {
+        if root.auto-editor-open {
+            root.auto-editor-open = false;
+        } else if root.room-menu-open {
+            if root.height-floor != 0 {
+                root.measure-cancel();
+                root.height-floor = 0;
+            } else if root.room-menu-merge-into != 0 {
+                root.room-menu-merge-into = 0;
+            } else if root.room-menu-merging {
+                root.room-menu-merging = false;
+            } else {
+                root.room-menu-open = false;
             }
-            my-room-clicked => {
-                root.settings-open = false;
-                root.people-open = false;
-                root.voice-open = false;
-                root.debug-open = false;
-                root.go-home();
+        } else if root.menu-open {
+            if root.menu-moving {
+                root.menu-moving = false;
+            } else {
+                root.menu-open = false;
             }
-            refresh => { root.refresh(); }
-            settings => {
-                if !root.settings-open { root.debug-open = false; }
-                root.settings-open = !root.settings-open;
+        } else if root.page == Page.home {
+            if !root.narrow || !root.loaded || root.finding-room || root.all-rooms { return false; }
+            root.all-rooms = true;
+        } else if root.setup {
+            return false;
+        } else if root.page == Page.talk || root.page == Page.more
+            || (!root.narrow && (root.page == Page.people || root.page == Page.automations)) {
+            root.page = Page.home;
+        } else {
+            root.page = root.back-to;
+            root.back-to = Page.more;
+        }
+        return true;
+    }
+
+    // Keys only arrive while something has the focus, and a text box takes
+    // the focus with it when its dialog closes. So it comes back here each
+    // time a layer opens or closes.
+    property <string> layers: (root.auto-editor-open ? "e" : "") + (root.room-menu-open ? "r" : "") + root.height-floor
+        + (root.menu-open ? "m" : "");
+    out property <bool> dialog-open: root.layers != "0";
+    changed page => {
+        keys.focus();
+        // Leaving Talk turns the microphone off.
+        if root.page != Page.talk && root.voice-phase == "listening" { root.cancel-talk(); }
+    }
+    changed layers => { keys.focus(); }
+    forward-focus: keys;
+
+    keys := FocusScope {
+        property <bool> took-back;
+        key-pressed(event) => {
+            if event.text == Key.Back || event.text == Key.Escape {
+                self.took-back = root.go-back();
+                return self.took-back ? accept : reject;
             }
-            people => { root.people-open = true; }
-            debug => {
-                root.settings-open = false;
-                root.people-open = false;
-                root.voice-open = false;
-                root.debug-open = !root.debug-open;
-                if !root.debug-open { root.go-home(); }
+            reject
+        }
+        // Android acts on the release too; it belongs to the press.
+        key-released(event) => {
+            if event.text == Key.Back && self.took-back {
+                self.took-back = false;
+                return accept;
             }
+            reject
         }
 
-        if error-code != "": Rectangle {
-            background: Theme.danger.with-alpha(0.16);
-            border-width: 1px;
-            border-color: Theme.danger.with-alpha(0.35);
-            height: banner.preferred-height + 16px;
-            banner := Text {
-                x: 16px;
-                width: parent.width - 32px;
-                text: Labels.error(root.error-code)
-                    + ((root.error-code == "prefs_failed" || root.error-code == "save_failed") && root.error-detail != ""
-                        ? " (" + root.error-detail + ")" : "");
-                color: Theme.text;
-                font-size: 13px;
-                wrap: word-wrap;
-                vertical-alignment: center;
-            }
+        // The tabs' color goes on under the gesture bar.
+        if root.narrow && !root.setup: Rectangle {
+            y: parent.height - root.inset-bottom;
+            height: root.inset-bottom;
+            background: Theme.sidebar;
         }
 
-        // The responsive branches sit in a plain Rectangle with explicit
-        // minimums, so the window's layout never depends on its own width.
-        Rectangle {
-            min-width: 320px;
-            min-height: 260px;
-            vertical-stretch: 1;
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            padding-top: root.inset-top;
+            padding-bottom: root.inset-bottom;
+            padding-left: root.inset-left;
+            padding-right: root.inset-right;
 
-            if settings-open: Settings {
-                width: parent.width;
-                height: parent.height;
-                url <=> root.server-url;
-                token <=> root.token;
-                busy: root.busy;
-                hidden: root.hidden-devices;
-                show(id) => { root.set-hidden(id, false); }
-                save(u, t) => { root.save-settings(u, t); }
-                refresh-sources => { root.refresh-sources(); }
-                person-name <=> root.person-name;
-                speak-replies <=> root.speak-replies;
-                listen-on-open <=> root.listen-on-open;
-                reply-volume <=> root.reply-volume;
-                voice-names: root.voice-names;
-                voice-index <=> root.voice-index;
-                speech-out: root.speech-out;
-                has-model-download: root.has-model-download;
-                model-ready: root.model-ready;
-                model-downloading: root.model-downloading;
-                model-done-mb: root.model-done-mb;
-                model-size-mb: root.model-size-mb;
-                is-android: root.is-android;
-                ble-beacon <=> root.ble-beacon;
-                ble-fast <=> root.ble-fast;
-                room-alerts <=> root.room-alerts;
-                home-ssid <=> root.home-ssid;
-                phone-status: root.phone-status;
-                gate-known: root.gate-known;
-                model-answers-all <=> root.model-answers-all;
-                set-gate(open) => { root.set-gate(open); }
-                prefs-changed => { root.prefs-changed(); }
-                prefs-text-changed => { root.prefs-text-changed(); }
-                test-voice => { root.test-voice(); }
-                download-model => { root.download-model(); }
+            if error-code != "": ErrorBanner {
+                code: root.error-code;
+                detail: root.error-detail;
+                dismiss => { root.dismiss-error(); }
             }
 
-            if !settings-open && voice-open: VoicePanel {
-                width: parent.width;
-                height: parent.height;
-                phase: root.voice-phase;
-                level: root.voice-level;
-                partial: root.voice-partial;
-                exchanges: root.exchanges;
-                can-listen: root.can-listen;
-                speech-note: root.speech-note;
-                talk => { root.talk(); }
-                stop => { root.stop-talk(); }
-                send(t) => { root.send-voice-text(t); }
-                retry(t) => { root.voice-retry(t); }
-                open-settings => { root.settings-open = true; }
-            }
+            // The responsive branches sit in a plain Rectangle with explicit
+            // minimums, so the window's layout never depends on its own width.
+            Rectangle {
+                min-width: 320px;
+                min-height: 260px;
+                vertical-stretch: 1;
 
-            if !settings-open && !voice-open && narrow && people-open: Rectangle {
-                width: parent.width;
-                height: parent.height;
-                background: Theme.bg;
-                PeopleContent {
-                    width: parent.width;
+                property <length> side: root.narrow || root.setup ? 0px : 244px;
+                if !root.narrow && !root.setup: Sidebar {
+                    x: 0;
                     height: parent.height;
-                    narrow: true;
-                    busy: root.busy;
-                    show-header-actions: false;
-                    live-active: root.live-active;
-                    live-paused: root.live-paused;
-                    poll-interval-s: root.poll-interval-s;
-                    poll-count: root.poll-count;
-                    last-latency-ms: root.last-latency-ms;
-                    last-updated-s: root.last-updated-s;
-                    presence-note: root.presence-note;
-                    people: root.people;
-                    scanners: root.scanners;
-                    changes: root.changes;
-                    open-debug => {
-                        root.people-open = false;
-                        root.debug-open = true;
+                    width: parent.side;
+                    floors: root.floors;
+                    room-id: root.room-id;
+                    page: root.page;
+                    house-names: root.house-names;
+                    house-index: root.house-index;
+                    look-alikes: root.look-alikes.length;
+                    people-count: root.people-count;
+                    room(id) => {
+                        root.page = Page.home;
+                        root.select-room(id);
                     }
-                    close => { root.people-open = false; }
-                    set-poll-interval(s) => { root.set-poll-interval(s); }
-                    toggle-pause => { root.live-paused = !root.live-paused; }
-                    poll-now => { root.poll-presence-now(); }
-                    here(beacon, room) => { root.set-presence-room(beacon, room); }
-                    forget(beacon) => { root.forget-person(beacon); }
-                    rename(beacon, name) => { root.rename-person(beacon, name); }
+                    house-chosen(i) => {
+                        root.page = Page.home;
+                        root.select-house(i);
+                    }
+                    open(p) => { root.open-page(p); }
+                    talk => { root.open-talk(); }
                 }
-            }
 
-            if !settings-open && !voice-open && debug-open: DebugPanel {
-                width: parent.width;
-                height: parent.height;
-                narrow: root.narrow;
-                busy: root.busy;
-                live-active: root.live-active;
-                live-paused: root.live-paused;
-                poll-interval-s: root.poll-interval-s;
-                poll-count: root.poll-count;
-                poll-errors: root.poll-errors;
-                moves-seen: root.moves-seen;
-                last-latency-ms: root.last-latency-ms;
-                avg-latency-ms: root.avg-latency-ms;
-                last-updated-s: root.last-updated-s;
-                people-count: root.people-count;
-                active-scanners-count: root.active-scanners-count;
-                presence-note: root.presence-note;
-                debug-filter: root.debug-filter;
-                people: root.people;
-                scanners: root.scanners;
-                events: root.debug-events;
-                set-poll-interval(s) => { root.set-poll-interval(s); }
-                toggle-pause => { root.live-paused = !root.live-paused; }
-                poll-now => { root.poll-presence-now(); }
-                clear-log => { root.clear-debug-log(); }
-                mark(room) => { root.mark-presence(room); }
-                set-filter(f) => { root.set-debug-filter(f); }
-                here(beacon, room) => { root.set-presence-room(beacon, room); }
-                forget(beacon) => { root.forget-person(beacon); }
-                rename(beacon, name) => { root.rename-person(beacon, name); }
-            }
-
-            if !settings-open && !voice-open && !debug-open && !(narrow && people-open) && !loaded: Text {
-                width: parent.width;
-                height: parent.height;
-                text: root.busy ? @tr("Loading your home...") : @tr("Nothing to show yet.");
-                color: Theme.muted;
-                font-size: 14px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-
-            if !settings-open && !voice-open && !debug-open && !(narrow && people-open) && loaded && narrow: VerticalLayout {
-                width: parent.width;
-                height: parent.height;
-                Flickable {
-                    height: 50px;
-                    content-width: chips.preferred-width;
-                    chips := HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        padding-top: 9px;
-                        padding-bottom: 7px;
-                        spacing: 8px;
-                        for f in root.floors: HorizontalLayout {
-                            spacing: 8px;
-                            for r in f.rooms: RoomChip {
-                                room: r;
-                                selected: r.id == root.room-id;
-                                clicked => { root.select-room(r.id); }
-                            }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    padding-left: 14px;
-                    padding-right: 12px;
-                    padding-bottom: 4px;
-                    spacing: 8px;
-                    Text {
-                        text: Labels.room(root.room-id, root.room-title);
-                        color: Theme.text;
-                        font-size: 17px;
-                        font-weight: 700;
-                        overflow: elide;
-                        vertical-alignment: center;
-                    }
-                    if root.room-people != "": VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 0;
-                        Rectangle {
-                            height: 22px;
-                            width: narrow-room-people-row.preferred-width;
-                            border-radius: 11px;
-                            background: Theme.accent.with-alpha(0.14);
-                            border-width: 1px;
-                            border-color: Theme.accent.with-alpha(0.28);
-                            narrow-room-people-row := HorizontalLayout {
-                                padding-left: 9px;
-                                padding-right: 9px;
-                                spacing: 5px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 6px;
-                                        height: 6px;
-                                        border-radius: 3px;
-                                        background: Theme.accent;
-                                    }
-                                }
-                                Text {
-                                    text: @tr("{} here", root.room-people);
-                                    color: Theme.accent;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    if root.room-id > 0: VerticalLayout {
-                        alignment: center;
-                        IconButton {
-                            icon: Icons.edit;
-                            icon-size: 16px;
-                            button-size: 32px;
-                            enabled: !root.busy;
-                            clicked => { root.open-room-menu(root.room-id); }
-                        }
-                    }
-                }
-                if dup-shown && root.room-id != -1: HorizontalLayout {
-                    padding-left: Theme.gap;
-                    padding-right: Theme.gap;
-                    DuplicateBanner {
-                        keep-name: root.dup-keep-name;
-                        from-name: root.dup-from-name;
-                        parts: root.dup-parts;
-                        busy: root.busy;
-                        choosing <=> root.dup-choosing;
-                        same(keep-first) => {
-                            if keep-first { root.merge(root.dup-keep, root.dup-from); } else { root.merge(root.dup-from, root.dup-keep); }
-                        }
-                        different => { root.dismiss(root.dup-keep, root.dup-from); }
-                    }
-                }
-                if root.room-id == -1: AutomationsView {
-                    vertical-stretch: 1;
-                    narrow: true;
-                    busy: root.busy;
-                    note: root.automations-note;
-                    ha-configured: root.automations-ha-configured;
-                    arbitrator-items: root.arbitrator-automations;
-                    legacy-items: root.legacy-automations;
-                    ha-items: root.ha-automations;
-                    room-rules: root.room-rules;
-                    set-room-rule(rule, room, on) => { root.set-room-rule(rule, room, on); }
-                    open-new(t) => { root.open-new-automation(t); }
-                    edit-item(id) => { root.open-edit-automation(id); }
-                    remove-item(id) => { root.delete-automation(id); }
-                    toggle-item(id, on) => { root.toggle-automation(id, on); }
-                    run-item(id) => { root.run-automation(id); }
-                }
-                if root.room-id != -1: DeviceGrid {
-                    vertical-stretch: 1;
-                    narrow: true;
-                    devices: root.devices;
-                    busy: root.busy;
-                    action(id, entity, name, value) => { root.device-action(id, entity, name, value); }
-                    menu(id) => { root.open-menu(id); }
-                }
-            }
-
-            if !settings-open && !voice-open && !debug-open && loaded && !narrow: HorizontalLayout {
-                width: parent.width;
-                height: parent.height;
                 Rectangle {
-                    width: 236px;
-                    background: Theme.sidebar;
-                    Rectangle {
-                        x: parent.width - 1px;
-                        width: 1px;
-                        background: Theme.border-subtle;
-                    }
-                    ScrollView {
-                        VerticalLayout {
-                            padding: 10px;
-                            spacing: 2px;
-                            alignment: start;
-                            for f in root.floors: VerticalLayout {
-                                spacing: 2px;
-                                padding-bottom: 6px;
-                                // Floor order decides which rooms the stairs
-                                // lead to, so it can be fixed right here.
-                                HorizontalLayout {
-                                    height: 28px;
-                                    padding-left: 8px;
-                                    padding-right: 2px;
-                                    spacing: 2px;
-                                    Text {
-                                        text: Labels.floor(f);
-                                        color: Theme.muted;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        horizontal-stretch: 1;
-                                    }
-                                    if f.id != 0: IconButton {
-                                        icon: Icons.chevron-up;
-                                        icon-color: f.can-up ? Theme.muted : Theme.border;
-                                        icon-size: 15px;
-                                        button-size: 22px;
-                                        ghost: true;
-                                        enabled: !root.busy && f.can-up;
-                                        clicked => { root.move-floor(f.id, true); }
-                                    }
-                                    if f.id != 0: IconButton {
-                                        icon: Icons.chevron-down;
-                                        icon-color: f.can-down ? Theme.muted : Theme.border;
-                                        icon-size: 15px;
-                                        button-size: 22px;
-                                        ghost: true;
-                                        enabled: !root.busy && f.can-down;
-                                        clicked => { root.move-floor(f.id, false); }
-                                    }
-                                }
-                                for r in f.rooms: RoomRow {
-                                    room: r;
-                                    selected: r.id == root.room-id;
-                                    clicked => { root.select-room(r.id); }
-                                }
-                            }
-                        }
-                    }
-                }
-                VerticalLayout {
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        padding-top: 12px;
-                        padding-bottom: 4px;
-                        spacing: 10px;
-                        Text {
-                            text: Labels.room(root.room-id, root.room-title);
-                            color: Theme.text;
-                            font-size: 22px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                        if root.room-people != "": VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 0;
-                            Rectangle {
-                                height: 24px;
-                                width: room-people-row.preferred-width;
-                                border-radius: 12px;
-                                background: Theme.accent.with-alpha(0.14);
-                                border-width: 1px;
-                                border-color: Theme.accent.with-alpha(0.28);
-                                room-people-row := HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    spacing: 5px;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            width: 6px;
-                                            height: 6px;
-                                            border-radius: 3px;
-                                            background: Theme.accent;
-                                        }
-                                    }
-                                    Text {
-                                        text: @tr("{} here", root.room-people);
-                                        color: Theme.accent;
-                                        font-size: 12px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        if root.room-id > 0: VerticalLayout {
-                            alignment: center;
-                            ActionButton {
-                                text: @tr("Edit room");
-                                icon: Icons.edit;
-                                compact: true;
-                                enabled: !root.busy;
-                                clicked => { root.open-room-menu(root.room-id); }
-                            }
-                        }
-                    }
-                    if dup-shown && root.room-id != -1: HorizontalLayout {
-                        padding-left: Theme.gap;
-                        padding-right: Theme.gap;
-                        padding-top: 6px;
-                        DuplicateBanner {
-                            keep-name: root.dup-keep-name;
-                            from-name: root.dup-from-name;
-                            parts: root.dup-parts;
+                    x: parent.side;
+                    width: parent.width - self.x;
+                    height: parent.height;
+
+                    // Home, until there is something to show.
+                    if root.page == Page.home && (!root.loaded || root.finding-room): VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        PageHeader {
+                            title: root.home-name;
+                            can-refresh: !root.loaded;
                             busy: root.busy;
-                            choosing <=> root.dup-choosing;
-                            same(keep-first) => {
-                                if keep-first { root.merge(root.dup-keep, root.dup-from); } else { root.merge(root.dup-from, root.dup-keep); }
-                            }
-                            different => { root.dismiss(root.dup-keep, root.dup-from); }
+                            refresh => { root.refresh(); }
                         }
-                    }
-                    if root.room-id == -1: AutomationsView {
-                        vertical-stretch: 1;
-                        narrow: false;
-                        busy: root.busy;
-                        note: root.automations-note;
-                        ha-configured: root.automations-ha-configured;
-                        arbitrator-items: root.arbitrator-automations;
-                        legacy-items: root.legacy-automations;
-                        ha-items: root.ha-automations;
-                    room-rules: root.room-rules;
-                    set-room-rule(rule, room, on) => { root.set-room-rule(rule, room, on); }
-                        open-new(t) => { root.open-new-automation(t); }
-                        edit-item(id) => { root.open-edit-automation(id); }
-                        remove-item(id) => { root.delete-automation(id); }
-                        toggle-item(id, on) => { root.toggle-automation(id, on); }
-                        run-item(id) => { root.run-automation(id); }
-                    }
-                    if root.room-id != -1: DeviceGrid {
-                        vertical-stretch: 1;
-                        narrow: false;
-                        devices: root.devices;
-                        busy: root.busy;
-                        action(id, entity, name, value) => { root.device-action(id, entity, name, value); }
-                        menu(id) => { root.open-menu(id); }
-                    }
-                }
-            }
-
-            // Desktop floating push-to-talk shortcut (phones use BottomNav).
-            if !narrow && !settings-open && !debug-open && !voice-open && loaded: MicButton {
-                width: 62px;
-                x: parent.width - self.width - 18px;
-                y: parent.height - self.height - 18px;
-                phase: root.voice-phase;
-                clicked => {
-                    root.voice-open = true;
-                    if root.can-listen { root.talk(); }
-                }
-            }
-        }
-
-        if root.narrow && !root.settings-open: BottomNav {
-            active-tab: root.voice-open ? "talk"
-                : root.debug-open ? "debug"
-                : root.people-open ? "people"
-                : "home";
-            people-count: root.people-count;
-            live-active: root.live-active;
-            select-home => {
-                root.people-open = false;
-                root.voice-open = false;
-                root.debug-open = false;
-                root.go-home();
-            }
-            select-people => {
-                root.voice-open = false;
-                root.debug-open = false;
-                root.people-open = true;
-            }
-            select-talk => {
-                root.people-open = false;
-                root.debug-open = false;
-                root.voice-open = true;
-                if root.can-listen && root.voice-phase == "idle" { root.talk(); }
-            }
-            select-debug => {
-                root.people-open = false;
-                root.voice-open = false;
-                root.debug-open = true;
-            }
-        }
-    }
-
-    // Desktop modal overlay for "Who's where" (phones show PeopleContent full-bleed).
-    if !narrow && people-open: Rectangle {
-        background: #000000a8;
-        TouchArea { clicked => { root.people-open = false; } }
-        Rectangle {
-            width: Math.min(parent.width - 32px, 660px);
-            height: Math.min(parent.height - root.inset-top - root.inset-bottom - 48px, people-layout.preferred-height);
-            y: root.inset-top + (parent.height - root.inset-top - root.inset-bottom - self.height) / 2;
-            background: Theme.surface;
-            border-radius: Theme.radius;
-            border-width: 1px;
-            border-color: Theme.border;
-            drop-shadow-blur: 28px;
-            drop-shadow-color: #00000090;
-            TouchArea { }
-            people-layout := PeopleContent {
-                narrow: false;
-                busy: root.busy;
-                show-header-actions: true;
-                live-active: root.live-active;
-                live-paused: root.live-paused;
-                poll-interval-s: root.poll-interval-s;
-                poll-count: root.poll-count;
-                last-latency-ms: root.last-latency-ms;
-                last-updated-s: root.last-updated-s;
-                presence-note: root.presence-note;
-                people: root.people;
-                scanners: root.scanners;
-                changes: root.changes;
-                open-debug => {
-                    root.people-open = false;
-                    root.settings-open = false;
-                    root.debug-open = true;
-                }
-                close => { root.people-open = false; }
-                set-poll-interval(s) => { root.set-poll-interval(s); }
-                toggle-pause => { root.live-paused = !root.live-paused; }
-                poll-now => { root.poll-presence-now(); }
-                here(beacon, room) => { root.set-presence-room(beacon, room); }
-                forget(beacon) => { root.forget-person(beacon); }
-                rename(beacon, name) => { root.rename-person(beacon, name); }
-            }
-        }
-    }
-
-    // Device menu: its routes, which one is used first, and hiding.
-    if menu-open: Rectangle {
-        background: #000000a8;
-        TouchArea { clicked => { root.menu-open = false; } }
-        Rectangle {
-            width: Math.min(parent.width - 32px, 430px);
-            height: Math.min(parent.height - root.inset-top - root.inset-bottom - 32px, menu-layout.preferred-height);
-            y: root.inset-top + (parent.height - root.inset-top - root.inset-bottom - self.height) / 2;
-            background: Theme.surface;
-            border-radius: Theme.radius;
-            border-width: 1px;
-            border-color: Theme.border;
-            drop-shadow-blur: 28px;
-            drop-shadow-color: #00000090;
-            TouchArea { }
-            // Scrolls when the controls make the menu taller than the screen.
-            menu-scroll := Flickable {
-            content-height: menu-layout.preferred-height;
-            content-width: self.width;
-            menu-layout := VerticalLayout {
-                width: menu-scroll.width;
-                padding: 18px;
-                spacing: 10px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text {
-                        text: root.menu-name;
-                        color: Theme.text;
-                        font-size: 16px;
-                        font-weight: 700;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    IconButton {
-                        icon: Icons.close;
-                        button-size: 28px;
-                        ghost: true;
-                        clicked => { root.menu-open = false; }
-                    }
-                }
-                if root.menu-controls.length > 0: DeviceControls {
-                    controls: root.menu-controls;
-                    busy: root.busy;
-                    control(entity, action, value, option) => { root.device-control(root.menu-device, entity, action, value, option); }
-                }
-                if root.menu-controls.length > 0: Rectangle { height: 1px; background: Theme.border-subtle; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    LineEdit {
-                        text <=> root.menu-edit-name;
-                        placeholder-text: @tr("Name (empty uses the source's name)");
-                        horizontal-stretch: 1;
-                        accepted => { root.rename(root.menu-device, self.text); }
-                    }
-                    ActionButton {
-                        text: @tr("Rename");
-                        variant: "primary";
-                        enabled: !root.busy && root.menu-edit-name != root.menu-name;
-                        clicked => { root.rename(root.menu-device, root.menu-edit-name); }
-                    }
-                }
-                Rectangle { height: 1px; background: Theme.border-subtle; }
-                Text {
-                    text: root.menu-routes.length > 1 ? @tr("Reached {} ways. The first is used unless it is unavailable.", root.menu-routes.length) : @tr("Reached through");
-                    color: Theme.muted;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                for r in root.menu-routes: HorizontalLayout {
-                    spacing: 8px;
-                    Text {
-                        text: r.label;
-                        color: r.first ? Theme.text : Theme.muted;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                    }
-                    if r.first && root.menu-routes.length > 1: Rectangle {
-                        height: 22px;
-                        horizontal-stretch: 0;
-                        width: in-use-txt.preferred-width + 16px;
-                        border-radius: 11px;
-                        background: Theme.accent.with-alpha(0.16);
-                        in-use-txt := Text {
-                            text: @tr("In use");
-                            color: Theme.accent;
-                            font-size: 11px;
-                            font-weight: 600;
+                        Text {
+                            vertical-stretch: 1;
+                            text: root.loaded ? @tr("Finding your room...")
+                                : root.busy ? @tr("Loading your home...")
+                                : @tr("Nothing to show yet.");
+                            color: Theme.muted;
+                            font-size: 15px;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
                     }
-                    if !r.first: ActionButton {
-                        text: @tr("Use this");
-                        compact: true;
-                        enabled: !root.busy;
-                        clicked => { root.use-route(root.menu-device, r.entity); }
+
+                    // Home: all rooms. A wide window has them in the sidebar.
+                    if root.page == Page.home && root.loaded && !root.finding-room && root.narrow && root.all-rooms: VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        PageHeader {
+                            title: root.home-name;
+                            note: root.my-room != "" ? @tr("You're in {}", root.my-room) : "";
+                            note-opens: root.my-room-known;
+                            can-refresh: true;
+                            busy: root.busy;
+                            refresh => { root.refresh(); }
+                            note-clicked => { root.go-home(); }
+                        }
+                        if root.house-names.length > 1: HorizontalLayout {
+                            padding-left: Theme.gap;
+                            padding-right: Theme.gap;
+                            padding-bottom: 8px;
+                            ComboBox {
+                                model: root.house-names;
+                                current-index: root.house-index;
+                                selected => { root.select-house(self.current-index); }
+                            }
+                        }
+                        RoomsList {
+                            vertical-stretch: 1;
+                            floors: root.floors;
+                            chosen(id) => { root.select-room(id); }
+                            // Without a name there is no telling whose room to open.
+                            if root.person-name == "" && root.people.length > 0: AskLine {
+                                text: @tr("Want this to open on the room you're in? Add your name.");
+                                action: @tr("Settings");
+                                clicked => { root.open-page(Page.settings); }
+                            }
+                        }
                     }
-                }
-                Rectangle { height: 1px; background: Theme.border-subtle; }
-                if root.menu-move-choices.length > 0 && !root.menu-moving: HorizontalLayout {
-                    alignment: start;
-                    ActionButton {
-                        text: @tr("Move to room");
-                        compact: true;
-                        enabled: !root.busy;
-                        clicked => { root.menu-moving = true; }
-                    }
-                }
-                if root.menu-moving: VerticalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: @tr("Move this device to:");
-                        color: Theme.muted;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-                    Flickable {
-                        height: Math.min(move-list.preferred-height, 220px);
-                        content-height: move-list.preferred-height;
-                        move-list := VerticalLayout {
-                            spacing: 6px;
-                            for r in root.menu-move-choices: HorizontalLayout {
-                                spacing: 8px;
-                                Text {
-                                    text: r.name;
-                                    color: Theme.text;
-                                    font-size: 13px;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
+
+                    // Home: one room.
+                    if root.page == Page.home && root.loaded && !root.finding-room && !(root.narrow && root.all-rooms): VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        PageHeader {
+                            title: Labels.room(root.room-id, root.room-title);
+                            note: Labels.here(root.room-me, root.room-people, root.room-people-n);
+                            back: root.narrow ? @tr("All rooms") : "";
+                            can-refresh: true;
+                            can-edit: root.room-id > 0;
+                            busy: root.busy;
+                            go-back => { root.go-back(); }
+                            refresh => { root.refresh(); }
+                            edit => { root.open-room-menu(root.room-id); }
+                        }
+                        DeviceGrid {
+                            vertical-stretch: 1;
+                            room: root.room-id;
+                            devices: root.devices;
+                            action(id, entity, name, value) => { root.device-action(id, entity, name, value); }
+                            menu(id) => { root.open-menu(id); }
+                            if root.dup-shown: VerticalLayout {
+                                padding-top: 12px;
+                                if !root.dup-reviewing: AskLine {
+                                    text: root.dup-parts ? @tr("Are {} and {} parts of one device?", root.dup-keep-name, root.dup-from-name)
+                                        : @tr("Are {} and {} the same device?", root.dup-keep-name, root.dup-from-name);
+                                    action: @tr("Review");
+                                    clicked => { root.dup-reviewing = true; }
                                 }
-                                if r.floor != "": Text {
-                                    text: r.floor;
-                                    color: Theme.muted;
-                                    font-size: 12px;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 0;
-                                }
-                                ActionButton {
-                                    text: @tr("Move here");
-                                    compact: true;
-                                    enabled: !root.busy;
-                                    clicked => { root.move-device(root.menu-device, r.id); }
+                                if root.dup-reviewing: DuplicateBanner {
+                                    keep-name: root.dup-keep-name;
+                                    from-name: root.dup-from-name;
+                                    parts: root.dup-parts;
+                                    busy: root.busy;
+                                    choosing <=> root.dup-choosing;
+                                    same(keep-first) => {
+                                        if keep-first { root.merge(root.dup-keep, root.dup-from); } else { root.merge(root.dup-from, root.dup-keep); }
+                                    }
+                                    different => { root.dismiss(root.dup-keep, root.dup-from); }
                                 }
                             }
                         }
                     }
-                    HorizontalLayout {
-                        alignment: start;
-                        ActionButton {
-                            text: @tr("Cancel");
-                            variant: "ghost";
-                            compact: true;
-                            clicked => { root.menu-moving = false; }
-                        }
-                    }
-                }
-                if root.menu-mates.length > 0: VerticalLayout {
-                    spacing: 6px;
-                    Rectangle { height: 1px; background: Theme.border-subtle; }
-                    Text {
-                        text: @tr("Combine with another device in this room, for a fan and its light or one thing listed twice:");
-                        color: Theme.muted;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-                    Flickable {
-                        height: Math.min(mates-list.preferred-height, 180px);
-                        content-height: mates-list.preferred-height;
-                        mates-list := VerticalLayout {
-                            spacing: 6px;
-                            for m in root.menu-mates: HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: m.name; color: Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                                ActionButton {
-                                    text: @tr("Combine");
-                                    compact: true;
-                                    enabled: !root.busy;
-                                    clicked => { root.merge(root.menu-device, m.id); }
-                                }
+
+                    if root.page == Page.talk: VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        PageHeader { title: @tr("Talk"); }
+                        VoicePanel {
+                            vertical-stretch: 1;
+                            phase: root.voice-phase;
+                            level: root.voice-level;
+                            partial: root.voice-partial;
+                            exchanges: root.exchanges;
+                            can-listen: root.can-listen;
+                            speech-note: root.speech-note;
+                            talk => { root.talk(); }
+                            stop => { root.stop-talk(); }
+                            send(t) => { root.send-voice-text(t); }
+                            retry(t) => { root.voice-retry(t); }
+                            open-settings => {
+                                root.open-page(Page.settings);
+                                root.back-to = Page.talk;
                             }
                         }
                     }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    ActionButton {
-                        text: root.menu-hidden ? @tr("Show device") : @tr("Hide device");
-                        variant: root.menu-hidden ? "secondary" : "danger";
-                        enabled: !root.busy;
-                        clicked => { root.set-hidden(root.menu-device, !root.menu-hidden); }
+
+                    if root.page == Page.more: VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        PageHeader { title: root.more-name; }
+                        MorePage {
+                            vertical-stretch: 1;
+                            narrow: root.narrow;
+                            is-android: root.is-android;
+                            people-count: root.people-count;
+                            automations-on: root.automations-on;
+                            automations-off: root.automations-off;
+                            look-alikes: root.look-alikes.length;
+                            open(p) => { root.open-page(p); }
+                        }
                     }
-                    ActionButton {
-                        text: @tr("Close");
-                        clicked => { root.menu-open = false; }
+
+                    if root.page == Page.people: VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        PageHeader {
+                            title: @tr("People");
+                            back: root.narrow ? root.back-name : "";
+                            go-back => { root.go-back(); }
+                        }
+                        PeopleContent {
+                            vertical-stretch: 1;
+                            narrow: root.narrow;
+                            busy: root.busy;
+                            live-active: root.live-active;
+                            live-paused: root.live-paused;
+                            poll-interval-s: root.poll-interval-s;
+                            poll-count: root.poll-count;
+                            last-latency-ms: root.last-latency-ms;
+                            last-updated-s: root.last-updated-s;
+                            presence-note: root.presence-note;
+                            people: root.people;
+                            scanners: root.scanners;
+                            changes: root.changes;
+                            set-poll-interval(s) => { root.set-poll-interval(s); }
+                            toggle-pause => { root.live-paused = !root.live-paused; }
+                            poll-now => { root.poll-presence-now(); }
+                            here(beacon, room) => { root.set-presence-room(beacon, room); }
+                            forget(beacon) => { root.forget-person(beacon); }
+                            rename(beacon, name) => { root.rename-person(beacon, name); }
+                        }
+                    }
+
+                    if root.page == Page.automations: VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        PageHeader {
+                            title: @tr("Automations");
+                            back: root.narrow ? root.back-name : "";
+                            can-refresh: true;
+                            busy: root.busy;
+                            go-back => { root.go-back(); }
+                            refresh => { root.refresh(); }
+                        }
+                        AutomationsView {
+                            vertical-stretch: 1;
+                            narrow: root.narrow;
+                            busy: root.busy;
+                            note: root.automations-note;
+                            ha-configured: root.automations-ha-configured;
+                            arbitrator-items: root.arbitrator-automations;
+                            legacy-items: root.legacy-automations;
+                            ha-items: root.ha-automations;
+                            room-rules: root.room-rules;
+                            set-room-rule(rule, room, on) => { root.set-room-rule(rule, room, on); }
+                            open-new(t) => { root.open-new-automation(t); }
+                            edit-item(id) => { root.open-edit-automation(id); }
+                            remove-item(id) => { root.delete-automation(id); }
+                            toggle-item(id, on) => { root.toggle-automation(id, on); }
+                            run-item(id) => { root.run-automation(id); }
+                        }
+                    }
+
+                    if root.page == Page.devices: VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        PageHeader {
+                            title: @tr("Devices");
+                            back: root.back-name;
+                            busy: root.busy;
+                            go-back => { root.go-back(); }
+                        }
+                        DevicesPage {
+                            vertical-stretch: 1;
+                            busy: root.busy;
+                            look-alikes: root.look-alikes;
+                            hidden: root.hidden-devices;
+                            find-new => { root.refresh-sources(); }
+                            merge(into, from) => { root.merge(into, from); }
+                            dismiss(a, b) => { root.dismiss(a, b); }
+                            show(id) => { root.set-hidden(id, false); }
+                        }
+                    }
+
+                    if root.page == Page.settings: VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        PageHeader {
+                            title: root.setup ? @tr("Connect to your home") : @tr("Settings");
+                            back: root.setup ? "" : root.back-name;
+                            busy: root.busy;
+                            go-back => { root.go-back(); }
+                        }
+                        Settings {
+                            vertical-stretch: 1;
+                            setup: root.setup;
+                            url <=> root.server-url;
+                            token <=> root.token;
+                            busy: root.busy;
+                            save(u, t) => { root.save-settings(u, t); }
+                            person-name <=> root.person-name;
+                            speak-replies <=> root.speak-replies;
+                            listen-on-open <=> root.listen-on-open;
+                            reply-volume <=> root.reply-volume;
+                            voice-names: root.voice-names;
+                            voice-index <=> root.voice-index;
+                            speech-out: root.speech-out;
+                            has-model-download: root.has-model-download;
+                            model-ready: root.model-ready;
+                            model-downloading: root.model-downloading;
+                            model-done-mb: root.model-done-mb;
+                            model-size-mb: root.model-size-mb;
+                            is-android: root.is-android;
+                            ble-beacon <=> root.ble-beacon;
+                            ble-fast <=> root.ble-fast;
+                            room-alerts <=> root.room-alerts;
+                            home-ssid <=> root.home-ssid;
+                            phone-status: root.phone-status;
+                            gate-known: root.gate-known;
+                            model-answers-all <=> root.model-answers-all;
+                            set-gate(open) => { root.set-gate(open); }
+                            prefs-changed => { root.prefs-changed(); }
+                            prefs-text-changed => { root.prefs-text-changed(); }
+                            test-voice => { root.test-voice(); }
+                            download-model => { root.download-model(); }
+                        }
+                    }
+
+                    if root.page == Page.tracking: VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        PageHeader {
+                            title: @tr("Room tracking");
+                            back: root.back-name;
+                            go-back => { root.go-back(); }
+                        }
+                        DebugPanel {
+                            vertical-stretch: 1;
+                            // Two columns need more than what the sidebar leaves.
+                            narrow: root.width < 1120px;
+                            busy: root.busy;
+                            live-active: root.live-active;
+                            live-paused: root.live-paused;
+                            poll-interval-s: root.poll-interval-s;
+                            poll-count: root.poll-count;
+                            poll-errors: root.poll-errors;
+                            moves-seen: root.moves-seen;
+                            last-latency-ms: root.last-latency-ms;
+                            avg-latency-ms: root.avg-latency-ms;
+                            last-updated-s: root.last-updated-s;
+                            active-scanners-count: root.active-scanners-count;
+                            presence-note: root.presence-note;
+                            debug-filter: root.debug-filter;
+                            people: root.people;
+                            scanners: root.scanners;
+                            events: root.debug-events;
+                            set-poll-interval(s) => { root.set-poll-interval(s); }
+                            toggle-pause => { root.live-paused = !root.live-paused; }
+                            poll-now => { root.poll-presence-now(); }
+                            clear-log => { root.clear-debug-log(); }
+                            mark(room) => { root.mark-presence(room); }
+                            set-filter(f) => { root.set-debug-filter(f); }
+                            here(beacon, room) => { root.set-presence-room(beacon, room); }
+                            forget(beacon) => { root.forget-person(beacon); }
+                            rename(beacon, name) => { root.rename-person(beacon, name); }
+                        }
                     }
                 }
             }
+
+            if root.narrow && !root.setup: BottomNav {
+                page: root.page;
+                home => { root.open-home(); }
+                talk => { root.open-talk(); }
+                more => { root.open-page(Page.more); }
             }
         }
-    }
 
-    // Room menu: rename it and choose its floor. The floor order (which is
-    // above which) also tells room presence whether stairs lead up or down.
-    if room-menu-open: Rectangle {
-        background: #000000a8;
-        TouchArea { clicked => { root.room-menu-open = false; } }
-        Rectangle {
-            width: Math.min(parent.width - 32px, 430px);
-            height: Math.min(parent.height - root.inset-top - root.inset-bottom - 32px, room-menu-layout.preferred-height);
-            y: root.inset-top + (parent.height - root.inset-top - root.inset-bottom - self.height) / 2;
-            background: Theme.surface;
-            border-radius: Theme.radius;
-            border-width: 1px;
-            border-color: Theme.border;
-            drop-shadow-blur: 28px;
-            drop-shadow-color: #00000090;
-            TouchArea { }
-            // Scrolls when the menu is taller than the screen (a phone with
-            // several floors and rooms to merge into).
-            room-menu-scroll := Flickable {
-            // A floor being dragged keeps the finger; the menu doesn't scroll.
-            interactive: root.drag-index < 0;
-            content-height: room-menu-layout.preferred-height;
-            content-width: self.width;
-            room-menu-layout := VerticalLayout {
-                width: room-menu-scroll.width;
-                padding: 18px;
-                spacing: 10px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text {
-                        text: root.room-menu-name;
-                        color: Theme.text;
-                        font-size: 16px;
-                        font-weight: 700;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    IconButton {
-                        icon: Icons.close;
-                        button-size: 28px;
-                        ghost: true;
-                        clicked => { root.room-menu-open = false; }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    LineEdit {
-                        text <=> root.room-menu-edit-name;
-                        placeholder-text: @tr("Name (empty uses the source's name)");
-                        horizontal-stretch: 1;
-                        accepted => { root.rename-room(root.room-menu-room, self.text); }
-                    }
-                    ActionButton {
-                        text: @tr("Rename");
-                        variant: "primary";
-                        enabled: !root.busy && root.room-menu-edit-name != root.room-menu-name;
-                        clicked => { root.rename-room(root.room-menu-room, root.room-menu-edit-name); }
-                    }
-                }
-                if root.height-floor == 0 && root.room-menu-lights.length > 0: VerticalLayout {
-                    spacing: 8px;
-                    Rectangle { height: 1px; background: Theme.border-subtle; }
+        // Device menu: its routes, which one is used first, and hiding.
+        if menu-open: Rectangle {
+            background: #000000a8;
+            TouchArea { clicked => { root.menu-open = false; } }
+            Rectangle {
+                width: Math.min(parent.width - 32px, 430px);
+                height: Math.min(parent.height - root.inset-top - root.inset-bottom - 32px, menu-layout.preferred-height);
+                y: root.inset-top + (parent.height - root.inset-top - root.inset-bottom - self.height) / 2;
+                background: Theme.surface;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.border;
+                drop-shadow-blur: 28px;
+                drop-shadow-color: #00000090;
+                TouchArea { }
+                // Scrolls when the controls make the menu taller than the screen.
+                menu-scroll := Flickable {
+                content-height: menu-layout.preferred-height;
+                content-width: self.width;
+                menu-layout := VerticalLayout {
+                    width: menu-scroll.width;
+                    padding: 18px;
+                    spacing: 10px;
                     HorizontalLayout {
-                        spacing: 10px;
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 1px;
-                            Text {
-                                text: @tr("Lights follow people");
-                                color: Theme.text;
-                                font-size: 13px;
-                                font-weight: 600;
-                            }
-                            Text {
-                                text: @tr("After sunset, on when someone comes in and off when the room is empty.");
-                                color: Theme.muted;
-                                font-size: 11px;
-                                wrap: word-wrap;
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            ToggleSwitch {
-                                checked: root.room-menu-follow-on;
-                                controlled: true;
-                                enabled: !root.busy && (root.room-menu-follow-on || root.room-menu-follow-any);
-                                active-color: Theme.accent;
-                                toggled(on) => { root.set-room-rule("lights_follow", root.room-menu-room, on); }
-                            }
-                        }
-                    }
-                    Text {
-                        text: @tr("Lights in the rule:");
-                        color: Theme.muted;
-                        font-size: 12px;
-                    }
-                    for l in root.room-menu-lights: HorizontalLayout {
-                        padding-left: 12px;
-                        spacing: 10px;
+                        spacing: 8px;
                         Text {
-                            text: l.name;
-                            color: l.included ? Theme.text : Theme.muted;
-                            font-size: 13px;
+                            text: root.menu-name;
+                            color: Theme.text;
+                            font-size: 16px;
+                            font-weight: 700;
+                            overflow: elide;
                             horizontal-stretch: 1;
                             vertical-alignment: center;
-                            overflow: elide;
                         }
-                        ToggleSwitch {
-                            checked: l.included;
-                            controlled: true;
+                        IconButton {
+                            icon: Icons.close;
+                            label: @tr("Close");
+                            button-size: 34px;
+                            ghost: true;
+                            clicked => { root.menu-open = false; }
+                        }
+                    }
+                    if root.menu-controls.length > 0: DeviceControls {
+                        controls: root.menu-controls;
+                        busy: root.menu-busy;
+                        control(entity, action, value, option) => { root.device-control(root.menu-device, entity, action, value, option); }
+                    }
+                    if root.menu-controls.length > 0: Rectangle { height: 1px; background: Theme.border-subtle; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            text <=> root.menu-edit-name;
+                            placeholder-text: @tr("Name (empty uses the source's name)");
+                            horizontal-stretch: 1;
+                            accepted => { root.rename(root.menu-device, self.text); }
+                        }
+                        ActionButton {
+                            text: @tr("Rename");
+                            variant: "primary";
+                            enabled: !root.busy && root.menu-edit-name != root.menu-name;
+                            clicked => { root.rename(root.menu-device, root.menu-edit-name); }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+                    Text {
+                        text: root.menu-routes.length > 1 ? @tr("Reached {} ways. The first is used unless it is unavailable.", root.menu-routes.length) : @tr("Reached through");
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    for r in root.menu-routes: HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: r.label;
+                            color: r.first ? Theme.text : Theme.muted;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                        if r.first && root.menu-routes.length > 1: Rectangle {
+                            height: 22px;
+                            horizontal-stretch: 0;
+                            width: in-use-txt.preferred-width + 16px;
+                            border-radius: 11px;
+                            background: Theme.accent.with-alpha(0.16);
+                            in-use-txt := Text {
+                                text: @tr("In use");
+                                color: Theme.accent;
+                                font-size: 12px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if !r.first: ActionButton {
+                            text: @tr("Use this");
+                            compact: true;
                             enabled: !root.busy;
-                            active-color: Theme.accent;
-                            toggled(on) => { root.set-light-follows(l.device, on); }
+                            clicked => { root.use-route(root.menu-device, r.entity); }
                         }
                     }
-                }
-                Rectangle { height: 1px; background: Theme.border-subtle; }
-                if root.height-floor == 0: Text {
-                    text: root.room-menu-floors.length > 0
-                        ? @tr("Floors, top first. Drag a floor by its name to reorder: room presence uses the order to tell up the stairs from down.")
-                        : @tr("This house has no floors yet. Add one:");
-                    color: Theme.muted;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                // One row per floor: drag it by its name to reorder (rows
-                // come top floor first), set the stairs height, move here.
-                if root.height-floor == 0: VerticalLayout {
-                spacing: 6px;
-                for f[i] in root.room-menu-floors: Rectangle {
-                    height: root.floor-row-h;
-                    z: i == root.drag-index ? 1 : 0;
-                    // The drag is measured here, on the row's resting place:
-                    // measured on the moving row, each step of the row ate
-                    // into the finger's distance and the drag felt stuck.
-                    TouchArea {
-                        x: 0;
-                        width: handle-name.width;
-                        enabled: !root.busy && root.room-menu-floors.length > 1;
-                        mouse-cursor: self.enabled ? grab : default;
-                        pointer-event(ev) => {
-                            if ev.kind == PointerEventKind.down {
-                                root.drag-index = i;
-                                root.drag-dy = 0;
-                            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
-                                if root.drag-index == i {
-                                    root.drop-floor(i, ev.kind == PointerEventKind.up);
-                                }
-                            }
-                        }
-                        moved => {
-                            if root.drag-index == i {
-                                root.drag-dy = self.mouse-y - self.pressed-y;
-                            }
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+                    if root.menu-move-choices.length > 0 && !root.menu-moving: HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            text: @tr("Move to room");
+                            compact: true;
+                            enabled: !root.busy;
+                            clicked => { root.menu-moving = true; }
                         }
                     }
-                    Rectangle {
-                        // The dragged row follows the finger; the rows it passes
-                        // slide out of its way, so the list re-sorts as you drag.
-                        y: i == root.drag-index ? root.drag-dy
-                            : root.drag-index < 0 ? 0
-                            : (i > root.drag-index && i <= root.drag-to) ? -(root.floor-row-h + 6px)
-                            : (i < root.drag-index && i >= root.drag-to) ? root.floor-row-h + 6px
-                            : 0;
-                        animate y { duration: i == root.drag-index ? 0ms : 120ms; easing: ease-out; }
-                        height: parent.height;
-                        border-radius: Theme.radius-sm;
-                        background: i == root.drag-index ? Theme.surface-hover : transparent;
-                        drop-shadow-blur: i == root.drag-index ? 12px : 0;
-                        drop-shadow-color: #00000080;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            padding-left: 2px;
-                            handle-name := HorizontalLayout {
+                    if root.menu-moving: VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: @tr("Move this device to:");
+                            color: Theme.muted;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        Flickable {
+                            height: Math.min(move-list.preferred-height, 220px);
+                            content-height: move-list.preferred-height;
+                            move-list := VerticalLayout {
                                 spacing: 6px;
-                                horizontal-stretch: 1;
-                                VerticalLayout {
-                                    alignment: center;
-                                    VectorIcon {
-                                        commands: Icons.grip;
-                                        tint: Theme.muted;
-                                        icon-size: 16px;
+                                for r in root.menu-move-choices: HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: r.name;
+                                        color: Theme.text;
+                                        font-size: 14px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    if r.floor != "": Text {
+                                        text: r.floor;
+                                        color: Theme.muted;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 0;
+                                    }
+                                    ActionButton {
+                                        text: @tr("Move here");
+                                        compact: true;
+                                        enabled: !root.busy;
+                                        clicked => { root.move-device(root.menu-device, r.id); }
                                     }
                                 }
-                                Text {
-                                    text: f.current ? @tr("● {}", f.name) : f.name;
-                                    color: f.current ? Theme.accent : Theme.text;
-                                    font-size: 13px;
-                                    font-weight: f.current ? 600 : 400;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
                             }
-                            // The stairs up from this floor: how high, for presence.
-                            if f.above != "": VerticalLayout {
-                                alignment: center;
-                                ActionButton {
-                                    text: f.height != "" ? @tr("{} m", f.height) : @tr("Set floor height");
-                                    // Unmeasured stairs count as 2.8 m; nudge to measure them.
-                                    variant: f.height != "" ? "secondary" : "attention";
-                                    compact: true;
-                                    enabled: !root.busy;
-                                    clicked => { root.open-height(i); }
-                                }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            ActionButton {
+                                text: @tr("Cancel");
+                                variant: "ghost";
+                                compact: true;
+                                clicked => { root.menu-moving = false; }
                             }
-                            if !f.current: VerticalLayout {
-                                alignment: center;
-                                ActionButton {
-                                    text: @tr("Move here");
-                                    compact: true;
-                                    enabled: !root.busy;
-                                    clicked => { root.set-room-floor(root.room-menu-room, f.id); }
+                        }
+                    }
+                    if root.menu-mates.length > 0: VerticalLayout {
+                        spacing: 6px;
+                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                        Text {
+                            text: @tr("Combine with another device in this room, for a fan and its light or one thing listed twice:");
+                            color: Theme.muted;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        Flickable {
+                            height: Math.min(mates-list.preferred-height, 180px);
+                            content-height: mates-list.preferred-height;
+                            mates-list := VerticalLayout {
+                                spacing: 6px;
+                                for m in root.menu-mates: HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: m.name; color: Theme.text; font-size: 14px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                    ActionButton {
+                                        text: @tr("Combine");
+                                        compact: true;
+                                        enabled: !root.busy;
+                                        clicked => { root.merge(root.menu-device, m.id); }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                }
-                if root.height-floor == 0: HorizontalLayout {
-                    spacing: 8px;
-                    LineEdit {
-                        text <=> root.room-menu-new-floor;
-                        placeholder-text: @tr("New floor for this room");
-                        horizontal-stretch: 1;
-                        accepted => { root.add-floor(root.room-menu-room, self.text); }
-                    }
-                    ActionButton {
-                        text: @tr("Add here");
-                        compact: true;
-                        enabled: !root.busy && root.room-menu-new-floor != "";
-                        clicked => { root.add-floor(root.room-menu-room, root.room-menu-new-floor); }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        ActionButton {
+                            text: root.menu-hidden ? @tr("Show device") : @tr("Hide device");
+                            variant: root.menu-hidden ? "secondary" : "danger";
+                            enabled: !root.busy;
+                            clicked => { root.set-hidden(root.menu-device, !root.menu-hidden); }
+                        }
+                        ActionButton {
+                            text: @tr("Close");
+                            clicked => { root.menu-open = false; }
+                        }
                     }
                 }
-                // One room known by two names ("Living Room" and "Family
-                // Room"): fold this one into the other.
-                if root.height-floor != 0: VerticalLayout {
+                }
+            }
+        }
+
+        // Room menu: rename it and choose its floor. The floor order (which is
+        // above which) also tells room presence whether stairs lead up or down.
+        if room-menu-open: Rectangle {
+            background: #000000a8;
+            TouchArea { clicked => { root.room-menu-open = false; } }
+            Rectangle {
+                width: Math.min(parent.width - 32px, 430px);
+                height: Math.min(parent.height - root.inset-top - root.inset-bottom - 32px, room-menu-layout.preferred-height);
+                y: root.inset-top + (parent.height - root.inset-top - root.inset-bottom - self.height) / 2;
+                background: Theme.surface;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.border;
+                drop-shadow-blur: 28px;
+                drop-shadow-color: #00000090;
+                TouchArea { }
+                // Scrolls when the menu is taller than the screen (a phone with
+                // several floors and rooms to merge into).
+                room-menu-scroll := Flickable {
+                // A floor being dragged keeps the finger; the menu doesn't scroll.
+                interactive: root.drag-index < 0;
+                content-height: room-menu-layout.preferred-height;
+                content-width: self.width;
+                room-menu-layout := VerticalLayout {
+                    width: room-menu-scroll.width;
+                    padding: 18px;
                     spacing: 10px;
-                    Text {
-                        text: root.height-floor-label;
-                        color: Theme.text;
-                        font-size: 14px;
-                        font-weight: 600;
-                        wrap: word-wrap;
-                    }
-                    Text {
-                        text: @tr("Room presence uses this to count flights of stairs. A floor without one counts as 2.8 m.");
-                        color: Theme.muted;
-                        font-size: 12px;
-                        wrap: word-wrap;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: root.room-menu-name;
+                            color: Theme.text;
+                            font-size: 16px;
+                            font-weight: 700;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        IconButton {
+                            icon: Icons.close;
+                            label: @tr("Close");
+                            button-size: 34px;
+                            ghost: true;
+                            clicked => { root.room-menu-open = false; }
+                        }
                     }
                     HorizontalLayout {
                         spacing: 8px;
                         LineEdit {
-                            text <=> root.height-edit;
-                            placeholder-text: @tr("Metres, e.g. 2.6");
-                            input-type: decimal;
+                            text <=> root.room-menu-edit-name;
+                            placeholder-text: @tr("Name (empty uses the source's name)");
                             horizontal-stretch: 1;
-                            accepted => { root.save-floor-height(root.height-floor, self.text); }
+                            accepted => { root.rename-room(root.room-menu-room, self.text); }
                         }
                         ActionButton {
-                            text: @tr("Save");
+                            text: @tr("Rename");
                             variant: "primary";
-                            enabled: !root.busy && root.measure-state == 0;
-                            clicked => { root.save-floor-height(root.height-floor, root.height-edit); }
+                            enabled: !root.busy && root.room-menu-edit-name != root.room-menu-name;
+                            clicked => { root.rename-room(root.room-menu-room, root.room-menu-edit-name); }
                         }
                     }
-                    if root.can-measure-height && root.measure-state == 0: HorizontalLayout {
+                    if root.height-floor == 0 && root.room-menu-lights.length > 0: VerticalLayout {
                         spacing: 8px;
-                        Text {
-                            text: @tr("Or measure it: press Start at one end of the stairs, walk to the other floor, stand still for 30 seconds, then press Done.");
-                            color: Theme.muted;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                        }
-                        ActionButton {
-                            text: @tr("Start");
-                            enabled: !root.busy;
-                            clicked => { root.measure-start(); }
-                        }
-                    }
-                    if root.measure-state != 0: HorizontalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: root.measure-status;
-                            color: Theme.text;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                        }
-                        ActionButton {
-                            text: @tr("Cancel");
-                            variant: "ghost";
-                            compact: true;
-                            clicked => { root.measure-cancel(); }
-                        }
-                        ActionButton {
-                            text: @tr("Done");
-                            variant: "primary";
-                            compact: true;
-                            enabled: root.measure-state == 2;
-                            clicked => { root.measure-done(); }
-                        }
-                    }
-                    if root.height-note != "": Text {
-                        text: root.height-note;
-                        color: Theme.accent;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-                    HorizontalLayout {
-                        alignment: space-between;
-                        ActionButton {
-                            text: @tr("Back to floors");
-                            variant: "ghost";
-                            compact: true;
-                            clicked => {
-                                root.measure-cancel();
-                                root.height-floor = 0;
+                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: @tr("Lights follow people");
+                                    color: Theme.text;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: @tr("After sunset, on when someone comes in and off when the room is empty.");
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ToggleSwitch {
+                                    label: @tr("Lights follow people");
+                                    checked: root.room-menu-follow-on;
+                                    controlled: true;
+                                    enabled: !root.busy && (root.room-menu-follow-on || root.room-menu-follow-any);
+                                    active-color: Theme.accent;
+                                    toggled(on) => { root.set-room-rule("lights_follow", root.room-menu-room, on); }
+                                }
                             }
                         }
-                        // Floors come top first, so the next flight up is the row above.
-                        if root.height-index > 0 && root.room-menu-floors[root.height-index - 1].above != "": ActionButton {
-                            text: @tr("Next: {} up ↑", root.room-menu-floors[root.height-index - 1].name);
-                            compact: true;
-                            enabled: root.measure-state == 0;
-                            clicked => { root.open-height(root.height-index - 1); }
+                        Text {
+                            text: @tr("Lights in the rule:");
+                            color: Theme.muted;
+                            font-size: 13px;
                         }
-                    }
-                }
-                if root.height-floor == 0 && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Rectangle { height: 1px; background: Theme.border-subtle; }
-                // Merging is a once-in-a-while fix, so the list waits behind a button.
-                if root.height-floor == 0 && root.room-menu-merge-choices.length > 0 && !root.room-menu-merging: HorizontalLayout {
-                    alignment: start;
-                    ActionButton {
-                        text: @tr("Merge into another room");
-                        compact: true;
-                        enabled: !root.busy;
-                        clicked => { root.room-menu-merging = true; }
-                    }
-                }
-                if root.height-floor == 0 && root.room-menu-merging && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Text {
-                    text: @tr("Same room as another? Merge it in: its devices move there, its name becomes another name for that room, and this room is removed (in Home Assistant too, when room changes sync there).");
-                    color: Theme.muted;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                if root.height-floor == 0 && root.room-menu-merging && root.room-menu-merge-into == 0: VerticalLayout {
-                    spacing: 8px;
-                    merge-list := VerticalLayout {
-                        spacing: 6px;
-                        for r in root.room-menu-merge-choices: HorizontalLayout {
-                            spacing: 8px;
+                        for l in root.room-menu-lights: HorizontalLayout {
+                            padding-left: 12px;
+                            spacing: 10px;
                             Text {
-                                text: r.name;
-                                color: Theme.text;
-                                font-size: 13px;
+                                text: l.name;
+                                color: l.included ? Theme.text : Theme.muted;
+                                font-size: 14px;
+                                horizontal-stretch: 1;
                                 vertical-alignment: center;
                                 overflow: elide;
-                                horizontal-stretch: 1;
                             }
-                            ActionButton {
-                                text: @tr("Merge into");
-                                compact: true;
+                            ToggleSwitch {
+                                label: l.name;
+                                checked: l.included;
+                                controlled: true;
                                 enabled: !root.busy;
-                                clicked => {
-                                    root.room-menu-merge-into = r.id;
-                                    root.room-menu-merge-name = r.name;
+                                active-color: Theme.accent;
+                                toggled(on) => { root.set-light-follows(l.device, on); }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+                    if root.height-floor == 0: Text {
+                        text: root.room-menu-floors.length > 0
+                            ? @tr("Floors, top first. Drag a floor by its name to reorder: room presence uses the order to tell up the stairs from down.")
+                            : @tr("This house has no floors yet. Add one:");
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    // One row per floor: drag it by its name to reorder (rows
+                    // come top floor first), set the stairs height, move here.
+                    if root.height-floor == 0: VerticalLayout {
+                    spacing: 6px;
+                    for f[i] in root.room-menu-floors: Rectangle {
+                        height: root.floor-row-h;
+                        z: i == root.drag-index ? 1 : 0;
+                        // The drag is measured here, on the row's resting place:
+                        // measured on the moving row, each step of the row ate
+                        // into the finger's distance and the drag felt stuck.
+                        TouchArea {
+                            x: 0;
+                            width: handle-name.width;
+                            enabled: !root.busy && root.room-menu-floors.length > 1;
+                            mouse-cursor: self.enabled ? grab : default;
+                            pointer-event(ev) => {
+                                if ev.kind == PointerEventKind.down {
+                                    root.drag-index = i;
+                                    root.drag-dy = 0;
+                                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                    if root.drag-index == i {
+                                        root.drop-floor(i, ev.kind == PointerEventKind.up);
+                                    }
+                                }
+                            }
+                            moved => {
+                                if root.drag-index == i {
+                                    root.drag-dy = self.mouse-y - self.pressed-y;
+                                }
+                            }
+                        }
+                        Rectangle {
+                            // The dragged row follows the finger; the rows it passes
+                            // slide out of its way, so the list re-sorts as you drag.
+                            y: i == root.drag-index ? root.drag-dy
+                                : root.drag-index < 0 ? 0
+                                : (i > root.drag-index && i <= root.drag-to) ? -(root.floor-row-h + 6px)
+                                : (i < root.drag-index && i >= root.drag-to) ? root.floor-row-h + 6px
+                                : 0;
+                            animate y { duration: i == root.drag-index ? 0ms : 120ms; easing: ease-out; }
+                            height: parent.height;
+                            border-radius: Theme.radius-sm;
+                            background: i == root.drag-index ? Theme.surface-hover : transparent;
+                            drop-shadow-blur: i == root.drag-index ? 12px : 0;
+                            drop-shadow-color: #00000080;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                padding-left: 2px;
+                                handle-name := HorizontalLayout {
+                                    spacing: 6px;
+                                    horizontal-stretch: 1;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        VectorIcon {
+                                            commands: Icons.grip;
+                                            tint: Theme.muted;
+                                            icon-size: 16px;
+                                        }
+                                    }
+                                    Text {
+                                        text: f.current ? @tr("● {}", f.name) : f.name;
+                                        color: f.current ? Theme.accent : Theme.text;
+                                        font-size: 14px;
+                                        font-weight: f.current ? 600 : 400;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                                // The stairs up from this floor: how high, for presence.
+                                if f.above != "": VerticalLayout {
+                                    alignment: center;
+                                    ActionButton {
+                                        text: f.height != "" ? @tr("{} m", f.height) : @tr("Set floor height");
+                                        // Unmeasured stairs count as 2.8 m; nudge to measure them.
+                                        variant: f.height != "" ? "secondary" : "attention";
+                                        compact: true;
+                                        enabled: !root.busy;
+                                        clicked => { root.open-height(i); }
+                                    }
+                                }
+                                if !f.current: VerticalLayout {
+                                    alignment: center;
+                                    ActionButton {
+                                        text: @tr("Move here");
+                                        compact: true;
+                                        enabled: !root.busy;
+                                        clicked => { root.set-room-floor(root.room-menu-room, f.id); }
+                                    }
                                 }
                             }
                         }
                     }
-                    HorizontalLayout {
-                        alignment: start;
+                    }
+                    if root.height-floor == 0: HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            text <=> root.room-menu-new-floor;
+                            placeholder-text: @tr("New floor for this room");
+                            horizontal-stretch: 1;
+                            accepted => { root.add-floor(root.room-menu-room, self.text); }
+                        }
                         ActionButton {
-                            text: @tr("Cancel");
-                            variant: "ghost";
+                            text: @tr("Add here");
                             compact: true;
-                            clicked => { root.room-menu-merging = false; }
+                            enabled: !root.busy && root.room-menu-new-floor != "";
+                            clicked => { root.add-floor(root.room-menu-room, root.room-menu-new-floor); }
                         }
                     }
-                }
-                if root.room-menu-merge-into != 0: Rectangle {
-                    background: Theme.danger.with-alpha(0.10);
-                    border-width: 1px;
-                    border-color: Theme.danger.with-alpha(0.35);
-                    border-radius: 10px;
-                    height: merge-confirm.preferred-height;
-                    merge-confirm := VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
+                    // One room known by two names ("Living Room" and "Family
+                    // Room"): fold this one into the other.
+                    if root.height-floor != 0: VerticalLayout {
+                        spacing: 10px;
                         Text {
-                            text: @tr("Merge “{}” into “{}”? This can't be undone here.", root.room-menu-name, root.room-menu-merge-name);
+                            text: root.height-floor-label;
                             color: Theme.text;
+                            font-size: 15px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: @tr("Room presence uses this to count flights of stairs. A floor without one counts as 2.8 m.");
+                            color: Theme.muted;
                             font-size: 13px;
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            alignment: end;
-                            ActionButton {
-                                text: @tr("Cancel");
-                                compact: true;
-                                clicked => { root.room-menu-merge-into = 0; }
+                            LineEdit {
+                                text <=> root.height-edit;
+                                placeholder-text: @tr("Metres, e.g. 2.6");
+                                input-type: decimal;
+                                horizontal-stretch: 1;
+                                accepted => { root.save-floor-height(root.height-floor, self.text); }
                             }
                             ActionButton {
-                                text: @tr("Merge");
-                                variant: "danger";
-                                compact: true;
+                                text: @tr("Save");
+                                variant: "primary";
+                                enabled: !root.busy && root.measure-state == 0;
+                                clicked => { root.save-floor-height(root.height-floor, root.height-edit); }
+                            }
+                        }
+                        if root.can-measure-height && root.measure-state == 0: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: @tr("Or measure it: press Start at one end of the stairs, walk to the other floor, stand still for 30 seconds, then press Done.");
+                                color: Theme.muted;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            ActionButton {
+                                text: @tr("Start");
                                 enabled: !root.busy;
-                                clicked => { root.merge-room(root.room-menu-merge-into, root.room-menu-room); }
+                                clicked => { root.measure-start(); }
+                            }
+                        }
+                        if root.measure-state != 0: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.measure-status;
+                                color: Theme.text;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            ActionButton {
+                                text: @tr("Cancel");
+                                variant: "ghost";
+                                compact: true;
+                                clicked => { root.measure-cancel(); }
+                            }
+                            ActionButton {
+                                text: @tr("Done");
+                                variant: "primary";
+                                compact: true;
+                                enabled: root.measure-state == 2;
+                                clicked => { root.measure-done(); }
+                            }
+                        }
+                        if root.height-note != "": Text {
+                            text: root.height-note;
+                            color: Theme.accent;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            ActionButton {
+                                text: @tr("Back to floors");
+                                variant: "ghost";
+                                compact: true;
+                                clicked => {
+                                    root.measure-cancel();
+                                    root.height-floor = 0;
+                                }
+                            }
+                            // Floors come top first, so the next flight up is the row above.
+                            if root.height-index > 0 && root.room-menu-floors[root.height-index - 1].above != "": ActionButton {
+                                text: @tr("Next: {} up ↑", root.room-menu-floors[root.height-index - 1].name);
+                                compact: true;
+                                enabled: root.measure-state == 0;
+                                clicked => { root.open-height(root.height-index - 1); }
                             }
                         }
                     }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    // Takes this room off its floor (presence then ignores stairs for it).
-                    if root.room-menu-on-floor: ActionButton {
-                        text: @tr("Remove from floor");
-                        enabled: !root.busy;
-                        clicked => { root.set-room-floor(root.room-menu-room, 0); }
+                    if root.height-floor == 0 && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Rectangle { height: 1px; background: Theme.border-subtle; }
+                    // Merging is a once-in-a-while fix, so the list waits behind a button.
+                    if root.height-floor == 0 && root.room-menu-merge-choices.length > 0 && !root.room-menu-merging: HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            text: @tr("Merge into another room");
+                            compact: true;
+                            enabled: !root.busy;
+                            clicked => { root.room-menu-merging = true; }
+                        }
                     }
-                    ActionButton {
-                        text: @tr("Close");
-                        clicked => { root.room-menu-open = false; }
+                    if root.height-floor == 0 && root.room-menu-merging && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Text {
+                        text: @tr("Same room as another? Merge it in: its devices move there, its name becomes another name for that room, and this room is removed (in Home Assistant too, when room changes sync there).");
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    if root.height-floor == 0 && root.room-menu-merging && root.room-menu-merge-into == 0: VerticalLayout {
+                        spacing: 8px;
+                        merge-list := VerticalLayout {
+                            spacing: 6px;
+                            for r in root.room-menu-merge-choices: HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: r.name;
+                                    color: Theme.text;
+                                    font-size: 14px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                ActionButton {
+                                    text: @tr("Merge into");
+                                    compact: true;
+                                    enabled: !root.busy;
+                                    clicked => {
+                                        root.room-menu-merge-into = r.id;
+                                        root.room-menu-merge-name = r.name;
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            ActionButton {
+                                text: @tr("Cancel");
+                                variant: "ghost";
+                                compact: true;
+                                clicked => { root.room-menu-merging = false; }
+                            }
+                        }
+                    }
+                    if root.room-menu-merge-into != 0: Rectangle {
+                        background: Theme.danger.with-alpha(0.10);
+                        border-width: 1px;
+                        border-color: Theme.danger.with-alpha(0.35);
+                        border-radius: 10px;
+                        height: merge-confirm.preferred-height;
+                        merge-confirm := VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            Text {
+                                text: @tr("Merge “{}” into “{}”? This can't be undone here.", root.room-menu-name, root.room-menu-merge-name);
+                                color: Theme.text;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+                                ActionButton {
+                                    text: @tr("Cancel");
+                                    compact: true;
+                                    clicked => { root.room-menu-merge-into = 0; }
+                                }
+                                ActionButton {
+                                    text: @tr("Merge");
+                                    variant: "danger";
+                                    compact: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.merge-room(root.room-menu-merge-into, root.room-menu-room); }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        // Takes this room off its floor (presence then ignores stairs for it).
+                        if root.room-menu-on-floor: ActionButton {
+                            text: @tr("Remove from floor");
+                            enabled: !root.busy;
+                            clicked => { root.set-room-floor(root.room-menu-room, 0); }
+                        }
+                        ActionButton {
+                            text: @tr("Close");
+                            clicked => { root.room-menu-open = false; }
+                        }
                     }
                 }
-            }
+                }
             }
         }
-    }
 
-    if auto-editor-open: AutomationEditorModal {
-        narrow: root.narrow;
-        busy: root.busy;
-        editing: root.auto-editor-editing;
-        error-text: root.auto-editor-error;
-        inset-top: root.inset-top;
-        inset-bottom: root.inset-bottom;
-        draft-name <=> root.auto-draft-name;
-        draft-description <=> root.auto-draft-description;
-        trigger-kinds: root.auto-trigger-kinds;
-        trigger-kind-index <=> root.auto-trigger-kind-index;
-        presence-people: root.auto-presence-people;
-        trigger-person-index <=> root.auto-trigger-person-index;
-        ha-people: root.auto-ha-people;
-        trigger-ha-person-index <=> root.auto-trigger-ha-person-index;
-        room-names: root.auto-room-names;
-        trigger-room-index <=> root.auto-trigger-room-index;
-        trigger-time <=> root.auto-trigger-time;
-        sun-events: root.auto-sun-events;
-        trigger-sun-index <=> root.auto-trigger-sun-index;
-        trigger-offset-min <=> root.auto-trigger-offset-min;
-        trigger-for-s <=> root.auto-trigger-for-s;
-        state-target-names: root.auto-state-target-names;
-        trigger-state-target-index <=> root.auto-trigger-state-target-index;
-        trigger-state-to <=> root.auto-trigger-state-to;
-        draft-conditions: root.auto-draft-conditions;
-        cond-kinds: root.auto-cond-kinds;
-        cond-kind-index <=> root.auto-cond-kind-index;
-        cond-room-index <=> root.auto-cond-room-index;
-        cond-after <=> root.auto-cond-after;
-        cond-before <=> root.auto-cond-before;
-        cond-state-target-index <=> root.auto-cond-state-target-index;
-        cond-state-value <=> root.auto-cond-state-value;
-        draft-actions: root.auto-draft-actions;
-        action-is-delay <=> root.auto-action-is-delay;
-        action-target-names: root.auto-action-target-names;
-        action-target-index <=> root.auto-action-target-index;
-        action-choices: root.auto-action-choices;
-        action-choice-index <=> root.auto-action-choice-index;
-        action-needs-value: root.auto-action-needs-value;
-        action-value <=> root.auto-action-value;
-        action-delay-s <=> root.auto-action-delay-s;
-        close => { root.auto-editor-open = false; }
-        apply-template(t) => { root.apply-automation-template(t); }
-        add-condition => { root.auto-add-condition(); }
-        remove-condition(i) => { root.auto-remove-condition(i); }
-        action-target-changed(i) => { root.auto-action-target-changed(i); }
-        action-choice-changed(i) => { root.auto-action-choice-changed(i); }
-        add-action => { root.auto-add-action(); }
-        remove-action(i) => { root.auto-remove-action(i); }
-        save => { root.save-automation(); }
+        if auto-editor-open: AutomationEditorModal {
+            narrow: root.narrow;
+            busy: root.busy;
+            editing: root.auto-editor-editing;
+            error-text: root.auto-editor-error;
+            inset-top: root.inset-top;
+            inset-bottom: root.inset-bottom;
+            draft-name <=> root.auto-draft-name;
+            draft-description <=> root.auto-draft-description;
+            trigger-kinds: root.auto-trigger-kinds;
+            trigger-kind-index <=> root.auto-trigger-kind-index;
+            presence-people: root.auto-presence-people;
+            trigger-person-index <=> root.auto-trigger-person-index;
+            ha-people: root.auto-ha-people;
+            trigger-ha-person-index <=> root.auto-trigger-ha-person-index;
+            room-names: root.auto-room-names;
+            trigger-room-index <=> root.auto-trigger-room-index;
+            trigger-time <=> root.auto-trigger-time;
+            sun-events: root.auto-sun-events;
+            trigger-sun-index <=> root.auto-trigger-sun-index;
+            trigger-offset-min <=> root.auto-trigger-offset-min;
+            trigger-for-s <=> root.auto-trigger-for-s;
+            state-target-names: root.auto-state-target-names;
+            trigger-state-target-index <=> root.auto-trigger-state-target-index;
+            trigger-state-to <=> root.auto-trigger-state-to;
+            draft-conditions: root.auto-draft-conditions;
+            cond-kinds: root.auto-cond-kinds;
+            cond-kind-index <=> root.auto-cond-kind-index;
+            cond-room-index <=> root.auto-cond-room-index;
+            cond-after <=> root.auto-cond-after;
+            cond-before <=> root.auto-cond-before;
+            cond-state-target-index <=> root.auto-cond-state-target-index;
+            cond-state-value <=> root.auto-cond-state-value;
+            draft-actions: root.auto-draft-actions;
+            action-is-delay <=> root.auto-action-is-delay;
+            action-target-names: root.auto-action-target-names;
+            action-target-index <=> root.auto-action-target-index;
+            action-choices: root.auto-action-choices;
+            action-choice-index <=> root.auto-action-choice-index;
+            action-needs-value: root.auto-action-needs-value;
+            action-value <=> root.auto-action-value;
+            action-delay-s <=> root.auto-action-delay-s;
+            close => { root.auto-editor-open = false; }
+            apply-template(t) => { root.apply-automation-template(t); }
+            add-condition => { root.auto-add-condition(); }
+            remove-condition(i) => { root.auto-remove-condition(i); }
+            action-target-changed(i) => { root.auto-action-target-changed(i); }
+            action-choice-changed(i) => { root.auto-action-choice-changed(i); }
+            add-action => { root.auto-add-action(); }
+            remove-action(i) => { root.auto-remove-action(i); }
+            save => { root.save-automation(); }
+        }
     }
 }

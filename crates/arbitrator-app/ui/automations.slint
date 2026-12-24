@@ -61,7 +61,7 @@ component OriginPill inherits Rectangle {
         color: origin == "arbitrator" ? Theme.accent
             : origin == "legacy_homevoice" ? Theme.active
             : Theme.muted;
-        font-size: 10px;
+        font-size: 12px;
         font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -86,7 +86,7 @@ component RuleLine inherits HorizontalLayout {
             Text {
                 text: root.tag;
                 color: root.tag-color;
-                font-size: 10px;
+                font-size: 12px;
                 font-weight: 700;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -96,7 +96,7 @@ component RuleLine inherits HorizontalLayout {
     Text {
         text: root.value;
         color: Theme.text;
-        font-size: 12px;
+        font-size: 13px;
         wrap: word-wrap;
         horizontal-stretch: 1;
         vertical-alignment: center;
@@ -107,10 +107,10 @@ component TemplateChip inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
     callback clicked();
-    height: 28px;
-    width: chip-txt.preferred-width + 20px;
+    height: 34px;
+    width: chip-txt.preferred-width + 24px;
     horizontal-stretch: 0;
-    border-radius: 14px;
+    border-radius: 17px;
     background: root.active ? Theme.accent.with-alpha(0.20)
         : touch.pressed ? Theme.border
         : touch.has-hover ? Theme.surface-hover
@@ -120,7 +120,7 @@ component TemplateChip inherits Rectangle {
     chip-txt := Text {
         text: root.label;
         color: root.active ? Theme.accent : Theme.text-secondary;
-        font-size: 12px;
+        font-size: 13px;
         font-weight: root.active ? 600 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -176,7 +176,7 @@ component AutomationCard inherits Rectangle {
                 Text {
                     text: item.name;
                     color: Theme.text;
-                    font-size: 14px;
+                    font-size: 15px;
                     font-weight: 700;
                     wrap: word-wrap;
                 }
@@ -187,7 +187,7 @@ component AutomationCard inherits Rectangle {
                     if item.last-triggered != "": Text {
                         text: @tr("Ran {}", item.last-triggered);
                         color: Theme.muted;
-                        font-size: 11px;
+                        font-size: 12px;
                         vertical-alignment: center;
                     }
                 }
@@ -196,6 +196,7 @@ component AutomationCard inherits Rectangle {
                 alignment: center;
                 horizontal-stretch: 0;
                 ToggleSwitch {
+                    label: item.name;
                     checked: item.enabled;
                     controlled: true;
                     enabled: !root.busy;
@@ -208,7 +209,7 @@ component AutomationCard inherits Rectangle {
         if item.description != "": Text {
             text: item.description;
             color: Theme.text-secondary;
-            font-size: 12px;
+            font-size: 13px;
             wrap: word-wrap;
         }
 
@@ -292,14 +293,14 @@ component RoomRuleCard inherits Rectangle {
         Text {
             text: root.group.rule == "lights_follow" ? @tr("Lights follow people") : root.group.rule;
             color: Theme.text;
-            font-size: 14px;
+            font-size: 15px;
             font-weight: 700;
             wrap: word-wrap;
         }
         if root.group.rule == "lights_follow": Text {
             text: @tr("From sunset to sunrise, the room's lights turn on when someone comes in, and off when they leave and no one else is there. Only people whose phone Arbitrator tracks count. Choose which lights in the room's settings (the pencil).");
             color: Theme.text-secondary;
-            font-size: 12px;
+            font-size: 13px;
             wrap: word-wrap;
         }
         for r in root.group.rooms: HorizontalLayout {
@@ -312,20 +313,20 @@ component RoomRuleCard inherits Rectangle {
                 Text {
                     text: r.room;
                     color: r.controls != "" ? Theme.text : Theme.muted;
-                    font-size: 13px;
+                    font-size: 14px;
                     font-weight: 600;
                     overflow: elide;
                 }
                 Text {
                     text: r.controls != "" ? r.controls : r.has-lights ? @tr("No lights chosen. Choose them in the room's settings.") : @tr("No lights in this room");
                     color: Theme.muted;
-                    font-size: 11px;
+                    font-size: 12px;
                     wrap: word-wrap;
                 }
                 if r.controls != "" && !r.sensor: Text {
                     text: @tr("No room sensor heard here yet");
                     color: Theme.active;
-                    font-size: 11px;
+                    font-size: 12px;
                     wrap: word-wrap;
                 }
             }
@@ -333,6 +334,7 @@ component RoomRuleCard inherits Rectangle {
                 alignment: center;
                 horizontal-stretch: 0;
                 ToggleSwitch {
+                    label: r.room;
                     checked: r.enabled;
                     controlled: true;
                     enabled: !root.busy && (r.enabled || r.controls != "");
@@ -378,7 +380,7 @@ export component AutomationsView inherits VerticalLayout {
             Text {
                 text: @tr("Managed in Home Assistant using When / If / Then rules.");
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: 13px;
                 wrap: word-wrap;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
@@ -398,14 +400,14 @@ export component AutomationsView inherits VerticalLayout {
         }
 
         if root.ha-configured: Flickable {
-            height: 30px;
+            height: 36px;
             content-width: tpl-row.preferred-width;
             tpl-row := HorizontalLayout {
                 spacing: 6px;
                 Text {
                     text: @tr("Templates:");
                     color: Theme.muted;
-                    font-size: 11px;
+                    font-size: 12px;
                     font-weight: 600;
                     vertical-alignment: center;
                 }
@@ -423,8 +425,7 @@ export component AutomationsView inherits VerticalLayout {
             padding-left: Theme.gap;
             padding-right: Theme.gap;
             padding-top: 2px;
-            // Clearance for the desktop floating Talk button.
-            padding-bottom: root.narrow ? Theme.gap : 92px;
+            padding-bottom: Theme.gap;
             spacing: 12px;
             alignment: start;
 
@@ -443,7 +444,7 @@ export component AutomationsView inherits VerticalLayout {
                         ? @tr("Home Assistant REST access isn't configured on the server.")
                         : @tr("Couldn't load automations ({}).", root.note);
                     color: Theme.text;
-                    font-size: 12px;
+                    font-size: 13px;
                     wrap: word-wrap;
                     vertical-alignment: center;
                 }
@@ -458,9 +459,9 @@ export component AutomationsView inherits VerticalLayout {
                 ha-off-txt := Text {
                     x: 12px;
                     width: parent.width - 24px;
-                    text: @tr("Showing synced automations read-only. Configure ARB_HA_URL and ARB_HA_TOKEN on the server to create, edit, or run automations.");
+                    text: @tr("Read-only for now: the server can't change automations in Home Assistant yet.");
                     color: Theme.text-secondary;
-                    font-size: 12px;
+                    font-size: 13px;
                     wrap: word-wrap;
                     vertical-alignment: center;
                 }
@@ -471,7 +472,7 @@ export component AutomationsView inherits VerticalLayout {
                 Text {
                     text: @tr("Ready-made rules");
                     color: Theme.text;
-                    font-size: 14px;
+                    font-size: 15px;
                     font-weight: 700;
                 }
                 for g in root.room-rules: RoomRuleCard {
@@ -494,7 +495,7 @@ export component AutomationsView inherits VerticalLayout {
                         width: parent.width - 24px;
                         text: @tr("Legacy MeatHandler automations found in Home Assistant. Recreate them with the templates above, then remove the old copies here.");
                         color: Theme.text;
-                        font-size: 12px;
+                        font-size: 13px;
                         wrap: word-wrap;
                         vertical-alignment: center;
                     }
@@ -512,7 +513,7 @@ export component AutomationsView inherits VerticalLayout {
             Text {
                 text: @tr("Arbitrator automations");
                 color: Theme.text;
-                font-size: 14px;
+                font-size: 15px;
                 font-weight: 700;
             }
             if root.arbitrator-items.length == 0: Rectangle {
@@ -527,13 +528,13 @@ export component AutomationsView inherits VerticalLayout {
                     Text {
                         text: @tr("No Arbitrator automations yet.");
                         color: Theme.text;
-                        font-size: 13px;
+                        font-size: 14px;
                         font-weight: 600;
                     }
                     Text {
                         text: @tr("Pick a template above or tap New automation to build a When / If / Then rule.");
                         color: Theme.muted;
-                        font-size: 12px;
+                        font-size: 13px;
                         wrap: word-wrap;
                     }
                 }
@@ -552,13 +553,13 @@ export component AutomationsView inherits VerticalLayout {
                 Text {
                     text: @tr("Other Home Assistant automations");
                     color: Theme.text;
-                    font-size: 14px;
+                    font-size: 15px;
                     font-weight: 700;
                 }
                 Text {
                     text: @tr("Managed directly in Home Assistant. You can turn them on, off, or run them here.");
                     color: Theme.muted;
-                    font-size: 12px;
+                    font-size: 13px;
                     wrap: word-wrap;
                 }
                 for a in root.ha-items: AutomationCard {
@@ -598,7 +599,7 @@ component EditorSection inherits Rectangle {
                 Text {
                     text: root.badge;
                     color: root.accent-color;
-                    font-size: 10px;
+                    font-size: 12px;
                     font-weight: 700;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -607,7 +608,7 @@ component EditorSection inherits Rectangle {
             Text {
                 text: root.title;
                 color: Theme.text;
-                font-size: 13px;
+                font-size: 14px;
                 font-weight: 700;
                 vertical-alignment: center;
             }
@@ -708,14 +709,15 @@ export component AutomationEditorModal inherits Rectangle {
                 }
                 IconButton {
                     icon: Icons.close;
+                    label: @tr("Close");
                     icon-size: 18px;
-                    button-size: 32px;
+                    button-size: 34px;
                     clicked => { root.close(); }
                 }
             }
 
             if !root.editing: Flickable {
-                height: 30px;
+                height: 36px;
                 content-width: modal-tpls.preferred-width;
                 modal-tpls := HorizontalLayout {
                     spacing: 6px;
@@ -768,19 +770,19 @@ export component AutomationEditorModal inherits Rectangle {
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     spacing: 2px;
-                                    Text { text: @tr("Person"); color: Theme.muted; font-size: 11px; }
-                                    ComboBox { model: root.presence-people; current-index <=> root.trigger-person-index; }
+                                    Text { text: @tr("Person"); color: Theme.muted; font-size: 12px; }
+                                    ComboBox { min-width: 120px; model: root.presence-people; current-index <=> root.trigger-person-index; }
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     spacing: 2px;
-                                    Text { text: @tr("Room"); color: Theme.muted; font-size: 11px; }
-                                    ComboBox { model: root.room-names; current-index <=> root.trigger-room-index; }
+                                    Text { text: @tr("Room"); color: Theme.muted; font-size: 12px; }
+                                    ComboBox { min-width: 120px; model: root.room-names; current-index <=> root.trigger-room-index; }
                                 }
                             }
                             HorizontalLayout {
                                 spacing: 8px;
-                                Text { text: @tr("Hold for (seconds):"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                Text { text: @tr("Hold for (seconds):"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
                                 LineEdit { width: 90px; text <=> root.trigger-for-s; placeholder-text: "0"; }
                             }
                         }
@@ -788,11 +790,11 @@ export component AutomationEditorModal inherits Rectangle {
                         // 2: Arrive home, 3: Leave home
                         if root.trigger-kind-index == 2 || root.trigger-kind-index == 3: VerticalLayout {
                             spacing: 6px;
-                            Text { text: @tr("Home Assistant person"); color: Theme.muted; font-size: 11px; }
+                            Text { text: @tr("Home Assistant person"); color: Theme.muted; font-size: 12px; }
                             ComboBox { model: root.ha-people; current-index <=> root.trigger-ha-person-index; }
                             HorizontalLayout {
                                 spacing: 8px;
-                                Text { text: @tr("Hold for (seconds):"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                Text { text: @tr("Hold for (seconds):"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
                                 LineEdit { width: 90px; text <=> root.trigger-for-s; placeholder-text: "0"; }
                             }
                         }
@@ -800,7 +802,7 @@ export component AutomationEditorModal inherits Rectangle {
                         // 4: Time of day
                         if root.trigger-kind-index == 4: HorizontalLayout {
                             spacing: 8px;
-                            Text { text: @tr("Time (HH:MM):"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            Text { text: @tr("Time (HH:MM):"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
                             LineEdit { width: 110px; text <=> root.trigger-time; placeholder-text: "20:00"; }
                         }
 
@@ -809,10 +811,11 @@ export component AutomationEditorModal inherits Rectangle {
                             spacing: 8px;
                             ComboBox {
                                 horizontal-stretch: 1;
+                                min-width: 110px;
                                 model: root.sun-events;
                                 current-index <=> root.trigger-sun-index;
                             }
-                            Text { text: @tr("Offset (min):"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            Text { text: @tr("Offset (min):"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
                             LineEdit { width: 80px; text <=> root.trigger-offset-min; placeholder-text: "0"; }
                         }
 
@@ -822,9 +825,9 @@ export component AutomationEditorModal inherits Rectangle {
                             ComboBox { model: root.state-target-names; current-index <=> root.trigger-state-target-index; }
                             HorizontalLayout {
                                 spacing: 8px;
-                                Text { text: @tr("Changes to:"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
-                                LineEdit { horizontal-stretch: 1; text <=> root.trigger-state-to; placeholder-text: @tr("on / off / open"); }
-                                Text { text: @tr("For (s):"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                Text { text: @tr("Changes to:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                                LineEdit { horizontal-stretch: 1; min-width: 90px; text <=> root.trigger-state-to; placeholder-text: @tr("on / off / open"); }
+                                Text { text: @tr("For (s):"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
                                 LineEdit { width: 70px; text <=> root.trigger-for-s; placeholder-text: "0"; }
                             }
                         }
@@ -849,15 +852,16 @@ export component AutomationEditorModal inherits Rectangle {
                                 Text {
                                     text: c.label;
                                     color: Theme.text;
-                                    font-size: 12px;
+                                    font-size: 13px;
                                     overflow: elide;
                                     horizontal-stretch: 1;
                                     vertical-alignment: center;
                                 }
                                 IconButton {
                                     icon: Icons.close;
-                                    icon-size: 14px;
-                                    button-size: 26px;
+                                    label: @tr("Remove");
+                                    icon-size: 16px;
+                                    button-size: 32px;
                                     clicked => { root.remove-condition(c.index); }
                                 }
                             }
@@ -880,9 +884,9 @@ export component AutomationEditorModal inherits Rectangle {
                         // 2: Time window
                         if root.cond-kind-index == 2: HorizontalLayout {
                             spacing: 8px;
-                            Text { text: @tr("From:"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            Text { text: @tr("From:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
                             LineEdit { width: 90px; text <=> root.cond-after; placeholder-text: "18:00"; }
-                            Text { text: @tr("To:"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            Text { text: @tr("To:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
                             LineEdit { width: 90px; text <=> root.cond-before; placeholder-text: "23:00"; }
                         }
                         // 3: Room empty, 4: Room occupied
@@ -900,6 +904,7 @@ export component AutomationEditorModal inherits Rectangle {
                             }
                             LineEdit {
                                 horizontal-stretch: 1;
+                                min-width: 100px;
                                 text <=> root.cond-state-value;
                                 placeholder-text: @tr("on / off");
                             }
@@ -925,15 +930,16 @@ export component AutomationEditorModal inherits Rectangle {
                                 Text {
                                     text: (a.index + 1) + ". " + a.label;
                                     color: Theme.text;
-                                    font-size: 12px;
+                                    font-size: 13px;
                                     overflow: elide;
                                     horizontal-stretch: 1;
                                     vertical-alignment: center;
                                 }
                                 IconButton {
                                     icon: Icons.close;
-                                    icon-size: 14px;
-                                    button-size: 26px;
+                                    label: @tr("Remove");
+                                    icon-size: 16px;
+                                    button-size: 32px;
                                     clicked => { root.remove-action(a.index); }
                                 }
                             }
@@ -977,6 +983,7 @@ export component AutomationEditorModal inherits Rectangle {
                                 }
                                 if root.action-needs-value: LineEdit {
                                     horizontal-stretch: 1;
+                                    min-width: 100px;
                                     text <=> root.action-value;
                                     placeholder-text: @tr("Value");
                                 }
@@ -985,7 +992,7 @@ export component AutomationEditorModal inherits Rectangle {
 
                         if root.action-is-delay: HorizontalLayout {
                             spacing: 6px;
-                            Text { text: @tr("Seconds:"); color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            Text { text: @tr("Seconds:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
                             LineEdit { width: 80px; text <=> root.action-delay-s; placeholder-text: "60"; }
                             TemplateChip { label: "30s"; clicked => { root.action-delay-s = "30"; } }
                             TemplateChip { label: "1m"; clicked => { root.action-delay-s = "60"; } }
@@ -998,7 +1005,7 @@ export component AutomationEditorModal inherits Rectangle {
             if root.error-text != "": Text {
                 text: root.error-text;
                 color: Theme.danger;
-                font-size: 12px;
+                font-size: 13px;
                 wrap: word-wrap;
             }
 

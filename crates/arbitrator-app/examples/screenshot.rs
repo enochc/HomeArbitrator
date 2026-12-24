@@ -5,10 +5,10 @@
 
 use std::rc::Rc;
 
-use arbitrator_app::{sample, AppWindow, Screen};
+use arbitrator_app::{sample, AppWindow, Page, Screen};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
-use slint::platform::{Platform, PlatformError, WindowAdapter};
-use slint::{ComponentHandle, PhysicalSize};
+use slint::platform::{Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 
@@ -70,6 +70,7 @@ fn main() {
         room: Some(2),
         duplicates: vec![arbitrator_api::Duplicate { a: 3, b: 12, reason: "same_state".into() }],
         presence: Some(p2),
+        presence_fresh: true,
         presence_note: String::new(),
         telemetry,
         debug_filter: "all".into(),
@@ -83,9 +84,40 @@ fn main() {
     shot(&window, &ui, 1000, 640, &dir.join("desktop.png"));
     shot(&window, &ui, 400, 820, &dir.join("phone.png"));
     shot(&window, &ui, 330, 700, &dir.join("narrow.png"));
+    // The lamp's colors, behind the circle.
+    let (position, button) = (LogicalPosition::new(359.0, 188.0), PointerEventButton::Left);
+    window.set_size(PhysicalSize::new(400, 820));
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    shot(&window, &ui, 400, 820, &dir.join("colors-phone.png"));
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    // A phone on its side.
+    shot(&window, &ui, 820, 380, &dir.join("short.png"));
+    ui.set_all_rooms(true);
+    shot(&window, &ui, 400, 820, &dir.join("rooms-phone.png"));
+    shot(&window, &ui, 330, 600, &dir.join("rooms-narrow.png"));
+    ui.set_person_name("".into());
+    screen.render(&ui);
+    shot(&window, &ui, 400, 820, &dir.join("rooms-no-name-phone.png"));
+    ui.set_person_name("Sam".into());
+    ui.set_all_rooms(false);
+    ui.set_finding_room(true);
+    screen.render(&ui);
+    shot(&window, &ui, 400, 820, &dir.join("finding-room-phone.png"));
+    ui.set_finding_room(false);
+    ui.set_dup_reviewing(true);
+    shot(&window, &ui, 1000, 760, &dir.join("same-device.png"));
     ui.set_dup_choosing(true);
-    shot(&window, &ui, 1000, 640, &dir.join("choose-name.png"));
+    shot(&window, &ui, 1000, 760, &dir.join("choose-name.png"));
     ui.set_dup_choosing(false);
+    ui.set_dup_reviewing(false);
+    for (page, name) in [(Page::More, "more"), (Page::Devices, "devices")] {
+        ui.set_page(page);
+        shot(&window, &ui, 1000, 640, &dir.join(format!("{name}.png")));
+        shot(&window, &ui, 400, 820, &dir.join(format!("{name}-phone.png")));
+    }
+    ui.set_page(Page::Home);
     screen.room = Some(3);
     screen.render(&ui);
     shot(&window, &ui, 1000, 640, &dir.join("fan.png"));
@@ -200,9 +232,9 @@ fn main() {
     ui.set_room_menu_merge_into(0);
     ui.set_room_menu_open(false);
 
-    // Home Assistant automations, listed apart from rooms.
+    // Automations have their own page.
     screen.automations = Some(sample::automations());
-    screen.room = Some(arbitrator_app::view::AUTOMATIONS);
+    ui.set_page(Page::Automations);
     screen.render(&ui);
     shot(&window, &ui, 1000, 720, &dir.join("automations.png"));
     shot(&window, &ui, 400, 820, &dir.join("automations-phone.png"));
@@ -224,21 +256,23 @@ fn main() {
     screen.open_automation_editor(&ui, Some("arbitrator_shed".into()), gone);
     shot(&window, &ui, 400, 820, &dir.join("automation-editor-missing-phone.png"));
     ui.set_auto_editor_open(false);
-    screen.room = Some(2);
 
     screen.render(&ui);
-    ui.set_people_open(true);
+    ui.set_page(Page::People);
     shot(&window, &ui, 1000, 640, &dir.join("people.png"));
     shot(&window, &ui, 400, 820, &dir.join("people-phone.png"));
     shot(&window, &ui, 1000, 1200, &dir.join("people-tall.png"));
-    ui.set_people_open(false);
 
-    ui.set_debug_open(true);
+    ui.set_page(Page::Tracking);
     shot(&window, &ui, 1000, 680, &dir.join("debug.png"));
+    shot(&window, &ui, 1280, 760, &dir.join("debug-wide.png"));
     shot(&window, &ui, 400, 820, &dir.join("debug-phone.png"));
-    ui.set_debug_open(false);
 
-    ui.set_settings_open(true);
+    // First run: only the server.
+    ui.set_page(Page::Settings);
+    ui.set_setup(true);
+    shot(&window, &ui, 400, 820, &dir.join("setup-phone.png"));
+    ui.set_setup(false);
     // A stand-in, so a screenshot never shows the real address.
     ui.set_server_url("https://meathandler.example.net".into());
     ui.set_person_name("Enoch".into());
@@ -253,13 +287,11 @@ fn main() {
     ui.set_model_done_mb(61);
     ui.set_is_android(true);
     shot(&window, &ui, 400, 1300, &dir.join("settings-phone.png"));
-    ui.set_settings_open(false);
     ui.set_model_downloading(false);
     ui.set_model_ready(true);
 
-    // Push-to-talk: the button on the home view, then the conversation.
+    // Push-to-talk: the conversation.
     ui.set_can_listen(true);
-    shot(&window, &ui, 1000, 640, &dir.join("talk-button.png"));
     let cards = slint::VecModel::from(vec![
         arbitrator_app::ExchangeItem {
             you: "turn on the desk lamp".into(),
@@ -279,7 +311,7 @@ fn main() {
         },
     ]);
     ui.set_exchanges(slint::ModelRc::new(cards));
-    ui.set_voice_open(true);
+    ui.set_page(Page::Talk);
     ui.set_voice_phase("listening".into());
     ui.set_voice_level(0.6);
     shot(&window, &ui, 1000, 680, &dir.join("talk.png"));

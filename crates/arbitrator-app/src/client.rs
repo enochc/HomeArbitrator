@@ -52,6 +52,8 @@ impl Client {
             .timeout_connect(Duration::from_secs(5))
             // Actions wait up to 2 s for the new state; leave room for that.
             .timeout(Duration::from_secs(20))
+            // Actions on several devices run side by side; keep their connections.
+            .max_idle_connections_per_host(4)
             .build();
         Ok(Client { base, token: token.trim().to_string(), agent })
     }

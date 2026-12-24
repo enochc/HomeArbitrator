@@ -16,13 +16,13 @@ pub mod view;
 pub mod voice;
 pub mod worker;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use arbitrator_api::{
     ActionRequest, AutomationAction, AutomationCondition, AutomationItem, AutomationSpec, AutomationTrigger,
-    AutomationsResponse, DevicePatch, Duplicate, HaPerson, Home, Presence, RoomPatch,
+    AutomationsResponse, Device, DevicePatch, Duplicate, HaPerson, Home, Presence, RoomPatch,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -123,16 +123,27 @@ pub struct Screen {
     /// saving connection settings, not when clicking "Find new devices" or
     /// unhiding a device).
     pub close_settings_on_home: bool,
-    /// Whether the user explicitly picked a room or house since entering Home.
-    pub room_picked_by_user: bool,
-    /// Whether presence has already chosen the default room for this Home visit.
-    pub presence_room_applied: bool,
+    /// Whether this visit to Home has its view: the person's room, or all
+    /// rooms when it isn't known. From then on only the person changes it.
+    pub settled: bool,
+    /// `presence` was fetched since the app was last opened, so it still says
+    /// which room the person is in.
+    pub presence_fresh: bool,
+    /// Counts visits, so a timer from an earlier one does nothing.
+    pub visit: u32,
     /// Loaded automations response from `GET /v1/automations`.
     pub automations: Option<AutomationsResponse>,
     /// Error code when loading automations failed.
     pub automations_note: String,
     /// Editor wizard backing state.
     pub draft: AutomationDraft,
+    /// Devices with an action on its way, and how many.
+    pub acting: std::collections::HashMap<i64, u32>,
+    /// What each acting device was last asked, shown until it is done.
+    pub asked: std::collections::HashMap<i64, ActionRequest>,
+    /// The number of each device's last finished action, while a home asked
+    /// for before it may still arrive.
+    pub acted: std::collections::HashMap<i64, u64>,
 }
 
 impl Default for Screen {
@@ -148,31 +159,71 @@ impl Default for Screen {
             debug_filter: "all".into(),
             last_by_room: None,
             close_settings_on_home: false,
-            room_picked_by_user: false,
-            presence_room_applied: false,
+            settled: false,
+            presence_fresh: false,
+            visit: 0,
             automations: None,
             automations_note: String::new(),
             draft: AutomationDraft::default(),
+            acting: Default::default(),
+            asked: Default::default(),
+            acted: Default::default(),
         }
     }
 }
 
+/// A phone no scanner has heard for this long is not counted as around.
+const STALE_PHONE_S: u64 = 600;
+
 impl Screen {
-    /// Select the room the user is currently placed in (by `person_name`), if
-    /// known and renderable. Returns `true` when the active house or room
-    /// changed.
-    pub fn select_user_room(&mut self, ui: &AppWindow) -> bool {
-        let me = ui.get_person_name();
-        let Some((house, room)) = self.home.as_ref().zip(self.presence.as_ref()).and_then(|(h, p)| view::person_room(h, p, &me))
-        else {
+    /// Start a new visit to Home, so [`Self::settle`] picks its view again.
+    pub fn new_visit(&mut self) {
+        self.settled = false;
+        self.visit = self.visit.wrapping_add(1);
+    }
+
+    /// The house and room the person is in, by their name in Settings.
+    fn my_room(&self, ui: &AppWindow) -> Option<(i64, i64)> {
+        let (home, presence) = self.home.as_ref().zip(self.fresh_presence())?;
+        view::person_room(home, presence, &ui.get_person_name())
+    }
+
+    fn fresh_presence(&self) -> Option<&Presence> {
+        self.presence.as_ref().filter(|_| self.presence_fresh)
+    }
+
+    /// Open Home on the room the person is in, or on the list of all rooms
+    /// when that isn't known. While who is where is still on its way, only
+    /// say so, unless `now`. Returns whether the house or room changed and
+    /// has to be drawn.
+    pub fn settle(&mut self, ui: &AppWindow, now: bool) -> bool {
+        if self.settled {
             return false;
-        };
-        self.presence_room_applied = true;
+        }
+        if self.home.is_none() {
+            return false;
+        }
+        let wait = !self.presence_fresh && !now && !ui.get_person_name().trim().is_empty();
+        ui.set_finding_room(wait);
+        if wait {
+            return false;
+        }
+        self.settled = true;
+        let mine = self.my_room(ui);
+        ui.set_all_rooms(mine.is_none());
+        let Some((house, room)) = mine else { return false };
         let changed = self.house != Some(house) || self.room != Some(room);
         self.house = Some(house);
         self.room = Some(room);
         changed
     }
+
+    /// The person picked what Home shows, so nothing else moves it.
+    fn picked(&mut self, ui: &AppWindow) {
+        self.settled = true;
+        ui.set_finding_room(false);
+    }
+
     /// Update only presence, scanner, and debug telemetry UI models without
     /// rebuilding device tiles or open device menus.
     pub fn render_presence(&mut self, ui: &AppWindow) {
@@ -184,44 +235,68 @@ impl Screen {
             (Some(home), Some(p)) => view::people_by_room(home, p),
             _ => Default::default(),
         };
-        let here = |id: i64| by_room.get(&id).map(|n| n.join(", ")).unwrap_or_default();
+        let me = ui.get_person_name();
+        let my_room = self.fresh_presence().and_then(|p| voice::room_for(p, &me)).unwrap_or_default();
+        let my_room_id = self.my_room(ui).map(|(_, room)| room);
+        // Everyone else there: the app says "You" itself.
+        let here = |id: i64| -> (String, i32) {
+            let names: Vec<&str> = by_room
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .filter(|n| my_room_id != Some(id) || !n.trim().eq_ignore_ascii_case(me.trim()))
+                .collect();
+            (names.join(", "), names.len() as i32)
+        };
         if let Some(home) = &self.home {
-            if force_floors || self.last_by_room.as_ref() != Some(&by_room) {
+            if force_floors || self.last_by_room.as_ref() != Some(&by_room) || ui.get_my_room() != my_room {
                 let house = view::current_house(home, self.house);
                 let floors = view::floors(home, house);
                 ui.set_floors(model(floors.iter().map(|f| FloorItem {
                     id: f.id.unwrap_or(0) as i32,
                     name: f.name.as_str().into(),
                     routines: f.routines,
-                    can_up: f.can_up,
-                    can_down: f.can_down,
-                    rooms: model(f.rooms.iter().map(|r| RoomItem {
-                        id: r.id as i32,
-                        name: r.name.as_str().into(),
-                        devices: r.devices as i32,
-                        active: r.active as i32,
-                        people: here(r.id).into(),
+                    rooms: model(f.rooms.iter().map(|r| {
+                        let (people, people_n) = here(r.id);
+                        RoomItem {
+                            id: r.id as i32,
+                            name: r.name.as_str().into(),
+                            devices: r.devices as i32,
+                            active: r.active as i32,
+                            people: people.into(),
+                            people_n,
+                            me: my_room_id == Some(r.id),
+                        }
                     })),
                 })));
             }
             let room = self.room.unwrap_or(view::NO_ROOM);
-            ui.set_room_people(here(room).into());
+            let (people, n) = here(room);
+            ui.set_room_people(people.into());
+            ui.set_room_people_n(n);
+            ui.set_room_me(my_room_id == Some(room));
         } else {
             ui.set_room_people("".into());
+            ui.set_room_me(false);
         }
+        ui.set_my_room(my_room.as_str().into());
+        ui.set_my_room_known(my_room_id.is_some());
         self.last_by_room = Some(by_room);
 
         let p = self.presence.as_ref();
-        ui.set_people(model(
-            self.presence
-                .iter()
-                .flat_map(view::people_list)
-                .map(|person| person_item(self.home.as_ref(), person, &self.telemetry)),
-        ));
-        ui.set_people_count(p.map(|p| p.people.len() as i32).unwrap_or(0));
-        let me = ui.get_person_name();
-        let my_room = p.and_then(|p| voice::room_for(p, &me)).unwrap_or_default();
-        ui.set_my_room(my_room.as_str().into());
+        let people = self
+            .presence
+            .iter()
+            .flat_map(view::people_list)
+            .map(|person| person_item(self.home.as_ref(), person, &self.telemetry))
+            .collect();
+        // In place, so a name being typed on a card outlives the next reading.
+        if let Some(new) = update_rows(&ui.get_people(), people, |a, b| a.beacon == b.beacon && a.name == b.name) {
+            ui.set_people(new);
+        }
+        let around = |p: &&arbitrator_api::PersonPresence| p.last_heard_s.is_some_and(|s| s < STALE_PHONE_S);
+        ui.set_people_count(p.map(|p| p.people.iter().filter(around).count() as i32).unwrap_or(0));
         ui.set_presence_note(self.presence_note.as_str().into());
         let scanners = p.map(|p| view::scanner_order(self.home.as_ref(), &p.scanners, |s| &s.room)).unwrap_or_default();
         ui.set_scanners(model(scanners.into_iter().map(|s| {
@@ -285,11 +360,17 @@ impl Screen {
         ui.set_room_id(room as i32);
         let title = floors.iter().flat_map(|f| &f.rooms).find(|r| r.id == room).map(|r| r.name.clone()).unwrap_or_default();
         ui.set_room_title(title.into());
-        set_devices(ui, view::tiles(home, room).iter().map(device_item).collect());
+        let tiles = view::tiles(home, room).into_iter().map(|t| self.device_item(t)).collect();
+        // In place, so a tile keeps what it is doing (a finger holding its
+        // dim button) across a refresh.
+        if let Some(new) = update_rows(&ui.get_devices(), tiles, |a, b| a.id == b.id) {
+            ui.set_devices(new);
+        }
         match view::duplicate_in(home, &self.duplicates, room) {
             Some(d) => {
                 if !ui.get_dup_shown() || ui.get_dup_keep() != d.keep as i32 || ui.get_dup_from() != d.from as i32 {
                     ui.set_dup_choosing(false);
+                    ui.set_dup_reviewing(false);
                 }
                 ui.set_dup_keep(d.keep as i32);
                 ui.set_dup_keep_name(d.keep_name.into());
@@ -300,6 +381,23 @@ impl Screen {
             }
             None => ui.set_dup_shown(false),
         }
+        let look_alikes = view::duplicates(home, &self.duplicates)
+            .into_iter()
+            .map(|d| LookAlikeItem {
+                keep: d.keep as i32,
+                keep_name: d.keep_name.into(),
+                from: d.from as i32,
+                from_name: d.from_name.into(),
+                parts: d.parts,
+            })
+            .collect();
+        // In place, so a question being answered stays open.
+        if let Some(new) = update_rows(&ui.get_look_alikes(), look_alikes, |a, b| (a.keep, a.from) == (b.keep, b.from)) {
+            ui.set_look_alikes(new);
+        }
+        let (on, off) = view::automation_counts(home);
+        ui.set_automations_on(on as i32);
+        ui.set_automations_off(off as i32);
         ui.set_hidden_devices(model(
             view::hidden(home).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
         ));
@@ -682,8 +780,6 @@ impl Screen {
             id: f.id as i32,
             name: f.name.into(),
             current: f.current,
-            can_up: f.can_up,
-            can_down: f.can_down,
             above: f.above.unwrap_or_default().into(),
             height: f.height_m.map(view::height_text).unwrap_or_default().into(),
         })));
@@ -733,13 +829,91 @@ impl Screen {
                 .map(|r| RoomChoiceItem { id: r.id as i32, name: r.name.into(), floor: r.floor.into() }),
         ));
         ui.set_menu_hidden(d.hidden);
-        ui.set_menu_controls(model(view::controls(d).into_iter().map(control_item)));
+        self.show_controls(ui, d);
         ui.set_menu_routes(model(view::routes(d).into_iter().map(|r| RouteItem {
             entity: r.entity_id.into(),
             label: r.label.into(),
             first: r.first,
         })));
+        ui.set_menu_busy(self.acting.contains_key(&device));
         ui.set_menu_open(true);
+    }
+
+    /// The device's tile with what it is doing right now.
+    fn device_item(&self, mut t: view::Tile) -> DeviceItem {
+        if let Some(req) = self.asked.get(&t.id) {
+            t.ask(req);
+        }
+        DeviceItem { busy: self.acting.contains_key(&t.id), ..device_item(&t) }
+    }
+
+    fn show_controls(&self, ui: &AppWindow, d: &Device) {
+        let mut rows = view::controls(d);
+        if let Some(req) = self.asked.get(&d.id) {
+            rows.iter_mut().for_each(|r| r.ask(req));
+        }
+        let rows = rows.into_iter().map(control_item).collect();
+        if let Some(new) = update_rows(&ui.get_menu_controls(), rows, |a, b| (&a.entity, &a.action) == (&b.entity, &b.action)) {
+            ui.set_menu_controls(new);
+        }
+    }
+
+    /// Draw one device again, and nothing else.
+    fn show_device(&self, ui: &AppWindow, device: i64) {
+        let Some(d) = self.home.as_ref().and_then(|h| h.devices.iter().find(|d| d.id == device)) else { return };
+        let tiles = ui.get_devices();
+        if let Some(i) = tiles.iter().position(|t| t.id as i64 == device) {
+            let item = self.device_item(view::tile(d));
+            if tiles.row_data(i).as_ref() != Some(&item) {
+                tiles.set_row_data(i, item);
+            }
+        }
+        if ui.get_menu_open() && ui.get_menu_device() as i64 == device {
+            self.show_controls(ui, d);
+        }
+    }
+
+    /// The person asked for this: show it at once.
+    pub fn ask(&mut self, ui: &AppWindow, device: i64, req: ActionRequest) {
+        self.asked.insert(device, req);
+        self.show_device(ui, device);
+    }
+
+    /// An action on `device` started or ended: lock or free its controls and
+    /// nothing else.
+    pub fn set_acting(&mut self, ui: &AppWindow, device: i64, on: bool) {
+        let left = self.acting.entry(device).or_default();
+        *left = if on { *left + 1 } else { left.saturating_sub(1) };
+        let busy = *left > 0;
+        if !busy {
+            self.acting.remove(&device);
+            self.asked.remove(&device);
+        }
+        self.show_device(ui, device);
+        if ui.get_menu_device() as i64 == device {
+            ui.set_menu_busy(busy);
+        }
+    }
+
+    /// A device as it is after action number `number`.
+    pub fn set_device(&mut self, device: Device, number: u64) {
+        self.acted.insert(device.id, number);
+        if let Some(d) = self.home.as_mut().and_then(|h| h.devices.iter_mut().find(|d| d.id == device.id)) {
+            *d = device;
+        }
+    }
+
+    /// A home asked for when `asked` actions had finished. Devices that
+    /// finished one since then are newer here, and stay as they are.
+    pub fn set_home(&mut self, mut home: Home, asked: u64) {
+        self.acted.retain(|_, number| *number > asked);
+        for d in &mut home.devices {
+            let newer = self.acted.contains_key(&d.id).then_some(self.home.as_ref()).flatten();
+            if let Some(shown) = newer.and_then(|h| h.devices.iter().find(|s| s.id == d.id)) {
+                *d = shown.clone();
+            }
+        }
+        self.home = Some(home);
     }
 }
 
@@ -789,23 +963,24 @@ fn person_item(
     }
 }
 
-/// Show `items` as the room's tiles. When the same devices are there in the
-/// same order, rows are changed in place, so a tile keeps what it is doing
-/// (a finger holding its dim button) across a refresh.
-fn set_devices(ui: &AppWindow, items: Vec<DeviceItem>) {
-    let current = ui.get_devices();
-    if let Some(vec) = current.as_any().downcast_ref::<VecModel<DeviceItem>>() {
-        let same = vec.row_count() == items.len() && items.iter().enumerate().all(|(i, d)| vec.row_data(i).is_some_and(|o| o.id == d.id));
-        if same {
-            for (i, d) in items.into_iter().enumerate() {
-                if vec.row_data(i).as_ref() != Some(&d) {
-                    vec.set_row_data(i, d);
-                }
-            }
-            return;
+/// Change the rows of `current` in place when `items` are the same things in
+/// the same order; otherwise return a new model to show. In place, what is on
+/// screen keeps its state (an open editor, a finger on a slider).
+fn update_rows<T: Clone + PartialEq + 'static>(
+    current: &ModelRc<T>,
+    items: Vec<T>,
+    same: impl Fn(&T, &T) -> bool,
+) -> Option<ModelRc<T>> {
+    let rows = current.as_any().downcast_ref::<VecModel<T>>();
+    let Some(rows) = rows.filter(|r| r.row_count() == items.len() && r.iter().zip(&items).all(|(a, b)| same(&a, b))) else {
+        return Some(model(items.into_iter()));
+    };
+    for (i, item) in items.into_iter().enumerate() {
+        if rows.row_data(i).as_ref() != Some(&item) {
+            rows.set_row_data(i, item);
         }
     }
-    ui.set_devices(model(items.into_iter()));
+    None
 }
 
 fn device_item(t: &view::Tile) -> DeviceItem {
@@ -850,6 +1025,8 @@ fn device_item(t: &view::Tile) -> DeviceItem {
         temp_max: t.temp_max,
         temp_step: t.temp_step,
         more: t.more as i32,
+        busy: false,
+        reading: t.reading(),
     }
 }
 
@@ -999,19 +1176,42 @@ pub fn run() -> Result<(), slint::PlatformError> {
             worker.send(Command::SetLogin(l));
         }
         None => {
-            ui.set_error_code("no_server".into());
-            ui.set_settings_open(true);
+            ui.set_setup(true);
+            ui.set_page(Page::Settings);
         }
     }
 
     ui.on_refresh({
-        let (worker, screen) = (worker.clone(), screen.clone());
+        let (ui, worker) = (ui.as_weak(), worker.clone());
         move || {
             worker.send(Command::Load);
-            if screen.borrow().room == Some(view::AUTOMATIONS) {
+            if ui.upgrade().is_some_and(|ui| ui.get_page() == Page::Automations) {
                 worker.send(Command::LoadAutomations);
             }
         }
+    });
+    // Back after a while: people move and things change meanwhile, so fetch
+    // once, as on opening, and Home picks its view again.
+    ui.on_came_back({
+        let (ui, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            if ui.get_setup() {
+                return;
+            }
+            let mut s = screen.borrow_mut();
+            s.presence_fresh = false;
+            worker.send(Command::Load);
+            if ui.get_page() == Page::Home && !ui.get_dialog_open() {
+                s.new_visit();
+                s.settle(&ui, false);
+                settle_soon(&ui, &s);
+            }
+        }
+    });
+    ui.on_load_automations({
+        let worker = worker.clone();
+        move || worker.send(Command::LoadAutomations)
     });
     // While People or Debug is open, presence refreshes on the chosen interval
     // and a 1s UI-only clock updates the "updated Xs ago" age. When both are
@@ -1031,7 +1231,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let Some(ui) = ui_w.upgrade() else { return };
             let people_open = ui.get_people_open();
             let debug_open = ui.get_debug_open();
-            let active_view = people_open || debug_open;
+            let active_view = (people_open || debug_open) && ui.get_on_screen();
             let mut st = live_state.borrow_mut();
             if debug_open && !st.2 && ui.get_poll_interval_s() == 5 {
                 ui.set_poll_interval_s(2);
@@ -1126,22 +1326,19 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let mut s = screen.borrow_mut();
             s.house = s.home.as_ref().and_then(|h| h.houses.get(index as usize)).map(|h| h.id);
             s.room = None;
-            s.room_picked_by_user = true;
+            s.picked(&ui);
             s.render(&ui);
         }
     });
     ui.on_select_room({
-        let (ui, screen, worker) = (ui.as_weak(), screen.clone(), worker.clone());
+        let (ui, screen) = (ui.as_weak(), screen.clone());
         move |id| {
             let Some(ui) = ui.upgrade() else { return };
             let mut s = screen.borrow_mut();
             s.room = Some(id as i64);
-            s.room_picked_by_user = true;
+            s.picked(&ui);
+            ui.set_all_rooms(false);
             s.render(&ui);
-            drop(s);
-            if id as i64 == view::AUTOMATIONS {
-                worker.send(Command::LoadAutomations);
-            }
         }
     });
     ui.on_open_new_automation({
@@ -1352,34 +1549,43 @@ pub fn run() -> Result<(), slint::PlatformError> {
         move || {
             let Some(ui) = ui.upgrade() else { return };
             let mut s = screen.borrow_mut();
-            s.room_picked_by_user = false;
-            s.presence_room_applied = false;
-            if s.select_user_room(&ui) {
+            s.new_visit();
+            if s.settle(&ui, true) {
                 s.render(&ui);
             }
         }
     });
+    let act = {
+        let (ui, screen, worker) = (ui.as_weak(), screen.clone(), worker.clone());
+        move |device: i64, req: ActionRequest| {
+            if let Some(ui) = ui.upgrade() {
+                screen.borrow_mut().ask(&ui, device, req.clone());
+            }
+            worker.send(Command::Action { device, req });
+        }
+    };
     ui.on_device_action({
-        let worker = worker.clone();
+        let act = act.clone();
         move |device, entity, action, value| {
             let value = action_takes_value(&action).then_some(value as f64);
             let entity_id = (!entity.is_empty()).then(|| entity.to_string());
-            worker.send(Command::Action {
-                device: device as i64,
-                req: ActionRequest { action: action.to_string(), value, entity_id, ..Default::default() },
-            });
+            act(device as i64, ActionRequest { action: action.to_string(), value, entity_id, ..Default::default() });
         }
     });
     ui.on_device_control({
-        let worker = worker.clone();
         move |device, entity, action, value, option| {
             let value = action_takes_value(&action).then_some(value as f64);
             let entity_id = (!entity.is_empty()).then(|| entity.to_string());
             let option = (!option.is_empty()).then(|| option.to_string());
-            worker.send(Command::Action {
-                device: device as i64,
-                req: ActionRequest { action: action.to_string(), value, entity_id, option, ..Default::default() },
-            });
+            act(device as i64, ActionRequest { action: action.to_string(), value, entity_id, option, ..Default::default() });
+        }
+    });
+    ui.on_dismiss_error({
+        let ui = ui.as_weak();
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                ui.set_error_code("".into());
+            }
         }
     });
     ui.on_open_menu({
@@ -1448,11 +1654,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let (ui, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
         move |into, from| {
             // Show the room that stays once the merge reloads the home.
-            let mut s = screen.borrow_mut();
-            s.room = Some(into as i64);
-            s.room_picked_by_user = true;
-            drop(s);
             if let Some(ui) = ui.upgrade() {
+                let mut s = screen.borrow_mut();
+                s.room = Some(into as i64);
+                s.picked(&ui);
                 ui.set_room_menu_merge_into(0);
                 ui.set_room_menu_open(false);
             }
@@ -1464,15 +1669,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
         move |room, floor| {
             let patch = RoomPatch { floor_id: Some((floor != 0).then_some(floor as i64)), ..Default::default() };
             worker.send(Command::PatchRoom { room: room as i64, patch });
-        }
-    });
-    ui.on_move_floor({
-        let (worker, screen) = (worker.clone(), screen.clone());
-        move |floor, up| {
-            let levels = screen.borrow().home.as_ref().map(|h| view::move_floor(h, floor as i64, up)).unwrap_or_default();
-            if !levels.is_empty() {
-                worker.send(Command::SetLevels(levels));
-            }
         }
     });
     ui.on_place_floor({
@@ -1558,6 +1754,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 return;
             }
             talk.speaker.borrow_mut().stop();
+            talk.cancelled.set(false);
             ui.set_voice_phase("listening".into());
             ui.set_voice_partial("".into());
             ui.set_voice_level(0.0);
@@ -1571,6 +1768,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.on_stop_talk({
         let listener = listener.clone();
         move || listener.stop()
+    });
+    ui.on_cancel_talk({
+        let listener = listener.clone();
+        move || {
+            with_talk(|t| t.cancelled.set(true));
+            listener.stop();
+        }
     });
     ui.on_send_voice_text({
         let (ui_w, worker) = (ui.as_weak(), worker.clone());
@@ -1663,7 +1867,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     *stored.borrow_mut() = Some(login.clone());
                 }
             }
-            screen.borrow_mut().close_settings_on_home = true;
+            let mut s = screen.borrow_mut();
+            s.close_settings_on_home = true;
+            // Maybe another server: what the last one said doesn't count.
+            s.presence_fresh = false;
+            s.new_visit();
             worker.send(Command::SetLogin(login));
         }
     });
@@ -1675,7 +1883,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     #[cfg(not(target_os = "android"))]
     let from_widget = false;
     if (from_widget || talk.prefs.borrow().listen_on_open) && ui.get_can_listen() && stored.borrow().is_some() {
-        ui.set_voice_open(true);
+        ui.set_page(Page::Talk);
         let start = start_talk.clone();
         slint::Timer::single_shot(Duration::from_millis(300), start);
     }
@@ -1686,8 +1894,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         TALK_START.with(|t| {
             *t.borrow_mut() = Some(Rc::new(move || {
                 if let Some(ui) = ui_w.upgrade() {
-                    ui.set_settings_open(false);
-                    ui.set_voice_open(true);
+                    ui.set_page(Page::Talk);
                 }
                 start();
             }))
@@ -1703,6 +1910,17 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         android::set_room_sink(Box::new(move || {
             let _ = ui_w.upgrade_in_event_loop(|ui| ui.invoke_poll_presence_now());
+        }));
+        let ui_w = ui.as_weak();
+        android::set_shown_sink(Box::new(move |away| {
+            let _ = ui_w.upgrade_in_event_loop(move |ui| {
+                // Nothing refreshes by itself while nobody can see it.
+                ui.set_on_screen(away.is_some());
+                ui.invoke_live_changed();
+                if away.is_some_and(|d| d >= NEW_VISIT_AFTER) {
+                    ui.invoke_came_back();
+                }
+            });
         }));
     }
     ui.on_set_gate({
@@ -1735,6 +1953,8 @@ struct Talk {
     speaker: RefCell<Speaker>,
     voices: RefCell<Vec<VoiceChoice>>,
     exchanges: Rc<VecModel<ExchangeItem>>,
+    /// The person left the Talk page while it was listening.
+    cancelled: Cell<bool>,
 }
 
 impl Talk {
@@ -1746,6 +1966,7 @@ impl Talk {
             speaker: RefCell::new(speaker),
             voices: RefCell::new(voices),
             exchanges: Rc::new(VecModel::default()),
+            cancelled: Cell::new(false),
         }
     }
 
@@ -1800,23 +2021,16 @@ impl Talk {
         let name_changed = p.person_name != next.person_name;
         *p = next;
         let save_res = p.save();
-        let person_name = p.person_name.clone();
         drop(p);
         if name_changed {
             SCREEN.with(|s| {
                 if let Some(screen) = s.borrow().as_ref() {
                     let mut s = screen.borrow_mut();
-                    let my_room = s
-                        .presence
-                        .as_ref()
-                        .and_then(|pr| voice::room_for(pr, &person_name))
-                        .unwrap_or_default();
-                    ui.set_my_room(my_room.as_str().into());
-                    if !s.room_picked_by_user {
-                        s.presence_room_applied = false;
-                        if s.select_user_room(ui) {
-                            s.render(ui);
-                        }
+                    s.new_visit();
+                    if s.settle(ui, true) {
+                        s.render(ui);
+                    } else {
+                        s.render_presence(ui);
                     }
                 }
             });
@@ -1874,6 +2088,11 @@ impl Talk {
             SpeechEvent::Level(l) => ui.set_voice_level(l),
             SpeechEvent::Partial(t) => ui.set_voice_partial(t.into()),
             SpeechEvent::Transcribing => ui.set_voice_phase("transcribing".into()),
+            // The person left while it was listening: drop what came of it.
+            SpeechEvent::Heard(_) | SpeechEvent::Error(_) if self.cancelled.replace(false) => {
+                ui.set_voice_phase("idle".into());
+                ui.set_voice_partial("".into());
+            }
             SpeechEvent::Heard(text) => {
                 ui.set_voice_phase("idle".into());
                 if text.is_empty() {
@@ -2096,27 +2315,70 @@ thread_local! {
     static TALK_START: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
+/// Something new started, so the last problem is old news. A login that
+/// couldn't be saved stays up: nothing that follows fixes it.
+fn clear_error(ui: &AppWindow) {
+    if ui.get_error_code() != "save_failed" {
+        ui.set_error_code("".into());
+    }
+}
+
+/// Away this long, coming back counts as opening the app again.
+#[cfg(target_os = "android")]
+const NEW_VISIT_AFTER: Duration = Duration::from_secs(30);
+
+/// How long Home waits for room presence before it opens on all rooms.
+const PRESENCE_WAIT: Duration = Duration::from_millis(1500);
+
+/// While Home waits to know the person's room, make sure it doesn't wait long.
+fn settle_soon(ui: &AppWindow, screen: &Screen) {
+    if screen.settled {
+        return;
+    }
+    let (ui, visit) = (ui.as_weak(), screen.visit);
+    slint::Timer::single_shot(PRESENCE_WAIT, move || {
+        let Some(ui) = ui.upgrade() else { return };
+        SCREEN.with(|s| {
+            if let Some(screen) = s.borrow().as_ref() {
+                let mut s = screen.borrow_mut();
+                if s.visit == visit && s.settle(&ui, true) {
+                    s.render(&ui);
+                }
+            }
+        });
+    });
+}
+
 fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
     match event {
         Event::Busy(b) => {
             ui.set_busy(b);
-            if b && ui.get_error_code() != "save_failed" {
-                ui.set_error_code("".into());
+            if b {
+                clear_error(ui);
             }
         }
-        Event::Home(home, duplicates) => {
-            screen.home = Some(*home);
-            screen.duplicates = duplicates;
-            if !screen.room_picked_by_user && !screen.presence_room_applied {
-                screen.select_user_room(ui);
+        Event::DeviceBusy(device, busy) => {
+            if busy {
+                clear_error(ui);
             }
+            screen.set_acting(ui, device, busy);
+        }
+        Event::Home(home, asked) => {
+            screen.set_home(*home, asked);
+            screen.settle(ui, false);
+            settle_soon(ui, screen);
             screen.render(ui);
             if screen.close_settings_on_home {
                 screen.close_settings_on_home = false;
-                if ui.get_settings_open() {
-                    ui.set_settings_open(false);
+                if ui.get_page() == Page::Settings {
+                    ui.set_page(Page::Home);
                 }
+                ui.set_setup(false);
             }
+        }
+        Event::Duplicates(duplicates) => {
+            screen.duplicates = duplicates;
+            screen.render(ui);
         }
         Event::Unchanged => {}
         Event::Gate(open) => {
@@ -2127,36 +2389,33 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
         }
         Event::Presence { result, latency_ms } => {
             let now = Instant::now();
-            let mut switched_room = false;
+            let failed = result.is_err();
             match result {
                 Ok(p) => {
+                    screen.presence_fresh = true;
                     screen.telemetry.record_ok(&p, latency_ms, now);
                     screen.presence = Some(p);
                     screen.presence_note.clear();
-                    if !screen.room_picked_by_user && !screen.presence_room_applied {
-                        switched_room = screen.select_user_room(ui);
-                    }
                 }
                 Err((code, detail)) => {
                     screen.telemetry.record_err(&code, &detail, latency_ms, now);
                     screen.presence_note = code;
                 }
             }
-            if switched_room {
+            if screen.settle(ui, failed) {
                 screen.render(ui);
             } else {
                 screen.render_presence(ui);
             }
         }
-        Event::Device(device) => {
-            if let Some(d) = screen.home.as_mut().and_then(|h| h.devices.iter_mut().find(|d| d.id == device.id)) {
-                *d = *device;
-            }
+        Event::Device(device, number) => {
+            screen.set_device(*device, number);
             screen.render(ui);
         }
-        Event::Error(code) => {
+        Event::Error { code, detail } => {
             // Put a switch or slider back where the server says it is.
             screen.render(ui);
+            ui.set_error_detail(detail.into());
             ui.set_error_code(code.into());
         }
         Event::Automations(res) => {

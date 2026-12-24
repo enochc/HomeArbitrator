@@ -1,0 +1,687 @@
+// Getting around: the page header, the phone's three tabs, the sidebar of a
+// wide window, the list of all rooms, and the More page.
+import { ComboBox, ScrollView, Spinner } from "std-widgets.slint";
+import { Icons, VectorIcon } from "icons.slint";
+import { Theme } from "theme.slint";
+import { FloorItem, IconButton, Labels, RoomLine } from "widgets.slint";
+
+// `more` is called "Set up" in a wide window, whose sidebar already has
+// People and Automations.
+export enum Page {
+    home,
+    talk,
+    more,
+    people,
+    automations,
+    devices,
+    settings,
+    tracking,
+}
+
+// "‹ All rooms": the way back, named after where it goes.
+component BackButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    height: Theme.tap;
+    width: row.preferred-width;
+    border-radius: Theme.radius-sm;
+    background: touch.pressed ? Theme.surface-hover : touch.has-hover ? Theme.surface-alt : transparent;
+    row := HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 14px;
+        spacing: 2px;
+        VerticalLayout {
+            alignment: center;
+            VectorIcon {
+                commands: Icons.chevron-left;
+                tint: Theme.accent;
+                icon-size: 26px;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Theme.accent;
+            font-size: 16px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component HeaderActions inherits HorizontalLayout {
+    in property <bool> can-refresh;
+    in property <bool> can-edit;
+    in property <bool> busy;
+    callback refresh();
+    callback edit();
+    spacing: 2px;
+    if root.busy: Rectangle {
+        width: Theme.tap;
+        height: Theme.tap;
+        Spinner {
+            width: 20px;
+            height: 20px;
+            indeterminate: true;
+        }
+    }
+    if root.can-refresh && !root.busy: IconButton {
+        icon: Icons.refresh;
+        label: @tr("Refresh");
+        icon-size: 21px;
+        button-size: Theme.tap;
+        ghost: true;
+        clicked => { root.refresh(); }
+    }
+    if root.can-edit: IconButton {
+        icon: Icons.edit;
+        label: @tr("Edit room");
+        icon-size: 19px;
+        button-size: Theme.tap;
+        ghost: true;
+        enabled: !root.busy;
+        clicked => { root.edit(); }
+    }
+}
+
+// The top of every page: the way back, its title, and a line about it.
+export component PageHeader inherits VerticalLayout {
+    in property <string> title;
+    // An accented line under the title, such as "You're here".
+    in property <string> note;
+    // The note leads somewhere: tapping it calls `note-clicked`.
+    in property <bool> note-opens;
+    // Where the way back goes; empty for no way back.
+    in property <string> back;
+    in property <bool> can-refresh;
+    in property <bool> can-edit;
+    in property <bool> busy;
+    callback go-back();
+    callback refresh();
+    callback edit();
+    callback note-clicked();
+
+    padding-right: 8px;
+    padding-top: 6px;
+    padding-bottom: 8px;
+
+    if root.back != "": HorizontalLayout {
+        padding-left: 8px;
+        BackButton {
+            text: root.back;
+            clicked => { root.go-back(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        HeaderActions {
+            can-refresh: root.can-refresh;
+            can-edit: root.can-edit;
+            busy: root.busy;
+            refresh => { root.refresh(); }
+            edit => { root.edit(); }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        spacing: 8px;
+        min-height: root.back == "" ? Theme.tap : 0px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 24px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            if root.note != "": Rectangle {
+                height: note-row.preferred-height;
+                note-row := HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Theme.accent;
+                        }
+                    }
+                    Text {
+                        text: root.note;
+                        color: Theme.accent;
+                        font-size: 14px;
+                        font-weight: 500;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    if root.note-opens: VerticalLayout {
+                        alignment: center;
+                        VectorIcon {
+                            commands: Icons.chevron-right;
+                            tint: Theme.accent;
+                            icon-size: 18px;
+                        }
+                    }
+                }
+                if root.note-opens: TouchArea {
+                    y: (parent.height - self.height) / 2;
+                    height: Math.max(parent.height, 36px);
+                    accessible-role: button;
+                    accessible-label: root.note;
+                    accessible-action-default => { root.note-clicked(); }
+                    mouse-cursor: pointer;
+                    clicked => { root.note-clicked(); }
+                }
+            }
+        }
+        if root.back == "": VerticalLayout {
+            alignment: center;
+            HeaderActions {
+                can-refresh: root.can-refresh;
+                can-edit: root.can-edit;
+                busy: root.busy;
+                refresh => { root.refresh(); }
+                edit => { root.edit(); }
+            }
+        }
+    }
+}
+
+component Tab inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> active;
+    // The one to find without looking: Talk.
+    in property <bool> main;
+    callback clicked();
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    horizontal-stretch: 1;
+    // All three the same width, whatever their labels.
+    preferred-width: 0px;
+    background: touch.pressed ? Theme.surface-alt : transparent;
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: root.main ? 72px : 56px;
+                height: 32px;
+                border-radius: 16px;
+                background: root.main ? Theme.accent : root.active ? Theme.accent.with-alpha(0.18) : transparent;
+                VectorIcon {
+                    commands: root.icon;
+                    tint: root.main ? #09111e : root.active ? Theme.accent : Theme.text-secondary;
+                    icon-size: 22px;
+                }
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.accent : Theme.text-secondary;
+            font-size: 12px;
+            font-weight: root.active ? 600 : 500;
+            horizontal-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The phone's tabs.
+export component BottomNav inherits Rectangle {
+    in property <Page> page;
+    callback home();
+    callback talk();
+    callback more();
+    height: 64px;
+    background: Theme.sidebar;
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border-subtle;
+    }
+    HorizontalLayout {
+        Tab {
+            label: @tr("Home");
+            icon: Icons.home;
+            active: root.page == Page.home;
+            clicked => { root.home(); }
+        }
+        Tab {
+            label: @tr("Talk");
+            icon: Icons.mic;
+            main: true;
+            active: root.page == Page.talk;
+            clicked => { root.talk(); }
+        }
+        Tab {
+            label: @tr("More");
+            icon: Icons.menu;
+            active: root.page != Page.home && root.page != Page.talk;
+            clicked => { root.more(); }
+        }
+    }
+}
+
+component ListCard inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    height: rows.preferred-height;
+    rows := VerticalLayout {
+        padding: 1px;
+        @children
+    }
+}
+
+component ListCaption inherits Text {
+    color: Theme.muted;
+    font-size: 14px;
+    font-weight: 600;
+    height: 26px;
+    vertical-alignment: center;
+}
+
+// The whole house: every room by floor, who is there and how much is on.
+export component RoomsList inherits ScrollView {
+    in property <[FloorItem]> floors;
+    callback chosen(int);
+    VerticalLayout {
+        padding: Theme.gap;
+        padding-top: 0px;
+        spacing: 10px;
+        alignment: start;
+        for f in root.floors: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                padding-left: 4px;
+                ListCaption { text: Labels.floor(f); }
+            }
+            ListCard {
+                for r[i] in f.rooms: VerticalLayout {
+                    if i > 0: Rectangle {
+                        height: 1px;
+                        background: Theme.border-subtle;
+                    }
+                    RoomLine {
+                        room: r;
+                        selected: r.me;
+                        border-radius: Theme.radius - 1px;
+                        clicked => { root.chosen(r.id); }
+                    }
+                }
+            }
+        }
+        @children
+    }
+}
+
+// One line that asks something, with its answer at the end.
+export component AskLine inherits Rectangle {
+    in property <string> text;
+    in property <string> action;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    min-height: 48px;
+    preferred-height: ask-row.preferred-height;
+    vertical-stretch: 0;
+    border-radius: Theme.radius-sm;
+    background: Theme.accent.with-alpha(touch.pressed ? 0.20 : touch.has-hover ? 0.15 : 0.10);
+    ask-row := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+        Text {
+            text: root.text;
+            color: Theme.text-secondary;
+            font-size: 14px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.action;
+            color: Theme.accent;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ListRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> note;
+    in property <int> badge;
+    // Not the first of its card.
+    in property <bool> line: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.note;
+    accessible-action-default => { root.clicked(); }
+    height: 64px;
+    border-radius: Theme.radius - 1px;
+    background: touch.pressed || touch.has-hover ? Theme.surface-hover.with-alpha(0.6) : transparent;
+    if root.line: Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border-subtle;
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            VectorIcon {
+                commands: root.icon;
+                tint: Theme.text-secondary;
+                icon-size: 22px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.note;
+                color: Theme.muted;
+                font-size: 14px;
+                overflow: elide;
+            }
+        }
+        if root.badge > 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 24px;
+                width: Math.max(24px, badge-text.preferred-width + 16px);
+                border-radius: 12px;
+                background: Theme.accent.with-alpha(0.18);
+                badge-text := Text {
+                    text: root.badge;
+                    color: Theme.accent;
+                    font-size: 13px;
+                    font-weight: 700;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            VectorIcon {
+                commands: Icons.chevron-right;
+                tint: Theme.muted;
+                icon-size: 20px;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Everything that isn't a room or talking.
+export component MorePage inherits ScrollView {
+    // A wide window has People and Automations in its sidebar.
+    in property <bool> narrow;
+    in property <bool> is-android;
+    in property <int> people-count;
+    in property <int> automations-on;
+    in property <int> automations-off;
+    // Pairs of devices that look like one.
+    in property <int> look-alikes;
+    callback open(Page);
+    VerticalLayout {
+        padding: Theme.gap;
+        padding-top: 0px;
+        spacing: 10px;
+        alignment: start;
+        if root.narrow: ListCard {
+            ListRow {
+                line: false;
+                icon: Icons.people;
+                title: @tr("People");
+                note: root.people-count > 0 ? @tr("{n} phone around" | "{n} phones around" % root.people-count) : @tr("Who is in which room");
+                clicked => { root.open(Page.people); }
+            }
+            ListRow {
+                icon: Icons.automation;
+                title: @tr("Automations");
+                note: root.automations-on + root.automations-off > 0 ? @tr("{} on, {} off", root.automations-on, root.automations-off)
+                    : @tr("Things that happen by themselves");
+                clicked => { root.open(Page.automations); }
+            }
+        }
+        if root.narrow: HorizontalLayout {
+            padding-left: 4px;
+            padding-top: 6px;
+            ListCaption { text: @tr("Set up"); }
+        }
+        ListCard {
+            max-width: 660px;
+            ListRow {
+                line: false;
+                icon: Icons.power;
+                title: @tr("Devices");
+                note: @tr("Find new, look-alikes, hidden");
+                badge: root.look-alikes;
+                clicked => { root.open(Page.devices); }
+            }
+            ListRow {
+                icon: Icons.settings;
+                title: @tr("Settings");
+                note: root.is-android ? @tr("You, voice, this phone, server") : @tr("You, voice, server");
+                clicked => { root.open(Page.settings); }
+            }
+            ListRow {
+                icon: Icons.radar;
+                title: @tr("Room tracking");
+                note: @tr("Signals, walk test, event log");
+                clicked => { root.open(Page.tracking); }
+            }
+        }
+    }
+}
+
+component SideRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <int> badge;
+    in property <bool> active;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    height: 40px;
+    border-radius: Theme.radius-sm;
+    background: root.active ? Theme.surface-alt : touch.has-hover ? Theme.surface : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            VectorIcon {
+                commands: root.icon;
+                tint: root.active ? Theme.text : Theme.text-secondary;
+                icon-size: 18px;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.active ? Theme.text : Theme.text-secondary;
+            font-size: 14px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.badge > 0: Text {
+            text: root.badge;
+            color: Theme.accent;
+            font-size: 13px;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Beside the page in a wide window: every room, then everything else.
+export component Sidebar inherits Rectangle {
+    in property <[FloorItem]> floors;
+    in property <int> room-id;
+    in property <Page> page;
+    in property <[string]> house-names;
+    in property <int> house-index;
+    in property <int> look-alikes;
+    in property <int> people-count;
+    callback room(int);
+    callback house-chosen(int);
+    callback open(Page);
+    callback talk();
+
+    width: 244px;
+    background: Theme.sidebar;
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.border-subtle;
+    }
+    side := ScrollView {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: talk-button.y - 8px;
+        VerticalLayout {
+            // A short window scrolls; a tall one keeps the rest at the bottom.
+            min-height: side.visible-height;
+            padding: 12px;
+            padding-bottom: 0px;
+            spacing: 2px;
+            if root.house-names.length > 1: VerticalLayout {
+                padding-bottom: 8px;
+                ComboBox {
+                    model: root.house-names;
+                    current-index: root.house-index;
+                    selected => { root.house-chosen(self.current-index); }
+                }
+            }
+            for f in root.floors: VerticalLayout {
+                spacing: 2px;
+                padding-bottom: 8px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    Text {
+                        text: Labels.floor(f);
+                        color: Theme.muted;
+                        font-size: 13px;
+                        font-weight: 600;
+                        height: 26px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                for r in f.rooms: RoomLine {
+                    room: r;
+                    tight: true;
+                    selected: root.page == Page.home && r.id == root.room-id;
+                    clicked => { root.room(r.id); }
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+            SideRow {
+                icon: Icons.people;
+                text: @tr("People");
+                active: root.page == Page.people;
+                badge: root.people-count;
+                clicked => { root.open(Page.people); }
+            }
+            SideRow {
+                icon: Icons.automation;
+                text: @tr("Automations");
+                active: root.page == Page.automations;
+                clicked => { root.open(Page.automations); }
+            }
+            SideRow {
+                icon: Icons.settings;
+                text: @tr("Set up");
+                active: root.page == Page.more || root.page == Page.devices || root.page == Page.settings || root.page == Page.tracking;
+                badge: root.look-alikes;
+                clicked => { root.open(Page.more); }
+            }
+        }
+    }
+    talk-button := Rectangle {
+        x: 12px;
+        y: parent.height - self.height - 12px;
+        width: parent.width - 24px;
+        height: 44px;
+        border-radius: 12px;
+        background: talk-touch.pressed ? Theme.accent.darker(16%) : talk-touch.has-hover ? Theme.accent.brighter(10%) : Theme.accent;
+        accessible-role: button;
+        accessible-label: @tr("Talk");
+        accessible-action-default => { root.talk(); }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                VectorIcon {
+                    commands: Icons.mic;
+                    tint: #09111e;
+                    icon-size: 20px;
+                }
+            }
+            Text {
+                text: @tr("Talk");
+                color: #09111e;
+                font-size: 15px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+        talk-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.talk(); }
+        }
+    }
+}

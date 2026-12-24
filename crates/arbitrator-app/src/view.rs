@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use arbitrator_api::{
-    AutomationAction, AutomationCondition, AutomationSpec, AutomationTrigger, Device, Duplicate, Entity, HaPerson,
-    Home, PersonPresence, Presence, RoomRule,
+    ActionRequest, AutomationAction, AutomationCondition, AutomationSpec, AutomationTrigger, Device, Duplicate, Entity,
+    HaPerson, Home, PersonPresence, Presence, RoomRule,
 };
 use serde_json::Value;
 
@@ -57,11 +57,8 @@ pub struct FloorView {
     pub id: Option<i64>,
     /// Empty for rooms on no floor and for routines.
     pub name: String,
-    /// The automations, scripts and scenes section, last of all.
+    /// Scripts and scenes in no room, last of all.
     pub routines: bool,
-    /// Whether it can move up / down in the house's order ([`move_floor`]).
-    pub can_up: bool,
-    pub can_down: bool,
     pub rooms: Vec<RoomView>,
 }
 
@@ -113,6 +110,53 @@ pub struct Tile {
     pub temp_step: f32,
     /// How many controls the device menu shows beyond the tile's own.
     pub more: usize,
+}
+
+impl Tile {
+    /// Nothing on it to press or drag: shown as one line, after the tiles.
+    pub fn reading(&self) -> bool {
+        let covers = self.show_open || self.show_close || self.show_stop;
+        let acts = self.can_toggle || self.can_dim || self.can_lock || self.can_run || self.can_set_temp || covers;
+        !acts && self.slider.is_empty() && self.light.is_none()
+    }
+
+    /// Show what the person just asked for, until the server says how it
+    /// went, so a switch or slider stays where they left it.
+    pub fn ask(&mut self, req: &ActionRequest) {
+        let percent = req.value.map(|v| v.round() as i32);
+        if let Some(l) = self.light.as_mut().filter(|l| req.entity_id.as_deref() == Some(l.entity_id.as_str())) {
+            match req.action.as_str() {
+                "turn_on" => l.on = true,
+                "turn_off" => (l.on, l.level) = (false, None),
+                "set_brightness" => (l.on, l.level) = (true, percent),
+                _ => {}
+            }
+            return;
+        }
+        match req.action.as_str() {
+            "turn_on" => self.on = true,
+            "turn_off" => {
+                self.on = false;
+                self.speed = 0;
+                if self.can_dim {
+                    self.level = None;
+                }
+            }
+            "set_brightness" => (self.on, self.level) = (true, percent),
+            "set_speed" => {
+                (self.on, self.level) = (true, percent);
+                if self.speeds > 0 {
+                    self.speed = speed_of(req.value.unwrap_or_default(), self.speeds);
+                }
+            }
+            "set_position" | "set_volume" => self.level = percent,
+            "set_temperature" => self.target = req.value.map(|v| v as f32),
+            _ => {}
+        }
+        if self.status == "on" || self.status == "off" {
+            self.status = if self.on { "on" } else { "off" }.into();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -226,29 +270,11 @@ pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
         rooms
     };
 
-    let order = floor_order(home, house);
-    let n = order.len();
-    let move_flags: HashMap<i64, (bool, bool)> = order
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (f.id, (i + 1 < n, i > 0)))
-        .collect();
-
     let mut house_floors: Vec<&arbitrator_api::Floor> = home.floors.iter().filter(|f| f.house_id == house).collect();
     house_floors.sort_by_key(|f| (f.level.is_none(), std::cmp::Reverse(f.level.unwrap_or(0))));
     let mut out: Vec<FloorView> = house_floors
         .into_iter()
-        .map(|f| {
-            let (can_up, can_down) = move_flags.get(&f.id).copied().unwrap_or((false, false));
-            FloorView {
-                id: Some(f.id),
-                name: f.name.clone(),
-                routines: false,
-                can_up,
-                can_down,
-                rooms: rooms_on(Some(f.id)),
-            }
-        })
+        .map(|f| FloorView { id: Some(f.id), name: f.name.clone(), routines: false, rooms: rooms_on(Some(f.id)) })
         .filter(|f| !f.rooms.is_empty())
         .collect();
     let mut loose = rooms_on(None);
@@ -259,17 +285,13 @@ pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
         loose.push(room_view(NO_ROOM, ""));
     }
     if !loose.is_empty() {
-        out.push(FloorView { id: None, name: String::new(), routines: false, can_up: false, can_down: false, rooms: loose });
+        out.push(FloorView { id: None, name: String::new(), routines: false, rooms: loose });
     }
-    // Routines aren't tied to a house either; listed with the first.
-    // Automations is always shown so the user can create their first rule.
-    let routines: Vec<RoomView> = [AUTOMATIONS, SCRIPTS, SCENES]
-        .into_iter()
-        .filter(|id| (house == first_house && *id == AUTOMATIONS) || has(*id))
-        .map(|id| room_view(id, ""))
-        .collect();
+    // Scripts and scenes in no room aren't tied to a house either; listed
+    // with the first. Automations have a page of their own.
+    let routines: Vec<RoomView> = [SCRIPTS, SCENES].into_iter().filter(|id| has(*id)).map(|id| room_view(id, "")).collect();
     if !routines.is_empty() {
-        out.push(FloorView { id: None, name: String::new(), routines: true, can_up: false, can_down: false, rooms: routines });
+        out.push(FloorView { id: None, name: String::new(), routines: true, rooms: routines });
     }
     out
 }
@@ -328,9 +350,6 @@ pub struct FloorChoice {
     pub name: String,
     /// The floor the room is on now.
     pub current: bool,
-    /// Whether "up" / "down" can move it in the house's order.
-    pub can_up: bool,
-    pub can_down: bool,
     /// The floor right above, whose stairs [height_m] measures. `None` on top.
     pub above: Option<String>,
     /// Metres up to the floor above, when measured or typed in.
@@ -342,7 +361,6 @@ pub struct FloorChoice {
 pub fn floor_choices(home: &Home, room: i64) -> Vec<FloorChoice> {
     let Some(r) = home.rooms.iter().find(|r| r.id == room) else { return Vec::new() };
     let order = floor_order(home, r.house_id);
-    let n = order.len();
     order
         .iter()
         .enumerate()
@@ -351,8 +369,6 @@ pub fn floor_choices(home: &Home, room: i64) -> Vec<FloorChoice> {
             id: f.id,
             name: f.name.clone(),
             current: r.floor_id == Some(f.id),
-            can_up: i + 1 < n,
-            can_down: i > 0,
             above: order.get(i + 1).map(|a| a.name.clone()),
             height_m: f.height_m,
         })
@@ -386,30 +402,18 @@ fn floor_order(home: &Home, house: i64) -> Vec<&arbitrator_api::Floor> {
     floors
 }
 
-/// The level changes that move `floor` one place up (or down) in its house.
-/// Every floor of the house gets a distinct level, ground (0) being the
-/// lowest floor that was at 0 or above, so presence can tell up from down
-/// even when the source never said. Returns `(floor id, new level)` for the
-/// floors whose level changes; empty when it can't move.
-pub fn move_floor(home: &Home, floor: i64, up: bool) -> Vec<(i64, i64)> {
-    reorder_floor(home, floor, |i, _| if up { i + 1 } else { i.wrapping_sub(1) })
-}
-
 /// The level changes that put `floor` at row `row` of the room menu's list
-/// (top floor first), as a drag and drop leaves it. Same rules as
-/// [`move_floor`].
+/// (top floor first), as a drag and drop leaves it. Every floor of the house
+/// gets a distinct level, ground (0) being the lowest floor that was at 0 or
+/// above, so presence can tell up from down even when the source never said.
+/// Returns `(floor id, new level)` for the floors whose level changes; empty
+/// when it is already there.
 pub fn place_floor(home: &Home, floor: i64, row: usize) -> Vec<(i64, i64)> {
-    reorder_floor(home, floor, |_, n| n.saturating_sub(1).saturating_sub(row))
-}
-
-/// Move `floor` to the bottom-up position `to(its position, floor count)`
-/// and give every floor of its house a distinct level.
-fn reorder_floor(home: &Home, floor: i64, to: impl Fn(usize, usize) -> usize) -> Vec<(i64, i64)> {
     let Some(f) = home.floors.iter().find(|f| f.id == floor) else { return Vec::new() };
     let mut order: Vec<(i64, Option<i64>)> = floor_order(home, f.house_id).iter().map(|f| (f.id, f.level)).collect();
     let Some(i) = order.iter().position(|(id, _)| *id == floor) else { return Vec::new() };
-    let j = to(i, order.len());
-    if j >= order.len() || j == i {
+    let j = (order.len() - 1).saturating_sub(row);
+    if j == i {
         return Vec::new();
     }
     let below_ground = order.iter().filter(|(_, l)| l.is_some_and(|l| l < 0)).count() as i64;
@@ -436,7 +440,7 @@ pub fn current_room(floors: &[FloorView], chosen: Option<i64>) -> Option<i64> {
 /// Tiles for one room, sorted with controllable devices first, then by name.
 pub fn tiles(home: &Home, room: i64) -> Vec<Tile> {
     let mut out: Vec<Tile> = visible(home).filter(|d| group(d) == room).map(tile).collect();
-    out.sort_by_key(|t| (t.status == "value", t.name.to_lowercase()));
+    out.sort_by_key(|t| (t.reading(), t.name.to_lowercase()));
     out
 }
 
@@ -607,6 +611,23 @@ pub struct ControlRow {
     /// For a light built into a device of another kind (a ceiling fan's
     /// light), not the device itself.
     pub part: bool,
+}
+
+impl ControlRow {
+    /// Like [`Tile::ask`], for this control in the device menu.
+    pub fn ask(&mut self, req: &ActionRequest) {
+        let mine = req.entity_id.as_ref().map_or(!self.part, |e| *e == self.entity_id);
+        if !mine || self.action != req.action {
+            return;
+        }
+        match &mut self.kind {
+            ControlKind::Slider { value, .. } => *value = req.value,
+            ControlKind::Toggle { on } => *on = req.value.is_some_and(|v| v != 0.0),
+            ControlKind::Choice { current, .. } => *current = req.option.clone(),
+            ControlKind::Speeds { count, current } => *current = speed_of(req.value.unwrap_or_default(), *count),
+            _ => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -906,21 +927,35 @@ pub struct DupView {
     pub parts: bool,
 }
 
-/// A suggested duplicate in this room. By default the older device is kept
-/// (it usually holds the route the home was set up with), or the fan when
-/// it is a fan and its light. The person can pick the other name.
+/// Every suggested duplicate. By default the older device is kept (it
+/// usually holds the route the home was set up with), or the fan when it is
+/// a fan and its light. The person can pick the other name.
+pub fn duplicates(home: &Home, dups: &[Duplicate]) -> Vec<DupView> {
+    dups.iter().filter_map(|p| duplicate(home, p).map(|(_, d)| d)).collect()
+}
+
+/// The first suggested duplicate in this room.
 pub fn duplicate_in(home: &Home, dups: &[Duplicate], room: i64) -> Option<DupView> {
+    dups.iter().filter_map(|p| duplicate(home, p)).find(|(r, _)| *r == room).map(|(_, d)| d)
+}
+
+/// The question one suggestion asks, with the room it belongs to. `None`
+/// when a device of it is hidden or gone.
+fn duplicate(home: &Home, p: &Duplicate) -> Option<(i64, DupView)> {
     let find = |id: i64| visible(home).find(|d| d.id == id);
-    dups.iter().find_map(|p| {
-        let (a, b) = (find(p.a)?, find(p.b)?);
-        if group(a) != room {
-            return None;
-        }
-        let parts = p.reason == "parts";
-        let a_first = if parts { a.kind == "fan" } else { a.id < b.id };
-        let (keep, from) = if a_first { (a, b) } else { (b, a) };
-        Some(DupView { keep: keep.id, keep_name: keep.name.clone(), from: from.id, from_name: from.name.clone(), parts })
-    })
+    let (a, b) = (find(p.a)?, find(p.b)?);
+    let parts = p.reason == "parts";
+    let a_first = if parts { a.kind == "fan" } else { a.id < b.id };
+    let (keep, from) = if a_first { (a, b) } else { (b, a) };
+    let view = DupView { keep: keep.id, keep_name: keep.name.clone(), from: from.id, from_name: from.name.clone(), parts };
+    Some((group(a), view))
+}
+
+/// How many automations are switched on and off.
+pub fn automation_counts(home: &Home) -> (usize, usize) {
+    let (on, off): (Vec<bool>, Vec<bool>) =
+        visible(home).filter(|d| group(d) == AUTOMATIONS).map(|d| tile(d).on).partition(|on| *on);
+    (on.len(), off.len())
 }
 
 /// The other visible devices in a device's room that are compatible for
@@ -1007,7 +1042,7 @@ pub fn people_by_room(home: &Home, presence: &Presence) -> HashMap<i64, Vec<Stri
     out
 }
 
-/// The "Who's where" list: people placed in a room first, named phones
+/// The People page's list: people placed in a room first, named phones
 /// before ones without a name yet, then by name.
 pub fn people_list(presence: &Presence) -> Vec<&PersonPresence> {
     let mut out: Vec<&PersonPresence> = presence.people.iter().collect();
@@ -1441,9 +1476,8 @@ mod tests {
         let h = home();
         let f = floors(&h, 1);
         let names: Vec<&str> = f.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["Upstairs", "Main", "", ""], "top floor first, routines last");
-        assert_eq!((f[0].can_up, f[0].can_down, f[1].can_up, f[1].can_down), (false, true, true, false));
-        assert_eq!((f[2].id, f[2].can_up), (None, false));
+        assert_eq!(names, ["Upstairs", "Main", ""], "top floor first, rooms on no floor last");
+        assert_eq!(f[2].id, None);
         assert_eq!(f[1].rooms.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Kitchen", "Living Room"]);
         let living = &f[1].rooms[1];
         assert_eq!((living.devices, living.active), (6, 4), "hidden devices are left out; heating and playing count as active");
@@ -1453,12 +1487,10 @@ mod tests {
     }
 
     #[test]
-    fn automations_get_their_own_section_not_a_room() {
+    fn automations_are_in_no_room() {
         let h = home();
-        let f = floors(&h, 1);
-        let last = f.last().unwrap();
-        assert!(last.routines && !f[f.len() - 2].routines);
-        assert_eq!(last.rooms.iter().map(|r| (r.id, r.devices)).collect::<Vec<_>>(), [(AUTOMATIONS, 2)]);
+        assert!(floors(&h, 1).iter().all(|f| !f.routines && f.rooms.iter().all(|r| r.id != AUTOMATIONS)), "they have their own page");
+        assert_eq!(automation_counts(&h), (1, 1));
         assert!(tiles(&h, NO_ROOM).iter().all(|t| t.kind != "automation"), "not in No room any more");
         let autos = tiles(&h, AUTOMATIONS);
         assert_eq!(autos.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Arriving home", "Leaving home"]);
@@ -1505,8 +1537,6 @@ mod tests {
         let names: Vec<&str> = c.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["Upstairs", "Main"]);
         assert!(c[0].current && !c[1].current);
-        assert!(!c[0].can_up && c[0].can_down);
-        assert!(c[1].can_up && !c[1].can_down);
         assert_eq!((c[0].above.as_deref(), c[1].above.as_deref()), (None, Some("Upstairs")));
         assert_eq!(c[1].height_m, Some(2.6));
         assert!(floor_choices(&h, 999).is_empty());
@@ -1515,8 +1545,6 @@ mod tests {
     #[test]
     fn moving_floors_swaps_levels_and_fills_missing_ones() {
         let mut h = home();
-        assert_eq!(move_floor(&h, 1, true), vec![(2, 0), (1, 1)]);
-        assert!(move_floor(&h, 2, true).is_empty(), "already on top");
         // Dropped on the top row (rows are top first): Main goes above Upstairs.
         assert_eq!(place_floor(&h, 1, 0), vec![(2, 0), (1, 1)]);
         assert!(place_floor(&h, 2, 0).is_empty(), "already there");
@@ -1525,9 +1553,43 @@ mod tests {
         h.floors.push(arbitrator_api::Floor { id: 3, house_id: 1, name: "Den".into(), level: None, height_m: None });
         h.floors[0].level = Some(-1);
         h.floors[1].level = Some(0);
-        // Down once: below Upstairs. Levels become -1, 0, 1 bottom up.
-        let moves = move_floor(&h, 3, false);
+        // On the middle row, below Upstairs: levels become -1, 0, 1 bottom up.
+        let moves = place_floor(&h, 3, 1);
         assert_eq!(moves, vec![(3, 0), (2, 1)]);
+    }
+
+    #[test]
+    fn a_tile_shows_what_was_asked() {
+        let h = home();
+        let ask = |id: i64, entity: Option<&str>, action: &str, value: Option<f64>| {
+            let mut t = tile(h.devices.iter().find(|d| d.id == id).unwrap());
+            let entity_id = entity.map(str::to_string);
+            t.ask(&ActionRequest { action: action.into(), value, entity_id, ..Default::default() });
+            t
+        };
+        let lamp = ask(3, None, "set_brightness", Some(80.0));
+        assert_eq!((lamp.status.as_str(), lamp.on, lamp.level), ("on", true, Some(80)));
+        let lamp = ask(3, None, "turn_off", None);
+        assert_eq!((lamp.status.as_str(), lamp.on, lamp.level), ("off", false, None));
+        assert_eq!(ask(4, None, "set_temperature", Some(22.5)).target, Some(22.5));
+        assert_eq!(ask(17, None, "set_volume", Some(60.0)).level, Some(60));
+        // The fan's light is not the fan.
+        let fan = tile(h.devices.iter().find(|d| d.id == 13).unwrap());
+        let light = fan.light.clone().unwrap().entity_id;
+        let dimmed = ask(13, Some(&light), "set_brightness", Some(10.0));
+        assert_eq!((dimmed.light.unwrap().level, dimmed.level, dimmed.speed), (Some(10), fan.level, fan.speed));
+        assert_eq!(ask(13, None, "set_speed", Some(100.0)).speed, 3);
+
+        let d = h.devices.iter().find(|d| d.id == 17).unwrap();
+        let row = controls(d).into_iter().find(|r| r.action == "select_source").unwrap();
+        let mut asked = row.clone();
+        asked.ask(&ActionRequest {
+            action: "select_source".into(),
+            entity_id: Some(row.entity_id.clone()),
+            option: Some("HDMI 1".into()),
+            ..Default::default()
+        });
+        assert!(matches!(asked.kind, ControlKind::Choice { current: Some(c), .. } if c == "HDMI 1"));
     }
 
     #[test]

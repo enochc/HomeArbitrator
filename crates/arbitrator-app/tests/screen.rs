@@ -1,0 +1,287 @@
+//! Drives the real window without a display: keys and taps go in, and the
+//! window's properties say what is open.
+
+use std::rc::Rc;
+
+use arbitrator_app::{sample, AppWindow, Page, Screen};
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent, WindowEventDispatchResult};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
+
+struct Headless(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// A phone-sized window showing the sample home. Each test has its own thread,
+/// and Slint keeps one platform per thread.
+fn phone() -> (AppWindow, Screen) {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = AppWindow::new().unwrap();
+    let mut screen = Screen { home: Some(sample::home()), room: Some(2), presence: Some(sample::presence()), ..Default::default() };
+    screen.render(&ui);
+    window.set_size(PhysicalSize::new(400, 820));
+    ui.show().unwrap();
+    settle();
+    (ui, screen)
+}
+
+/// Let bindings, `changed` handlers and `if` branches catch up.
+fn settle() {
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+    }
+}
+
+fn tap(ui: &AppWindow, x: f32, y: f32) {
+    let (position, button) = (LogicalPosition::new(x, y), PointerEventButton::Left);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+    settle();
+}
+
+/// Press a key; whether the app used it. Android leaves the app when Back isn't.
+fn press(ui: &AppWindow, key: impl Into<SharedString>) -> bool {
+    let text = key.into();
+    let used = ui.window().dispatch_event_with_result(WindowEvent::KeyPressed { text: text.clone() }).unwrap();
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text });
+    settle();
+    used == WindowEventDispatchResult::Accepted
+}
+
+#[test]
+fn back_closes_one_layer_at_a_time() {
+    let (ui, screen) = phone();
+    screen.open_menu(&ui, 3);
+    ui.set_menu_moving(true);
+    settle();
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_menu_open() && !ui.get_menu_moving());
+    assert!(press(&ui, Key::Back));
+    assert!(!ui.get_menu_open());
+
+    screen.open_room_menu(&ui, 3);
+    ui.set_height_floor(1);
+    settle();
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_room_menu_open() && ui.get_height_floor() == 0);
+    assert!(press(&ui, Key::Back));
+    assert!(!ui.get_room_menu_open());
+
+    // From a page to where it was opened, then Home, all rooms, and out.
+    ui.set_page(Page::Settings);
+    settle();
+    assert!(press(&ui, Key::Escape));
+    assert!(ui.get_page() == Page::More);
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_page() == Page::Home && !ui.get_all_rooms());
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_all_rooms());
+    assert!(!press(&ui, Key::Back), "nothing left, so Android may leave the app");
+}
+
+#[test]
+fn back_still_works_after_a_text_box_had_the_keyboard() {
+    let (ui, screen) = phone();
+    // Find the name box by typing: it is the first thing down the dialog that
+    // takes a letter. (A tap above the dialog closes it.)
+    let found = (0..820).step_by(8).any(|y| {
+        if !ui.get_room_menu_open() {
+            screen.open_room_menu(&ui, 3);
+            settle();
+        }
+        tap(&ui, 100.0, y as f32);
+        ui.get_room_menu_open() && press(&ui, "x")
+    });
+    assert!(found, "no text box in the room menu");
+    assert!(press(&ui, Key::Back), "Back reaches the app from inside the text box");
+    assert!(!ui.get_room_menu_open());
+
+    ui.set_page(Page::Settings);
+    settle();
+    assert!(press(&ui, Key::Back), "Back works once that box is gone");
+    assert!(ui.get_page() == Page::More);
+}
+
+#[test]
+fn an_action_locks_only_its_own_device() {
+    let (ui, mut screen) = phone();
+    let busy = |ui: &AppWindow| ui.get_devices().iter().filter(|d| d.busy).map(|d| d.id).collect::<Vec<_>>();
+    screen.open_menu(&ui, 3);
+    // Two in a row: the first one ending doesn't free the device.
+    screen.set_acting(&ui, 3, true);
+    screen.set_acting(&ui, 3, true);
+    screen.set_acting(&ui, 3, false);
+    assert_eq!(busy(&ui), [3]);
+    assert!(ui.get_menu_busy());
+    // Still locked when the list is drawn again, or its menu opened again.
+    screen.render(&ui);
+    screen.open_menu(&ui, 4);
+    assert_eq!(busy(&ui), [3]);
+    assert!(!ui.get_menu_busy());
+    screen.set_acting(&ui, 3, false);
+    assert!(busy(&ui).is_empty());
+}
+
+#[test]
+fn a_slider_stays_where_it_was_left() {
+    let (ui, mut screen) = phone();
+    let asked = Rc::new(std::cell::RefCell::new(None));
+    ui.on_device_action({
+        let asked = asked.clone();
+        move |id, _, action, value| *asked.borrow_mut() = Some((id, action.to_string(), value))
+    });
+    let lamp = |ui: &AppWindow| ui.get_devices().iter().find(|d| d.id == 3).unwrap();
+    // The lamp's brightness, three quarters along.
+    tap(&ui, 252.0, 188.0);
+    let (id, action, value) = asked.borrow_mut().take().unwrap();
+    assert_eq!((id, action.as_str()), (3, "set_brightness"));
+    assert!((70.0..80.0).contains(&value), "{value}");
+
+    let req = |value: f64| arbitrator_api::ActionRequest { action: action.clone(), value: Some(value), ..Default::default() };
+    screen.ask(&ui, 3, req(75.0));
+    screen.set_acting(&ui, 3, true);
+    assert_eq!((lamp(&ui).level, lamp(&ui).busy), (75, true));
+    screen.render(&ui);
+    assert_eq!(lamp(&ui).level, 75, "still, when everything is drawn again");
+    // It failed: back to what the server says.
+    screen.set_acting(&ui, 3, false);
+    assert_eq!((lamp(&ui).level, lamp(&ui).busy), (50, false));
+}
+
+#[test]
+fn an_older_home_does_not_undo_a_tap() {
+    let (ui, mut screen) = phone();
+    let before = screen.home.clone().unwrap();
+    let name = |s: &Screen, id: i64| s.home.as_ref().unwrap().devices.iter().find(|d| d.id == id).unwrap().name.clone();
+    let mut lamp = before.devices.iter().find(|d| d.id == 3).unwrap().clone();
+    lamp.name = "Lamp, changed".into();
+    // Action 1 ends while a home asked for before it is on its way.
+    screen.set_device(lamp, 1);
+    let mut home = before.clone();
+    home.devices.iter_mut().find(|d| d.id == 4).unwrap().name = "Heating".into();
+    screen.set_home(home, 0);
+    screen.render(&ui);
+    assert_eq!((name(&screen, 3).as_str(), name(&screen, 4).as_str()), ("Lamp, changed", "Heating"));
+    // The next one knows about it.
+    screen.set_home(before, 1);
+    assert_eq!(name(&screen, 3), "Lamp");
+}
+
+#[test]
+fn leaving_talk_turns_the_microphone_off() {
+    let (ui, _screen) = phone();
+    let cancelled = Rc::new(std::cell::Cell::new(0));
+    ui.on_cancel_talk({
+        let cancelled = cancelled.clone();
+        move || cancelled.set(cancelled.get() + 1)
+    });
+    ui.set_page(Page::Talk);
+    ui.set_voice_phase("listening".into());
+    settle();
+    assert_eq!(cancelled.get(), 0);
+    assert!(press(&ui, Key::Back));
+    assert_eq!(cancelled.get(), 1);
+    // Once it is working on what was said, leaving lets it finish.
+    ui.set_page(Page::Talk);
+    ui.set_voice_phase("transcribing".into());
+    settle();
+    assert!(press(&ui, Key::Back));
+    assert_eq!(cancelled.get(), 1);
+}
+
+#[test]
+fn a_new_reading_keeps_the_people_cards() {
+    let (ui, mut screen) = phone();
+    let cards = ui.get_people();
+    let p = screen.presence.as_mut().unwrap();
+    let all = p.people.len();
+    p.people[0].last_heard_s = Some(1);
+    screen.render_presence(&ui);
+    assert!(ui.get_people() == cards, "the cards were rebuilt, which drops a name being typed");
+    assert_eq!(ui.get_people().iter().next().unwrap().heard_s, 1);
+
+    // Phones nobody has heard for a while don't count as people around.
+    let p = screen.presence.as_mut().unwrap();
+    for person in &mut p.people {
+        person.last_heard_s = Some(3600);
+    }
+    screen.render_presence(&ui);
+    assert_eq!((ui.get_people_count(), ui.get_people().row_count()), (0, all));
+}
+
+#[test]
+fn home_opens_on_your_room_once_it_is_known() {
+    let (ui, mut screen) = phone();
+    let mut fresh = Screen { home: screen.home.take(), ..Default::default() };
+    ui.set_person_name("alex".into());
+
+    // The home is here, who is where is not yet.
+    assert!(!fresh.settle(&ui, false));
+    fresh.render(&ui);
+    assert!(ui.get_finding_room());
+
+    fresh.presence = Some(sample::presence());
+    fresh.presence_fresh = true;
+    assert!(fresh.settle(&ui, false));
+    fresh.render(&ui);
+    assert!(!ui.get_finding_room() && !ui.get_all_rooms());
+    assert_eq!((ui.get_room_title().as_str(), ui.get_room_me()), ("Living Room", true));
+
+    // Walking to another room doesn't swap the controls under a finger.
+    fresh.presence.as_mut().unwrap().people.iter_mut().find(|p| p.name.as_deref() == Some("Alex")).unwrap().room = Some("Kitchen".into());
+    assert!(!fresh.settle(&ui, false));
+    fresh.render(&ui);
+    assert_eq!((ui.get_room_title().as_str(), ui.get_room_me()), ("Living Room", false));
+
+    // Opening Home again does move.
+    fresh.new_visit();
+    assert!(fresh.settle(&ui, false));
+    fresh.render(&ui);
+    assert_eq!(ui.get_room_title(), "Kitchen");
+}
+
+#[test]
+fn home_opens_on_all_rooms_when_yours_is_unknown() {
+    let (ui, screen) = phone();
+    let open = |name: &str, presence_fresh: bool, now: bool| {
+        ui.set_person_name(name.into());
+        ui.set_all_rooms(false);
+        let mut s = Screen { home: screen.home.clone(), presence: Some(sample::presence()), presence_fresh, ..Default::default() };
+        s.settle(&ui, now);
+        s.render(&ui);
+        (ui.get_finding_room(), ui.get_all_rooms())
+    };
+    assert_eq!(open("", false, false), (false, true), "no name: nothing to wait for");
+    assert_eq!(open("Nobody", true, false), (false, true));
+    assert_eq!(open("Sam", false, false), (true, false), "the last known room may be hours old");
+    assert_eq!(open("Sam", false, true), (false, true), "waited long enough");
+    assert_eq!(open("Sam", true, false), (false, false));
+}
+
+#[test]
+fn all_rooms_is_one_tap_away() {
+    let (ui, _screen) = phone();
+    let picked = Rc::new(std::cell::Cell::new(0));
+    ui.on_select_room({
+        let (ui, picked) = (ui.as_weak(), picked.clone());
+        move |id| {
+            picked.set(id);
+            ui.unwrap().set_all_rooms(false);
+        }
+    });
+    // "All rooms", top left.
+    tap(&ui, 60.0, 28.0);
+    assert!(ui.get_all_rooms());
+    // The first room under the first floor's name.
+    tap(&ui, 200.0, 130.0);
+    assert_eq!((picked.get(), ui.get_all_rooms()), (3, false));
+    // The Home tab does the same from inside a room.
+    tap(&ui, 60.0, 790.0);
+    assert!(ui.get_all_rooms());
+}

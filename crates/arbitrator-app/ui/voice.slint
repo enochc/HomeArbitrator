@@ -93,6 +93,7 @@ component ExchangeCard inherits Rectangle {
     in property <ExchangeItem> item;
     in property <bool> can-retry;
     callback retry(string);
+    property <bool> show-detail: false;
 
     // A card the model answered arrives with a stronger dark-violet tint and
     // settles to a subtle one, keeping all text high contrast throughout.
@@ -136,7 +137,7 @@ component ExchangeCard inherits Rectangle {
                     Text {
                         text: @tr("Answered by the language model");
                         color: #ddd6fe;
-                        font-size: 11px;
+                        font-size: 12px;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -146,22 +147,37 @@ component ExchangeCard inherits Rectangle {
         if item.you != "": Text {
             text: @tr("You: {}", item.you);
             color: Theme.text-secondary;
-            font-size: 13px;
+            font-size: 14px;
             font-weight: 500;
             wrap: word-wrap;
         }
         Text {
             text: item.reply;
             color: item.ok ? Theme.text : (item.from-model ? #fca5a5 : Theme.danger);
-            font-size: 15px;
+            font-size: 16px;
             font-weight: 500;
             wrap: word-wrap;
         }
-        Text {
-            text: item.detail;
-            color: item.from-model ? #b8b0d6 : Theme.muted;
-            font-size: 11px;
-            wrap: word-wrap;
+        // How it was understood and how long it took: for when a reply is odd.
+        if item.detail != "": Rectangle {
+            height: detail-txt.preferred-height + 4px;
+            accessible-role: button;
+            accessible-label: @tr("Details");
+            accessible-action-default => { root.show-detail = !root.show-detail; }
+            detail-txt := Text {
+                width: parent.width;
+                text: root.show-detail ? item.detail : @tr("Details");
+                color: item.from-model ? #b8b0d6 : Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                y: (parent.height - self.height) / 2;
+                height: Math.max(parent.height, 32px);
+                mouse-cursor: pointer;
+                clicked => { root.show-detail = !root.show-detail; }
+            }
         }
         if item.can-refresh && item.you != "" && root.can-retry: HorizontalLayout {
             alignment: start;
@@ -226,7 +242,7 @@ export component VoicePanel inherits Rectangle {
                         : root.phase == "refreshing" ? @tr("Refreshing devices...")
                         : root.can-listen ? @tr("Tap to talk, or type below.") : root.speech-note;
                     color: root.phase == "listening" ? Theme.text : Theme.muted;
-                    font-size: 13px;
+                    font-size: 14px;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }

@@ -259,19 +259,25 @@ binary and, in M5, the Android shell load the same code:
 - `prefs.rs`: everyday settings (your name, reply voice and volume, the
   phone's beacon options) in a JSON file in the OS settings folder.
 - `voice.rs` and `speech/`: push-to-talk. See [Talking to the app](#talking-to-the-app).
-- `ui/`: the window. Under 640 px wide it shows room chips over one column of
-  tiles (the phone layout); wider, a room list sits beside a tile grid.
+- `ui/`: the window. Under 640 px wide it shows one page at a time and three
+  tabs, Home, Talk and More (the phone layout); wider, a sidebar with every
+  room sits beside the page.
+
+Home opens on the room you're in (matched by "Your name" in Settings), and on
+the list of all rooms when that isn't known. "All rooms" at the top left, the
+Home tab, or Back goes from a room to that list.
 
 The "⋯" on a tile shows how the device is reached (for example "Home
 Assistant → Control4 → Philips"), lets you pick the route used first, and
-hides it. Hidden devices are listed in Settings. When two devices in a room
-look like one thing reached two ways, a banner asks "Same device" or "Not
-the same".
+hides it. When two devices in a room look like one thing reached two ways, a
+line under them asks about it. All such pairs, and the hidden devices, are
+under More > Devices ("Set up" in a wide window).
 
 It fetches the home when it opens and when you press Refresh, sending the
 last ETag so an unchanged home costs a `304`. It never polls. Controls call
 `POST /v1/devices/{id}/action` and show the state the server returns.
-"Find new devices" in Settings runs `POST /v1/refresh` first.
+"Find new devices" (More > Devices) runs `POST /v1/refresh` first. On the
+phone, coming back to the app after 30 seconds or more counts as opening it.
 
 ```bash
 # Make a token for the desktop (prints it once):

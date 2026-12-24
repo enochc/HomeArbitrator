@@ -5,10 +5,14 @@
 //! Traffic stays minimal: the home is fetched when the app opens and when the
 //! person asks, with an ETag so an unchanged home costs a `304`. Room presence
 //! comes along with each of those loads (one small request). Nothing polls.
+//!
+//! Device actions run beside that thread, one at a time per device
+//! ([`Actions`]), so a device that is slow to answer holds up only itself.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Instant;
 
@@ -24,13 +28,14 @@ use crate::voice::{self, Exchange};
 pub enum Command {
     /// Use this server from now on and load the home.
     SetLogin(Login),
-    /// Fetch the home (304 when unchanged), then presence.
+    /// Fetch the home (304 when unchanged) and presence.
     Load,
     /// Fetch presence only, quietly (no spinner, no error banner). Sent every
     /// few seconds while the People panel is open, and never otherwise.
     Presence,
     /// Have the server re-read its sources (finds new devices), then load.
     RefreshSources,
+    /// Do something to a device. Runs beside everything else ([`Actions`]).
     Action { device: i64, req: ActionRequest },
     /// Change a device (hide, show, preferred route), then reload.
     Patch { device: i64, patch: DevicePatch },
@@ -50,9 +55,9 @@ pub enum Command {
     SetFloorHeight { floor: i64, height: Option<f64> },
     /// Put a person in a room by hand, then refresh presence.
     SetPresenceRoom { beacon: String, room: String },
-    /// Drop a stale phone from the People list.
     /// Walk test: note in the server's log that this phone just entered `room`.
     MarkPresence { room: String },
+    /// Drop a stale phone from the People list.
     ForgetPerson { beacon: String },
     /// Rename a phone by hand.
     RenamePerson { beacon: String, name: String },
@@ -84,11 +89,18 @@ pub enum Command {
 #[derive(Debug)]
 pub enum Event {
     Busy(bool),
-    /// A changed home and the duplicates the server now suggests.
-    Home(Box<Home>, Vec<Duplicate>),
+    /// An action on this device is running (or no longer is).
+    DeviceBusy(i64, bool),
+    /// A changed home, and how many actions had finished when it was asked
+    /// for: a device whose action finished later is newer than in here.
+    Home(Box<Home>, u64),
+    /// The duplicates the server suggests for the last changed home.
+    Duplicates(Vec<Duplicate>),
     /// The home was already current.
     Unchanged,
-    Device(Box<Device>),
+    /// A device as it is after an action, and that action's number, counting
+    /// finished ones.
+    Device(Box<Device>, u64),
     /// Who is in which room, or the machine code and detail saying why that is
     /// unknown, paired with round-trip latency in ms.
     /// Never shown in the error banner: the rest of the app works without it.
@@ -96,8 +108,8 @@ pub enum Event {
         result: Result<Presence, (String, String)>,
         latency_ms: u32,
     },
-    /// A machine code from [`crate::client::ClientError`].
-    Error(String),
+    /// A machine code from [`crate::client::ClientError`], and its detail.
+    Error { code: String, detail: String },
     /// The voice thread moved on to a slower step ("refreshing").
     VoiceStatus(&'static str),
     /// A voice command finished: cards to add, newest last, what to say, and
@@ -112,15 +124,84 @@ pub enum Event {
     AutomationSaved,
 }
 
+/// Runs device actions off the network thread: in order for one device,
+/// side by side for different ones. A thread lives only while its device has
+/// something to do.
+struct Actions {
+    emit: Arc<dyn Fn(Event) + Send + Sync>,
+    client: Mutex<Option<Client>>,
+    /// What each device still has to do. A device is here while its thread runs.
+    queues: Mutex<HashMap<i64, VecDeque<ActionRequest>>>,
+    /// Actions finished so far, so a home can be told older or newer than one.
+    finished: AtomicU64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Actions {
+    fn run(self: &Arc<Self>, device: i64, req: ActionRequest) {
+        {
+            let mut queues = lock(&self.queues);
+            if let Some(q) = queues.get_mut(&device) {
+                q.push_back(req);
+                return;
+            }
+            queues.insert(device, VecDeque::from([req]));
+        }
+        let actions = Arc::clone(self);
+        let spawned = thread::Builder::new().name("arbitrator-act".into()).spawn(move || {
+            (actions.emit)(Event::DeviceBusy(device, true));
+            while let Some(req) = actions.next(device) {
+                let client = lock(&actions.client).clone();
+                let result = client.ok_or_else(no_server).and_then(|c| c.action(device, &req));
+                let number = actions.finished.fetch_add(1, Ordering::AcqRel) + 1;
+                (actions.emit)(match result {
+                    Ok(d) => Event::Device(Box::new(d), number),
+                    Err(e) => {
+                        log::warn!("action failed: {} ({})", e.code, e.detail);
+                        Event::Error { code: e.code, detail: e.detail }
+                    }
+                });
+            }
+            (actions.emit)(Event::DeviceBusy(device, false));
+        });
+        if let Err(e) = spawned {
+            lock(&self.queues).remove(&device);
+            (self.emit)(Event::Error { code: "network".into(), detail: e.to_string() });
+            (self.emit)(Event::DeviceBusy(device, false));
+        }
+    }
+
+    /// The device's next request, or `None` once it has nothing left (which
+    /// also ends its turn, so the next action starts a new thread).
+    fn next(&self, device: i64) -> Option<ActionRequest> {
+        let mut queues = lock(&self.queues);
+        let next = queues.get_mut(&device).and_then(VecDeque::pop_front);
+        if next.is_none() {
+            queues.remove(&device);
+        }
+        next
+    }
+}
+
 pub struct Worker {
     tx: Sender<Command>,
     voice_tx: Sender<Command>,
     presence_pending: Arc<AtomicBool>,
+    actions: Arc<Actions>,
 }
 
 impl Worker {
     pub fn spawn(emit: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        let emit = Arc::new(emit);
+        let emit: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(emit);
+        let actions = Arc::new(Actions {
+            emit: Arc::clone(&emit),
+            client: Mutex::new(None),
+            queues: Mutex::new(HashMap::new()),
+            finished: AtomicU64::new(0),
+        });
         let voice_tx = spawn_voice({
             let emit = emit.clone();
             move |e| emit(e)
@@ -129,6 +210,7 @@ impl Worker {
         let (tx, rx) = channel::<Command>();
         let presence_pending = Arc::new(AtomicBool::new(false));
         let worker_pending = Arc::clone(&presence_pending);
+        let done = Arc::clone(&actions);
         thread::Builder::new()
             .name("arbitrator-net".into())
             .spawn(move || {
@@ -161,42 +243,41 @@ impl Worker {
                     emit(Event::Busy(true));
                     let result = match cmd {
                         Command::Presence | Command::Gate(_) => unreachable!("handled above"),
+                        Command::Action { .. } => unreachable!("sent to the device's own thread"),
                         Command::Voice { .. } | Command::VoiceRefreshRetry { .. } => unreachable!("sent to the voice thread"),
                         Command::SetLogin(login) => {
                             etag = None;
                             client = None;
+                            *lock(&done.client) = None;
                             Client::new(&login.url, &login.token).map(|c| {
+                                *lock(&done.client) = Some(c.clone());
                                 client = Some(c);
                             })
-                            .and_then(|_| load(client.as_ref(), &mut etag, &emit))
+                            .and_then(|_| load(client.as_ref(), &mut etag, &emit, &done.finished))
                         }
-                        Command::Load => load(client.as_ref(), &mut etag, &emit),
+                        Command::Load => load(client.as_ref(), &mut etag, &emit, &done.finished),
                         Command::RefreshSources => match &client {
-                            Some(c) => c.refresh_sources().and_then(|_| load(Some(c), &mut etag, &emit)),
-                            None => Err(no_server()),
-                        },
-                        Command::Action { device, req } => match &client {
-                            Some(c) => c.action(device, &req).map(|d| emit(Event::Device(Box::new(d)))),
+                            Some(c) => c.refresh_sources().and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::Patch { device, patch } => match &client {
-                            Some(c) => c.patch_device(device, &patch).and_then(|_| load(Some(c), &mut etag, &emit)),
+                            Some(c) => c.patch_device(device, &patch).and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::Merge { into, from } => match &client {
-                            Some(c) => c.merge(into, from).and_then(|_| load(Some(c), &mut etag, &emit)),
+                            Some(c) => c.merge(into, from).and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::Dismiss { a, b } => match &client {
-                            Some(c) => c.dismiss(a, b).and_then(|_| load(Some(c), &mut etag, &emit)),
+                            Some(c) => c.dismiss(a, b).and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::PatchRoom { room, patch } => match &client {
-                            Some(c) => c.patch_room(room, &patch).and_then(|_| load(Some(c), &mut etag, &emit)),
+                            Some(c) => c.patch_room(room, &patch).and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::MergeRoom { into, from } => match &client {
-                            Some(c) => c.merge_room(into, from).and_then(|_| load(Some(c), &mut etag, &emit)),
+                            Some(c) => c.merge_room(into, from).and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::AddFloor { name, house, room } => match &client {
@@ -205,7 +286,7 @@ impl Worker {
                                 .and_then(|f| {
                                     c.patch_room(room, &RoomPatch { floor_id: Some(Some(f.id)), ..Default::default() })
                                 })
-                                .and_then(|_| load(Some(c), &mut etag, &emit)),
+                                .and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::SetPresenceRoom { beacon, room } => match &client {
@@ -230,13 +311,13 @@ impl Worker {
                                 .try_for_each(|(id, level)| {
                                     c.patch_floor(*id, &FloorPatch { level: Some(Some(*level)), ..Default::default() }).map(|_| ())
                                 })
-                                .and_then(|_| load(Some(c), &mut etag, &emit)),
+                                .and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::SetFloorHeight { floor, height } => match &client {
                             Some(c) => c
                                 .patch_floor(floor, &FloorPatch { height_m: Some(height), ..Default::default() })
-                                .and_then(|_| load(Some(c), &mut etag, &emit)),
+                                .and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::LoadAutomations => match &client {
@@ -255,7 +336,7 @@ impl Worker {
                                 res.map(|_| {
                                     emit(Event::AutomationSaved);
                                     emit_automations(c, &emit);
-                                    let _ = load(Some(c), &mut etag, &emit);
+                                    let _ = load(Some(c), &mut etag, &emit, &done.finished);
                                 })
                             }
                             None => Err(no_server()),
@@ -263,7 +344,7 @@ impl Worker {
                         Command::DeleteAutomation { id } => match &client {
                             Some(c) => c.delete_automation(&id).map(|_| {
                                 emit_automations(c, &emit);
-                                let _ = load(Some(c), &mut etag, &emit);
+                                let _ = load(Some(c), &mut etag, &emit, &done.finished);
                             }),
                             None => Err(no_server()),
                         },
@@ -295,16 +376,20 @@ impl Worker {
                         if e.code == arbitrator_api::codes::UNAUTHORIZED || e.code == "no_server" {
                             etag = None;
                         }
-                        emit(Event::Error(e.code));
+                        emit(Event::Error { code: e.code, detail: e.detail });
                     }
                     emit(Event::Busy(false));
                 }
             })
             .expect("spawn network thread");
-        Worker { tx, voice_tx, presence_pending }
+        Worker { tx, voice_tx, presence_pending, actions }
     }
 
     pub fn send(&self, cmd: Command) {
+        if let Command::Action { device, req } = cmd {
+            self.actions.run(device, req);
+            return;
+        }
         match cmd {
             Command::Voice { .. } | Command::VoiceRefreshRetry { .. } => {
                 let _ = self.voice_tx.send(cmd);
@@ -430,21 +515,176 @@ fn emit_automations(c: &Client, emit: &impl Fn(Event)) {
     }
 }
 
-fn load(client: Option<&Client>, etag: &mut Option<String>, emit: &impl Fn(Event)) -> Result<(), crate::client::ClientError> {
+/// The home and who is where, side by side: Home opens on the person's room,
+/// so it needs both.
+fn load(
+    client: Option<&Client>,
+    etag: &mut Option<String>,
+    emit: &(impl Fn(Event) + Sync),
+    actions_finished: &AtomicU64,
+) -> Result<(), crate::client::ClientError> {
     let client = client.ok_or_else(no_server)?;
+    thread::scope(|scope| {
+        let beside = thread::Builder::new()
+            .name("arbitrator-presence".into())
+            .spawn_scoped(scope, || emit_presence(client, emit, true));
+        let result = load_home(client, etag, emit, actions_finished);
+        if beside.is_err() {
+            emit_presence(client, emit, true);
+        }
+        result
+    })
+}
+
+fn load_home(
+    client: &Client,
+    etag: &mut Option<String>,
+    emit: &impl Fn(Event),
+    actions_finished: &AtomicU64,
+) -> Result<(), crate::client::ClientError> {
+    let asked = actions_finished.load(Ordering::Acquire);
     match client.home(etag.as_deref())? {
         HomeReply::Changed { home, etag: tag } => {
+            *etag = tag;
+            emit(Event::Home(Box::new(home), asked));
             // Only when the home changed, so an unchanged refresh stays one
             // small request. A server without the route just suggests nothing.
-            let dups = client.duplicates().unwrap_or_else(|e| {
+            emit(Event::Duplicates(client.duplicates().unwrap_or_else(|e| {
                 log::info!("no duplicate suggestions: {}", e.code);
                 Vec::new()
-            });
-            *etag = tag;
-            emit(Event::Home(Box::new(home), dups));
+            })));
         }
         HomeReply::Unchanged => emit(Event::Unchanged),
     }
-    emit_presence(client, emit, true);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    /// Answer one connection's actions; device 1 takes its time.
+    fn answer(stream: TcpStream) {
+        let mut out = stream.try_clone().unwrap();
+        let mut lines = BufReader::new(stream);
+        loop {
+            let (mut path, mut len) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                if lines.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                if path.is_empty() {
+                    path = line.split(' ').nth(1).unwrap_or_default().to_string();
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; len];
+            lines.read_exact(&mut body).unwrap();
+            let device: i64 = path.split('/').nth(3).unwrap().parse().unwrap();
+            let action = serde_json::from_slice::<ActionRequest>(&body).unwrap().action;
+            if device == 1 {
+                thread::sleep(Duration::from_millis(400));
+            }
+            // The action comes back as the name, to see which one this was.
+            let mut d = crate::sample::home().devices.remove(0);
+            (d.id, d.name) = (device, action);
+            let d = serde_json::to_string(&d).unwrap();
+            write!(out, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{d}", d.len()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_slow_device_holds_up_only_itself() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for s in listener.incoming() {
+                let s = s.unwrap();
+                thread::spawn(move || answer(s));
+            }
+        });
+        let (tx, rx) = channel();
+        let actions = Arc::new(Actions {
+            emit: Arc::new(move |e| {
+                let _ = tx.send(match e {
+                    Event::DeviceBusy(d, on) => format!("{d} {}", if on { "busy" } else { "free" }),
+                    Event::Device(d, _) => format!("{} {}", d.id, d.name),
+                    e => format!("{e:?}"),
+                });
+            }),
+            client: Mutex::new(Client::new(&url, "tok").ok()),
+            queues: Mutex::default(),
+            finished: AtomicU64::new(0),
+        });
+        let act = |device, action: &str| actions.run(device, ActionRequest { action: action.into(), ..Default::default() });
+        act(1, "turn_on");
+        act(1, "turn_off");
+        act(2, "turn_on");
+        let events: Vec<String> = (0..7).map(|_| rx.recv_timeout(Duration::from_secs(10)).unwrap()).collect();
+        let of = |d: &str| events.iter().filter(|e| e.starts_with(d)).cloned().collect::<Vec<_>>();
+        assert_eq!(of("1"), ["1 busy", "1 turn_on", "1 turn_off", "1 free"]);
+        assert_eq!(of("2"), ["2 busy", "2 turn_on", "2 free"]);
+        let at = |e: &str| events.iter().position(|x| x == e).unwrap();
+        assert!(at("2 free") < at("1 turn_on"), "{events:?}");
+        assert_eq!(actions.finished.load(Ordering::Acquire), 3);
+        assert!(lock(&actions.queues).is_empty());
+    }
+
+    #[test]
+    fn a_home_says_which_actions_it_can_know_about() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "tok").unwrap();
+        let finished = Arc::new(AtomicU64::new(4));
+        let server = finished.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                let server = server.clone();
+                thread::spawn(move || {
+                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+                    while let Some(first) = lines.next() {
+                        let _headers: Vec<String> = lines.by_ref().take_while(|l| !l.is_empty()).collect();
+                        let body = match first.split(' ').nth(1).unwrap_or_default().split('?').next().unwrap() {
+                            "/v1/home" => {
+                                // An action ends after the server read the home.
+                                server.fetch_add(1, Ordering::AcqRel);
+                                serde_json::to_string(&crate::sample::home()).unwrap()
+                            }
+                            "/v1/duplicates" => "[]".into(),
+                            _ => serde_json::to_string(&crate::sample::presence()).unwrap(),
+                        };
+                        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len());
+                        (&stream).write_all((head + &body).as_bytes()).unwrap();
+                    }
+                });
+            }
+        });
+        let events = Mutex::new(Vec::new());
+        load(Some(&client), &mut None, &|e| lock(&events).push(e), &finished).unwrap();
+        let events = events.into_inner().unwrap();
+        assert!(events.iter().any(|e| matches!(e, Event::Home(_, 4))), "{events:?}");
+        assert!(events.iter().any(|e| matches!(e, Event::Presence { result: Ok(_), .. })));
+        assert_eq!(finished.load(Ordering::Acquire), 5, "the home is fetched once");
+    }
+
+    #[test]
+    fn an_action_without_a_server_says_so() {
+        let (tx, rx) = channel();
+        let worker = Worker::spawn(move |e| {
+            let _ = tx.send(e);
+        });
+        worker.send(Command::Action { device: 7, req: ActionRequest::default() });
+        let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(next(), Event::DeviceBusy(7, true)));
+        assert!(matches!(next(), Event::Error { code, .. } if code == "no_server"));
+        assert!(matches!(next(), Event::DeviceBusy(7, false)));
+    }
 }
