@@ -425,8 +425,11 @@ where
     }
 }
 
-/// The weather entity to use: ARB_WEATHER_ENTITY if set, else Met.no's usual
-/// weather.forecast_home, else the first weather entity.
+/// The entity Met.no makes when it's added the usual way.
+pub const USUAL_ENTITY: &str = "weather.forecast_home";
+
+/// The weather entity to use: ARB_WEATHER_ENTITY if set, else
+/// [`USUAL_ENTITY`], else the first weather entity.
 pub fn pick_entity(states: &Value, wanted: Option<&str>) -> Option<Value> {
     let list = states.as_array()?;
     let is = |s: &&Value, id: &str| s.get("entity_id").and_then(Value::as_str) == Some(id);
@@ -434,7 +437,7 @@ pub fn pick_entity(states: &Value, wanted: Option<&str>) -> Option<Value> {
         return list.iter().find(|s| is(s, id)).cloned();
     }
     list.iter()
-        .find(|s| is(s, "weather.forecast_home"))
+        .find(|s| is(s, USUAL_ENTITY))
         .or_else(|| list.iter().find(|s| s.get("entity_id").and_then(Value::as_str).is_some_and(|e| e.starts_with("weather."))))
         .cloned()
 }

@@ -25,7 +25,7 @@ use arbitrator_connectors::Connector;
 use arbitrator_core::{clients, edit, home, house, sync};
 use axum::{
     extract::{rejection::JsonRejection, Path, Query, Request, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
@@ -140,6 +140,7 @@ impl App {
         if let Err(e) = self.db(move |conn| sync::trim_events(conn, arbitrator_core::now(), days)).await {
             tracing::warn!("event trim failed: {e:#}");
         }
+        self.voice.edited();
         Some(RefreshReport { sources })
     }
 }
@@ -182,9 +183,22 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/presence/mark", post(presence::post_mark))
         .merge(automations::routes())
         .merge(voice::routes())
+        .route_layer(middleware::from_fn_with_state(app.clone(), note_edits))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
     // Alexa can't send a bearer token; /v1/alexa checks Amazon's signature instead.
     Router::new().route("/v1/health", get(|| async { "ok" })).merge(alexa::routes()).merge(authed).with_state(app)
+}
+
+/// Names, rooms and facts are part of what the voice model is told, so it is
+/// checked after a request that may have changed one. Refreshes say so
+/// themselves ([`App::refresh`]), and what slips by is found within minutes.
+async fn note_edits(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
+    let edit = matches!(*req.method(), Method::PATCH | Method::PUT) || req.uri().path().ends_with("/merge");
+    let res = next.run(req).await;
+    if edit && res.status().is_success() {
+        app.voice.edited();
+    }
+    res
 }
 
 /// Every `/v1` route except health needs `Authorization: Bearer <token>` for a

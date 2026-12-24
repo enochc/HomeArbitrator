@@ -91,6 +91,13 @@ pub fn parse_assist(body: &str) -> Option<AssistReply> {
     if !matches!(kind, "action_done" | "query_answer" | "partial_action_done") {
         return None;
     }
+    // Assist guesses at sentences it doesn't know, and its guess for most
+    // questions is the time or its timers: "what is the capital of France" got
+    // "5:54 PM" from Home Assistant 2026.2. Real questions about the time are
+    // answered before Assist is asked, and it keeps no timers for us.
+    if ["time", "date", "timers"].iter().any(|slot| v.pointer(&format!("/response/speech_slots/{slot}")).is_some()) {
+        return None;
+    }
     let say = v.pointer("/response/speech/plain/speech").and_then(Value::as_str).unwrap_or("Done.").trim().to_string();
     Some(AssistReply { ok: kind != "partial_action_done", say, kind: kind.to_string() })
 }
@@ -1079,6 +1086,13 @@ mod tests {
             "data":{"code":"no_intent_match"}}}"#;
         assert_eq!(parse_assist(err), None);
         assert_eq!(parse_assist("not json"), None);
+        // "what is the capital of France", "how far is the moon"
+        for slots in [r#"{"time":"17:54:53"}"#, r#"{"date":"2026-12-24"}"#, r#"{"timers":[]}"#] {
+            let guess = format!(
+                r#"{{"response":{{"speech":{{"plain":{{"speech":"5:54 PM"}}}},"response_type":"action_done","speech_slots":{slots}}}}}"#
+            );
+            assert_eq!(parse_assist(&guess), None, "{slots}");
+        }
     }
 
     #[test]

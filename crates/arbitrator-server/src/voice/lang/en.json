@@ -191,6 +191,32 @@
     "what floor am i",
     "which floor am i"
   ],
+  "ask_time": [
+    "what time is it",
+    "what's the time",
+    "what is the time",
+    "tell me the time",
+    "do you have the time",
+    "got the time",
+    "current time",
+    "time is it",
+    "time it is"
+  ],
+  "ask_date": [
+    "what's the date",
+    "what is the date",
+    "today's date",
+    "todays date",
+    "what's today",
+    "what is today",
+    "what day is it",
+    "what day is today",
+    "what day of the week"
+  ],
+  "ask_year": [
+    "what year is it",
+    "what year is this"
+  ],
   "hints": {
     "climate": [
       "temp",

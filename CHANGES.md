@@ -5,6 +5,35 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-24: Slow and wrong answers to questions
+
+From the efficiency review. Server only: no change to the app, the API or the
+database schema.
+
+- A question that Home Assistant's Assist hasn't answered in 3 s goes to the
+  voice model as well, and the first answer counts. It waited 15 s for Assist
+  before, so "where do I live" took 19 s. Probably Assist was still loading its
+  sentences, which it does for the first one after a restart. Commands still
+  wait 15 s, since Assist may be carrying them out and the model would do them
+  again, and so do questions the answer gate keeps from the model. The log now
+  says how long Assist took ("voice: Assist").
+- Assist's guesses at the time are no longer answers. Home Assistant 2026.2
+  answers "what is the capital of France" with "5:54 PM" and "how far is the
+  moon" with "No timers."; those now go to the model. Questions about the time
+  are answered before Assist is asked. The ways to ask the clock moved from the
+  code to `voice/lang/en.json` (`ask_time`, `ask_date`, `ask_year`), with a few
+  more of them, so another language can have its own.
+- The voice model board is no longer asked every 5 s whether it is up, with the
+  whole prompt rebuilt from the database each time. The model is warmed at the
+  start, 2 s after an edit that changes its prompt (names, rooms, facts, a
+  refresh), and every 5 minutes. That last one takes it about a second, and
+  finds out when llama-server was restarted. When the board doesn't answer, the
+  tries are 30 s apart, then further, up to 5 minutes. So for up to 5 minutes
+  after llama-server restarts, the first question for the model can be slow.
+- A weather question fetches the weather entity, and the Automations list the
+  automations and people, instead of the state of every device in the house.
+  Both fall back to all states when that doesn't work.
+
 ## 2026-12-24: Taps answer sooner, and a room's lights switch together
 
 From the efficiency review. Server only: no change to the app, the API or the

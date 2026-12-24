@@ -5,7 +5,10 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -30,8 +33,13 @@ const CONFIG: &str = "/api/config/automation/config/";
 struct Ha {
     writes: Mutex<Vec<(String, Value)>>,
     configs: Mutex<HashMap<String, Value>>,
-    /// What `GET /api/states` answers.
+    /// What `GET /api/states` answers, and the automations and people in it
+    /// for a template.
     states: Mutex<Vec<Value>>,
+    /// Refuse templates, as for a token that isn't an administrator's.
+    no_templates: AtomicBool,
+    /// How often every state was fetched.
+    all_states: AtomicUsize,
 }
 
 impl Ha {
@@ -71,7 +79,14 @@ impl Ha {
         let (method, path) = (parts.next().unwrap(), parts.next().unwrap().to_string());
         let mut status = "200 OK";
         let mut reply = "[]".to_string();
-        if method == "GET" && path == "/api/states" {
+        if path == "/api/template" {
+            let wanted = |s: &&Value| s["entity_id"].as_str().unwrap().starts_with(['a', 'p']);
+            reply = Value::Array(self.states.lock().unwrap().iter().filter(wanted).cloned().collect()).to_string();
+            if self.no_templates.load(Ordering::SeqCst) {
+                status = "401 Unauthorized";
+            }
+        } else if method == "GET" && path == "/api/states" {
+            self.all_states.fetch_add(1, Ordering::SeqCst);
             reply = Value::Array(self.states.lock().unwrap().clone()).to_string();
         } else if method == "POST" {
             let body: Value = serde_json::from_slice(&body).unwrap();
@@ -366,4 +381,23 @@ async fn lights_are_put_in_and_taken_out_of_the_rule_one_by_one() {
     // Back to the default: out, now that its name says nothing.
     assert_eq!(call(&r, &token, "PATCH", "/v1/devices/3", choose(Value::Null)).await, StatusCode::OK);
     assert_eq!(lights_of(&ha.take(1).await[0].1), ["light.fan"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listing_automations_leaves_the_rest_of_the_house_alone() {
+    let (r, _app, ha, token) = setup();
+    *ha.states.lock().unwrap() = vec![
+        json!({ "entity_id": "light.lamp", "state": "on", "attributes": {} }),
+        json!({ "entity_id": "automation.porch", "state": "on", "attributes": { "id": "17", "friendly_name": "Porch at dusk" } }),
+        json!({ "entity_id": "person.ann", "state": "home", "attributes": { "friendly_name": "Ann" } }),
+    ];
+    let list = automations(&r, &token).await;
+    assert_eq!(list["automations"][0]["name"], "Porch at dusk");
+    assert_eq!(list["ha_people"][0]["name"], "Ann");
+    assert_eq!(ha.all_states.load(Ordering::SeqCst), 0);
+
+    // Without an administrator's token the states still have them.
+    ha.no_templates.store(true, Ordering::SeqCst);
+    assert_eq!(automations(&r, &token).await, list);
+    assert_eq!(ha.all_states.load(Ordering::SeqCst), 1);
 }

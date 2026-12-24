@@ -11,7 +11,8 @@
 //!    from the database (state.rs).
 //! 3. A phrase matcher handles plain "turn on/off <device>" commands, and
 //!    "turn on/off the lights" acts on the room said, or the speaker's room.
-//! 4. Home Assistant's Assist gets the next try, when it is on.
+//! 4. Home Assistant's Assist gets the next try, when it is on. A question
+//!    goes to the model as well after 3 s, and the first answer counts.
 //! 5. Anything else goes to llama-server on the EVK, held to a grammar of the
 //!    real devices and their actions. Its spoken answers pass the answer gate
 //!    (the `answer_gate` rule) or become "I don't know".
@@ -21,9 +22,9 @@
 //! The spoken `say` text is English, as MeatHandler's was; errors outside the
 //! pipeline are machine codes like every other route.
 //!
-//! A background thread keeps the LLM warm: whenever llama-server comes up or
-//! the prompt changes (devices, names, facts), it sends one throwaway request
-//! so the model has read the device list before the next real command.
+//! A background thread keeps the LLM warm: at the start, when the prompt
+//! changes (devices, names, facts) and every 5 minutes, it sends one throwaway
+//! request so the model has read the device list before the next real command.
 
 mod house;
 pub mod lexicon;
@@ -33,10 +34,7 @@ mod weather;
 
 use std::{
     collections::HashMap,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
-    },
+    sync::{mpsc, Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -66,9 +64,25 @@ use crate::{error, internal, App};
 /// database for questions, not for commands.
 const DOMAINS: [&str; 10] =
     ["light", "switch", "fan", "cover", "lock", "climate", "media_player", "scene", "script", "automation"];
-/// How often the warm-up thread checks that llama-server is up. Restarting it
-/// takes at least 6 s, so a restart can't slip between checks.
-const HEALTH_EVERY: Duration = Duration::from_secs(5);
+/// How often the model is asked to go over its prompt again. While it still
+/// has it that takes about a second; after a restart of llama-server this is
+/// what finds out and has it read the prompt again.
+const WARM_EVERY: Duration = Duration::from_secs(5 * 60);
+/// The first wait when the model doesn't answer. Doubles up to [`WARM_EVERY`].
+const WARM_RETRY: Duration = Duration::from_secs(30);
+/// Edits often come a few at a time, so give the next one this long.
+const EDITS_SETTLE: Duration = Duration::from_secs(2);
+/// A warm-up that took longer than this read the whole prompt.
+const WARM_IS_QUICK: Duration = Duration::from_secs(5);
+
+/// How long Home Assistant's REST API gets to answer.
+const HA_WAIT: Duration = Duration::from_secs(15);
+/// How long Assist gets for a question before the model is asked too. It loads
+/// its sentences for the first one after a restart, which is slow on a small
+/// Home Assistant machine, and the model answers in about 4 s. A command waits
+/// the whole [`HA_WAIT`]: Assist may be carrying it out, and the model would do
+/// it a second time.
+const ASSIST_HEAD_START: Duration = Duration::from_secs(3);
 
 /// Voice settings, from `ARB_*` variables (see config.rs).
 #[derive(Debug, Clone, Default)]
@@ -100,18 +114,18 @@ pub struct HaRest {
 
 pub struct Voice {
     cfg: VoiceConfig,
-    /// Bumped each time llama-server comes (back) up: its prompt cache is empty.
-    llm_epoch: AtomicU64,
-    /// (prompt fingerprint, epoch) the LLM's cache holds. Held while warming,
-    /// so two warm-ups never run at once.
-    warmed: Mutex<Option<(u64, u64)>>,
+    /// Fingerprint of the prompt the LLM's cache holds. Held while warming, so
+    /// two warm-ups never run at once.
+    warmed: Mutex<Option<u64>>,
+    /// Set when names, rooms or facts may have changed (see [`Voice::edited`]).
+    edits: (Mutex<bool>, Condvar),
     alexa: Option<crate::alexa::Alexa>,
 }
 
 impl Voice {
     pub fn new(cfg: VoiceConfig) -> Self {
         let alexa = cfg.alexa.clone().map(crate::alexa::Alexa::new);
-        Voice { cfg, llm_epoch: AtomicU64::new(0), warmed: Mutex::new(None), alexa }
+        Voice { cfg, warmed: Mutex::new(None), edits: Default::default(), alexa }
     }
 
     pub(crate) fn alexa(&self) -> Option<&crate::alexa::Alexa> {
@@ -120,6 +134,20 @@ impl Voice {
 
     pub fn config(&self) -> &VoiceConfig {
         &self.cfg
+    }
+
+    /// Names, rooms or facts may have changed: have the warm-up thread compare
+    /// the prompt with the one the model has read. Cheap when nothing did.
+    pub(crate) fn edited(&self) {
+        *self.edits.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.edits.1.notify_all();
+    }
+
+    /// Wait for an edit, `max` at most. Returns whether there was one.
+    fn wait_for_edit(&self, max: Duration) -> bool {
+        let told = self.edits.0.lock().unwrap_or_else(|p| p.into_inner());
+        let (mut told, _) = self.edits.1.wait_timeout_while(told, max, |t| !*t).unwrap_or_else(|p| p.into_inner());
+        std::mem::take(&mut *told)
     }
 }
 
@@ -334,8 +362,8 @@ struct FactsText {
     facts: String,
 }
 
-/// `PUT /v1/voice/facts` with `{"facts": "..."}`. The warm-up thread notices
-/// the change and has the model read the new facts.
+/// `PUT /v1/voice/facts` with `{"facts": "..."}`. The warm-up thread is told
+/// (`note_edits` in lib.rs) and has the model read the new facts.
 async fn put_facts(State(app): State<Arc<App>>, body: Result<Json<FactsText>, JsonRejection>) -> Response {
     let Ok(Json(f)) = body else { return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST) };
     let facts = db_house::facts_from_text(&f.facts);
@@ -386,6 +414,7 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
     let v = &app.voice;
     if let Some(cmd) = house::memory_command(heard) {
         let (ok, say) = memory(app, &cmd);
+        v.edited();
         return direct_reply(heard, "memory", ok, say, started);
     }
     if let Some(say) = house::clock_answer(heard, house::now()) {
@@ -413,7 +442,7 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
         return direct_reply(heard, "sun", ok, say, started);
     }
     if let Some(q) = weather::question(heard).filter(|_| !logic::names_indoor_room(heard)) {
-        let (ok, say) = match weather_answer(v, q) {
+        let (ok, say) = match weather_answer(v, &snap.home, q) {
             Ok(say) => (true, say),
             Err(e) => {
                 tracing::warn!("voice: weather: {e:#}");
@@ -462,28 +491,37 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
             }
         }
     }
-    if matched.is_none() {
-        if let Some(a) = ask_assist(v, text) {
-            tracing::info!(text, kind = %a.kind, "voice: Home Assistant Assist handled it");
-            return json!({
-                "heard": heard, "room": room_used, "ok": a.ok, "say": a.say, "can_refresh": false,
-                "source": "assist", "action": a.kind, "entity_id": "", "value": null,
-                "ms": started.elapsed().as_millis() as u64,
-            });
-        }
-        // A question the model can't be trusted with: don't spend 4 s on a guess.
-        if logic::is_question(text) {
-            let (allowed, why) = snap.rules.decide(heard, facts);
-            if !allowed {
+    let (intent, source) = match matched {
+        Some(i) => (Ok(i), "matcher"),
+        None => {
+            let by_assist = |a: logic::AssistReply| {
+                tracing::info!(text, kind = %a.kind, "voice: Home Assistant Assist handled it");
+                json!({
+                    "heard": heard, "room": room_used, "ok": a.ok, "say": a.say, "can_refresh": false,
+                    "source": "assist", "action": a.kind, "entity_id": "", "value": null,
+                    "ms": started.elapsed().as_millis() as u64,
+                })
+            };
+            let assist = ask_assist(v, text);
+            let gate = logic::is_question(text).then(|| snap.rules.decide(heard, facts));
+            let wait = if matches!(gate, Some((true, _))) { ASSIST_HEAD_START } else { HA_WAIT };
+            if let Some(a) = assist.within(wait) {
+                return by_assist(a);
+            }
+            // A question the model can't be trusted with: don't spend 4 s on a guess.
+            if let Some((false, why)) = gate {
                 let mut out = direct_reply(heard, "policy", true, snap.rules.dont_know.clone(), started);
                 out["gate"] = json!(why);
                 return out;
             }
+            let answer = ask_llm(v, text, entities, facts);
+            // Assist may have finished meanwhile. It knows the house, the model
+            // guesses. Without an answer from the model it gets its full time.
+            if let Some(a) = assist.within(if answer.is_ok() { Duration::ZERO } else { HA_WAIT }) {
+                return by_assist(a);
+            }
+            (answer, "llm")
         }
-    }
-    let (intent, source) = match matched {
-        Some(i) => (Ok(i), "matcher"),
-        None => (ask_llm(v, text, entities, facts), "llm"),
     };
     let think_ms = started.elapsed().as_millis() as u64;
     let mut intent = match intent {
@@ -697,8 +735,12 @@ fn room_reply(
 /// not an Err, so callers can explain it.
 pub(crate) fn ha(v: &Voice, method: &str, path: &str, body: Option<&Value>) -> anyhow::Result<(u16, String)> {
     let Some(h) = &v.cfg.ha else { anyhow::bail!("Home Assistant is not configured (ARB_HA_URL, ARB_HA_TOKEN)") };
+    rest(h, method, path, body)
+}
+
+fn rest(h: &HaRest, method: &str, path: &str, body: Option<&Value>) -> anyhow::Result<(u16, String)> {
     let req = ureq::request(method, &format!("{}{path}", h.url.trim_end_matches('/')))
-        .timeout(Duration::from_secs(15))
+        .timeout(HA_WAIT)
         .set("Authorization", &format!("Bearer {}", h.token));
     let res = match body {
         Some(b) => req.set("Content-Type", "application/json").send_string(&b.to_string()),
@@ -722,13 +764,34 @@ fn sun_state(v: &Voice, home: &Home) -> anyhow::Result<Value> {
     Ok(serde_json::from_str(&body)?)
 }
 
-/// A weather answer from Home Assistant's weather entity and its forecast.
-fn weather_answer(v: &Voice, q: weather::Question) -> anyhow::Result<String> {
+/// The weather entity as Home Assistant has it now, units included. The
+/// database knows which one it is, so only that one is fetched. Every state in
+/// the house is the fallback, for a weather entity that isn't in the database
+/// or was hidden, or when there are several and none is the usual one.
+fn weather_state(v: &Voice, home: &Home) -> anyhow::Result<Value> {
+    let known: Vec<&str> =
+        home.devices.iter().flat_map(|d| &d.entities).filter(|e| e.domain == "weather").map(|e| e.id.as_str()).collect();
+    let id = match (v.cfg.weather_entity.as_deref(), known.as_slice()) {
+        (Some(id), _) => Some(id),
+        (None, [only]) => Some(*only),
+        (None, _) => known.iter().find(|id| **id == weather::USUAL_ENTITY).copied(),
+    };
+    if let Some(id) = id {
+        let (status, body) = ha(v, "GET", &format!("/api/states/{id}"), None)?;
+        if status == 200 {
+            return Ok(serde_json::from_str(&body)?);
+        }
+        anyhow::ensure!(status == 404, "Home Assistant said {status}");
+    }
     let (status, body) = ha(v, "GET", "/api/states", None)?;
     anyhow::ensure!(status == 200, "Home Assistant said {status}");
-    let Some(state) = weather::pick_entity(&serde_json::from_str(&body)?, v.cfg.weather_entity.as_deref()) else {
-        anyhow::bail!("there's no weather entity (add the Met.no integration)");
-    };
+    weather::pick_entity(&serde_json::from_str(&body)?, v.cfg.weather_entity.as_deref())
+        .ok_or_else(|| anyhow::anyhow!("there's no weather entity (add the Met.no integration)"))
+}
+
+/// A weather answer from Home Assistant's weather entity and its forecast.
+fn weather_answer(v: &Voice, home: &Home, q: weather::Question) -> anyhow::Result<String> {
+    let state = weather_state(v, home)?;
     let id = state["entity_id"].as_str().unwrap_or_default().to_string();
     let forecast = |kind: &str| -> Vec<Value> {
         let req = json!({ "entity_id": id, "type": kind });
@@ -749,14 +812,39 @@ fn weather_answer(v: &Voice, q: weather::Question) -> anyhow::Result<String> {
     Ok(weather::answer(q, &state, &daily, &hourly, &chrono::Local::now()))
 }
 
-/// Home Assistant's built-in Assist. None when it's off, unreachable, or
-/// didn't understand (then the model tries).
-fn ask_assist(v: &Voice, text: &str) -> Option<logic::AssistReply> {
-    if !v.cfg.assist || v.cfg.ha.is_none() {
-        return None;
+/// An answer on its way from Assist.
+struct Assist(mpsc::Receiver<Option<logic::AssistReply>>);
+
+impl Assist {
+    /// Its answer, if it comes in time. None too when there won't be one.
+    fn within(&self, wait: Duration) -> Option<logic::AssistReply> {
+        self.0.recv_timeout(wait).ok().flatten()
     }
+}
+
+/// Ask Home Assistant's built-in Assist, on a thread of its own so the model
+/// can be asked while it thinks. No answer when it's off, unreachable, or
+/// didn't understand (then the model tries).
+fn ask_assist(v: &Voice, text: &str) -> Assist {
+    let (tx, rx) = mpsc::channel();
+    if let Some(h) = v.cfg.ha.clone().filter(|_| v.cfg.assist) {
+        let text = text.to_string();
+        let ask = move || {
+            let started = Instant::now();
+            let answer = assist_answer(&h, &text);
+            tracing::info!(ms = started.elapsed().as_millis() as u64, answered = answer.is_some(), "voice: Assist");
+            let _ = tx.send(answer);
+        };
+        if let Err(e) = std::thread::Builder::new().name("voice-assist".into()).spawn(ask) {
+            tracing::error!("voice: could not ask Assist: {e}");
+        }
+    }
+    Assist(rx)
+}
+
+fn assist_answer(h: &HaRest, text: &str) -> Option<logic::AssistReply> {
     let body = json!({ "text": text, "language": "en", "agent_id": "conversation.home_assistant" });
-    match ha(v, "POST", "/api/conversation/process", Some(&body)) {
+    match rest(h, "POST", "/api/conversation/process", Some(&body)) {
         Ok((200, reply)) => logic::parse_assist(&reply),
         Ok((status, reply)) => {
             tracing::warn!(status, "voice: Assist refused: {}", reply.chars().take(200).collect::<String>());
@@ -858,30 +946,33 @@ fn ask_llm(v: &Voice, text: &str, entities: &[Entity], facts: &str) -> Result<In
     logic::parse_line(content).ok_or_else(|| LlmError::Unreadable(format!("{content:?}")))
 }
 
-fn llm_healthy(v: &Voice) -> bool {
-    v.cfg.llm_url.as_ref().is_some_and(|u| {
-        ureq::get(&format!("{u}/health")).timeout(Duration::from_secs(3)).call().is_ok()
-    })
-}
-
 /// Note that the LLM has read the prompt for these entities (a real command just did).
 fn mark_warm(v: &Voice, entities: &[Entity], facts: &str) {
     if let Ok(mut w) = v.warmed.try_lock() {
-        *w = Some((logic::fingerprint(entities, facts), v.llm_epoch.load(Ordering::SeqCst)));
+        *w = Some(logic::fingerprint(entities, facts));
     }
 }
 
 /// Make sure llama-server's cache holds the current prompt by sending a
 /// one-token request that reads it. Returns whether it had to warm.
 fn ensure_warm(app: &App) -> anyhow::Result<bool> {
+    warm(app, false)
+}
+
+/// [`ensure_warm`]; with `again`, also when the model should still have the
+/// prompt, in case llama-server was restarted since.
+fn warm(app: &App, again: bool) -> anyhow::Result<bool> {
     let v = &app.voice;
     let Some(url) = &v.cfg.llm_url else { return Ok(false) };
     let snap = snapshot(&app.lock_db())?;
-    let want = (logic::fingerprint(&snap.entities, &snap.facts), v.llm_epoch.load(Ordering::SeqCst));
+    let want = logic::fingerprint(&snap.entities, &snap.facts);
     let mut warmed = v.warmed.lock().unwrap_or_else(|p| p.into_inner());
-    if *warmed == Some(want) {
+    let had = *warmed == Some(want);
+    if had && !again {
         return Ok(false);
     }
+    // Unknown until it answers.
+    *warmed = None;
     let started = Instant::now();
     // Same system prompt, examples and grammar as a real command; only the
     // last few words differ, and those are read every time anyway.
@@ -891,33 +982,50 @@ fn ensure_warm(app: &App) -> anyhow::Result<bool> {
         .send_string(&logic::llm_body(&snap.entities, &snap.facts, "turn on the lights", 1).to_string())?
         .into_string()?;
     *warmed = Some(want);
-    tracing::info!(devices = snap.entities.len(), secs = started.elapsed().as_secs(), "voice: LLM warmed");
+    let took = started.elapsed();
+    if !had || took > WARM_IS_QUICK {
+        tracing::info!(devices = snap.entities.len(), secs = took.as_secs(), "voice: LLM warmed");
+    }
     Ok(true)
 }
 
-/// Start the warm-up thread, if an LLM is configured and warming is on.
+/// Start the warm-up thread, if an LLM is configured and warming is on. It
+/// warms the model at the start, after an edit that changes the prompt, and
+/// every [`WARM_EVERY`] in case llama-server was restarted.
 pub fn spawn_keep_warm(app: Arc<App>) {
     if app.voice.cfg.llm_url.is_none() || !app.voice.cfg.keep_warm {
         return;
     }
     let spawned = std::thread::Builder::new().name("voice-warm".into()).spawn(move || {
-        let mut was_up = false;
+        let mut up = None;
+        let mut retry = WARM_RETRY;
+        let mut again = true;
         loop {
-            let v = &app.voice;
-            let up = llm_healthy(v);
-            if up && !was_up {
-                v.llm_epoch.fetch_add(1, Ordering::SeqCst);
-                tracing::info!("voice: LLM is up");
-            } else if !up && was_up {
-                tracing::warn!("voice: LLM stopped answering");
-            }
-            was_up = up;
-            if up {
-                if let Err(e) = ensure_warm(&app) {
-                    tracing::warn!("voice: warm-up failed: {e:#}");
+            let wait = match warm(&app, again) {
+                Ok(_) => {
+                    if up != Some(true) {
+                        tracing::info!("voice: LLM is up");
+                    }
+                    up = Some(true);
+                    retry = WARM_RETRY;
+                    WARM_EVERY
                 }
+                Err(e) => {
+                    if up != Some(false) {
+                        tracing::warn!("voice: LLM doesn't answer: {e:#}");
+                    }
+                    up = Some(false);
+                    let wait = retry;
+                    retry = (retry * 2).min(WARM_EVERY);
+                    wait
+                }
+            };
+            let edited = app.voice.wait_for_edit(wait);
+            if edited {
+                std::thread::sleep(EDITS_SETTLE);
+                app.voice.wait_for_edit(Duration::ZERO);
             }
-            std::thread::sleep(HEALTH_EVERY);
+            again = !edited;
         }
     });
     if let Err(e) = spawned {

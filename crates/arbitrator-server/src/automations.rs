@@ -788,13 +788,34 @@ fn presence_people_list(saved_phones: &[phones::Phone], app: &App) -> Vec<String
     out
 }
 
+/// Every automation and person in the shape of `/api/states`, without the rest
+/// of the house's states.
+const AUTOMATIONS_TEMPLATE: &str = "[{% for s in states.automation | list + states.person | list %}\
+{% set t = s.attributes.get('last_triggered') %}\
+{\"entity_id\": {{ s.entity_id | tojson }}, \"state\": {{ s.state | tojson }}, \"attributes\": {\
+\"friendly_name\": {{ s.attributes.get('friendly_name') | tojson }}, \
+\"id\": {{ s.attributes.get('id') | tojson }}, \
+\"last_triggered\": {{ (t if t is none or t is string else t.isoformat()) | tojson }}}}\
+{% if not loop.last %},{% endif %}{% endfor %}]";
+
+/// The automations and people Home Assistant has right now.
+fn ha_states(app: &App) -> anyhow::Result<(Vec<HaAutoState>, Vec<HaPerson>)> {
+    let tpl = json!({ "template": AUTOMATIONS_TEMPLATE });
+    if let (200, body) = voice::ha(&app.voice, "POST", "/api/template", Some(&tpl))? {
+        if let Ok(states @ Value::Array(_)) = serde_json::from_str(body.trim()) {
+            return Ok(parse_ha_states(&states));
+        }
+    }
+    // Templates need an administrator's token, the states don't.
+    let (status, body) = voice::ha(&app.voice, "GET", "/api/states", None)?;
+    anyhow::ensure!(status == 200, "HA answered {status} for its states");
+    Ok(parse_ha_states(&serde_json::from_str(&body)?))
+}
+
 /// The config ids of every automation Home Assistant has right now,
 /// enabled or not.
 fn ha_automation_ids(app: &App) -> anyhow::Result<Vec<String>> {
-    let (status, body) = voice::ha(&app.voice, "GET", "/api/states", None)?;
-    anyhow::ensure!(status == 200, "HA answered {status} for its states");
-    let states: Value = serde_json::from_str(&body)?;
-    let (autos, _) = parse_ha_states(&states);
+    let (autos, _) = ha_states(app)?;
     Ok(autos.into_iter().filter_map(|a| a.config_id).collect())
 }
 
@@ -812,12 +833,9 @@ fn resolve_entity_id(app: &App, home: &Home, id: &str) -> Option<String> {
         return Some(id.to_string());
     }
     if app.voice.config().ha.is_some() {
-        if let Ok((200, body)) = voice::ha(&app.voice, "GET", "/api/states", None) {
-            if let Ok(v) = serde_json::from_str::<Value>(&body) {
-                let (autos, _) = parse_ha_states(&v);
-                if let Some(a) = autos.iter().find(|a| a.config_id.as_deref() == Some(id) || a.entity_id == id) {
-                    return Some(a.entity_id.clone());
-                }
+        if let Ok((autos, _)) = ha_states(app) {
+            if let Some(a) = autos.iter().find(|a| a.config_id.as_deref() == Some(id) || a.entity_id == id) {
+                return Some(a.entity_id.clone());
             }
         }
     }
@@ -853,13 +871,9 @@ async fn list(State(app): State<Arc<App>>) -> Response {
         if a.voice.config().ha.is_none() {
             return (Vec::new(), Vec::new(), HashMap::new());
         }
-        let Ok((200, body)) = voice::ha(&a.voice, "GET", "/api/states", None) else {
+        let Ok((autos, people)) = ha_states(&a) else {
             return (Vec::new(), Vec::new(), HashMap::new());
         };
-        let Ok(v) = serde_json::from_str::<Value>(&body) else {
-            return (Vec::new(), Vec::new(), HashMap::new());
-        };
-        let (autos, people) = parse_ha_states(&v);
         let mut legacy_descs = HashMap::new();
         for auto in &autos {
             if let Some(cid) = &auto.config_id {

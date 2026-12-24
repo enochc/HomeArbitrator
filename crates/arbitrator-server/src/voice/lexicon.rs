@@ -41,6 +41,10 @@ pub struct Lexicon {
     pub question_starts: Vec<String>,
     pub request_starts: Vec<String>,
     pub own_room: Vec<String>,
+    /// Questions the clock answers: the time, the date, the year.
+    pub ask_time: Vec<String>,
+    pub ask_date: Vec<String>,
+    pub ask_year: Vec<String>,
     /// Device kind -> word starts that point at it (thermostat, lock, cover).
     pub hints: HashMap<String, Vec<String>>,
     say: HashMap<String, String>,
@@ -164,6 +168,9 @@ mod tests {
         assert_eq!(es.language, "es");
         assert!(Lexicon::says(&normalize("Enciende la luz"), &es.on));
         assert_eq!(es.say("turn_on", &[("name", "la luz")]), "Encendiendo la luz.");
+        let es_clock = parse(Some(r#"{"ask_time":["qué hora es"]}"#)).unwrap();
+        assert!(Lexicon::says(&normalize("¿Qué hora es?"), &es_clock.ask_time));
+        assert!(!Lexicon::says(&normalize("what time is it"), &es_clock.ask_time));
         // Left out: English.
         assert_eq!(es.say("turn_off", &[("name", "x")]), "Turning off x.");
         assert!(parse(Some("[]")).is_err());

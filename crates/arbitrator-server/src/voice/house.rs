@@ -13,6 +13,8 @@ use arbitrator_core::house::MAX_FACTS_CHARS;
 use chrono::{Local, NaiveDateTime};
 use serde_json::Value;
 
+use super::lexicon::{lex, normalize, Lexicon};
+
 #[derive(Debug, PartialEq)]
 pub enum MemoryCmd {
     Remember(String),
@@ -154,19 +156,17 @@ pub fn needs_clock(text: &str) -> bool {
             .any(|m| w.contains(&format!(" {m} ")))
 }
 
-/// Simple clock questions, answered straight from the Pi's clock.
+/// Simple clock questions, answered straight from the Pi's clock. The ways to
+/// ask are in the lexicon.
 pub fn clock_answer(text: &str, now: NaiveDateTime) -> Option<String> {
-    let w = words(text);
-    let has = |phrases: &[&str]| phrases.iter().any(|p| w.contains(p));
-    if has(&[" what time is it ", " what s the time ", " what is the time ", " tell me the time ", " do you have the time "]) {
+    let (l, t) = (lex(), normalize(text));
+    if Lexicon::says(&t, &l.ask_time) {
         return Some(format!("It's {}.", now.format("%-I:%M %p")));
     }
-    if has(&[" what year is it ", " what year is this "]) {
+    if Lexicon::says(&t, &l.ask_year) {
         return Some(format!("It's {}.", now.format("%Y")));
     }
-    if has(&[" what s the date ", " what is the date ", " today s date ", " todays date ", " what s today ", " what is today ",
-        " what day is it ", " what day is today ", " what day of the week "])
-    {
+    if Lexicon::says(&t, &l.ask_date) {
         return Some(format!("Today is {}.", now.format("%A, %B %-d, %Y")));
     }
     None
@@ -480,6 +480,7 @@ mod tests {
     #[test]
     fn clock_questions_are_answered_from_the_clock() {
         assert_eq!(clock_answer("What time is it?", at()).unwrap(), "It's 3:42 PM.");
+        assert_eq!(clock_answer("do you know what time it is", at()).unwrap(), "It's 3:42 PM.");
         assert_eq!(clock_answer("what's the date", at()).unwrap(), "Today is Tuesday, December 1, 2026.");
         assert_eq!(clock_answer("what day is it", at()).unwrap(), "Today is Tuesday, December 1, 2026.");
         assert_eq!(clock_answer("what year is it", at()).unwrap(), "It's 2026.");
