@@ -214,6 +214,12 @@ pub struct Outcome {
     pub ok: bool,
 }
 
+/// Domains that only report something: a temperature, a door, the sun. They
+/// change all day, and nobody waits for one of their changes.
+pub fn only_reports(domain: &str) -> bool {
+    matches!(domain, "sensor" | "binary_sensor" | "sun" | "weather")
+}
+
 /// Which domain best describes a device made of several entities. A ceiling
 /// fan with a light is a fan; a thermostat with a fan mode is a climate; a
 /// garage door opener with a light (and often a remote lockout) is a cover.

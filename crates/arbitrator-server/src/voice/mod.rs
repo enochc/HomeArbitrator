@@ -15,8 +15,8 @@
 //! 5. Anything else goes to llama-server on the EVK, held to a grammar of the
 //!    real devices and their actions. Its spoken answers pass the answer gate
 //!    (the `answer_gate` rule) or become "I don't know".
-//! 6. Actions run through the device's connector, and every command is logged
-//!    to the `commands` table.
+//! 6. Actions run through the device's connector, all of a room's together,
+//!    and every command is logged to the `commands` table.
 //!
 //! The spoken `say` text is English, as MeatHandler's was; errors outside the
 //! pipeline are machine codes like every other route.
@@ -41,7 +41,8 @@ use std::{
 };
 
 use arbitrator_api::{codes, Home};
-use arbitrator_core::{home, house as db_house};
+use arbitrator_connectors::{Connector, ConnectorError};
+use arbitrator_core::{home, house as db_house, Action};
 use axum::{
     extract::{rejection::JsonRejection, State},
     http::StatusCode,
@@ -589,23 +590,59 @@ fn entity_name(snap: &Snapshot, id: &str) -> String {
     snap.entities.iter().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_default()
 }
 
-/// Hand one action to the connector that owns the entity. Err is what to say.
-fn execute(app: &App, rt: &Handle, i: &Intent, snap: &Snapshot) -> Result<(), String> {
+/// The connector that owns the intent's entity, and the action for it. Err is
+/// what to say.
+fn resolve<'a>(app: &'a App, i: &Intent, snap: &Snapshot) -> Result<(&'a Arc<dyn Connector>, Action), String> {
     let name = entity_name(snap, &i.entity_id);
     let Some(action) = logic::action_for(i, &snap.entities) else {
         return Err(lex().say("cant_do", &[("name", &name)]));
     };
     let connector = snap.sources.get(&i.entity_id).and_then(|s| app.connectors.iter().find(|c| c.id() == s));
-    let Some(connector) = connector else {
-        return Err(lex().say("cant_reach", &[("name", &name)]));
-    };
-    rt.block_on(connector.execute(&action)).map(|_| ()).map_err(|e| {
-        tracing::warn!(entity = %i.entity_id, action = %i.action, source = connector.id(), "voice: action failed: {e}");
-        lex().say("no_response", &[("name", &name), ("code", &e.code().replace('_', " "))])
-    })
+    match connector {
+        Some(c) => Ok((c, action)),
+        None => Err(lex().say("cant_reach", &[("name", &name)])),
+    }
 }
 
-/// Run a room-level command ("turn off the lights") on every match.
+/// What to say when a connector could not carry out an action.
+fn no_response(snap: &Snapshot, source: &str, a: &Action, e: &ConnectorError) -> String {
+    tracing::warn!(entity = %a.external_id, action = %a.action, source, "voice: action failed: {e}");
+    let name = entity_name(snap, &a.external_id);
+    lex().say("no_response", &[("name", &name), ("code", &e.code().replace('_', " "))])
+}
+
+/// Hand one action to the connector that owns the entity. Err is what to say.
+fn execute(app: &App, rt: &Handle, i: &Intent, snap: &Snapshot) -> Result<(), String> {
+    let (connector, action) = resolve(app, i, snap)?;
+    rt.block_on(connector.execute(&action)).map(|_| ()).map_err(|e| no_response(snap, connector.id(), &action, &e))
+}
+
+/// The same for several at once: each source gets all of its actions
+/// together. One result per intent, in order.
+fn execute_all(app: &App, rt: &Handle, intents: &[Intent], snap: &Snapshot) -> Vec<Result<(), String>> {
+    let mut results = vec![Ok(()); intents.len()];
+    let mut todo = Vec::new();
+    for (n, i) in intents.iter().enumerate() {
+        match resolve(app, i, snap) {
+            Ok((connector, action)) => todo.push((n, connector.id(), action)),
+            Err(say) => results[n] = Err(say),
+        }
+    }
+    for c in &app.connectors {
+        let mine = todo.iter().filter(|(_, source, _)| *source == c.id());
+        let (places, actions): (Vec<usize>, Vec<Action>) = mine.map(|(n, _, a)| (*n, a.clone())).unzip();
+        if actions.is_empty() {
+            continue;
+        }
+        let answers = rt.block_on(c.execute_all(&actions));
+        for ((n, action), answer) in places.into_iter().zip(&actions).zip(answers) {
+            results[n] = answer.map(|_| ()).map_err(|e| no_response(snap, c.id(), action, &e));
+        }
+    }
+    results
+}
+
+/// Run a room-level command ("turn off the lights") on every match, together.
 #[allow(clippy::too_many_arguments)]
 fn room_reply(
     app: &App,
@@ -619,11 +656,14 @@ fn room_reply(
     ids: &[String],
     started: Instant,
 ) -> Value {
+    let intents: Vec<Intent> = ids
+        .iter()
+        .map(|id| Intent { action: action.into(), entity_id: id.clone(), value, say: String::new() })
+        .collect();
     let mut done = Vec::new();
     let mut failed = Vec::new();
-    for id in ids {
-        let i = Intent { action: action.into(), entity_id: id.clone(), value, say: String::new() };
-        match execute(app, rt, &i, snap) {
+    for (id, result) in ids.iter().zip(execute_all(app, rt, &intents, snap)) {
+        match result {
             Ok(()) => done.push(entity_name(snap, id)),
             Err(say) => failed.push(say),
         }

@@ -5,6 +5,36 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-24: Taps answer sooner, and a room's lights switch together
+
+From the efficiency review. Server only: no change to the app, the API or the
+database schema.
+
+- `POST /v1/devices/{id}/action` answers as soon as the saved state shows what
+  was asked for (`shows` in `lib.rs`). It used to look every 100 ms, after a
+  write that waited 250 ms. A dimmer is answered at its level rather than on
+  the way there, and "on" for a light that is already on no longer waits 2 s.
+- The push writer saves a light, lock or other device at once. Only sensors,
+  the sun and the weather still wait up to 250 ms to be written together.
+- Actions go out on the Home Assistant connection that push keeps open
+  (`home_assistant/link.rs`), so they need no connection and login of their
+  own. Without it (push off, or reconnecting) an action opens its own, as
+  before. If the connection dies under an action, the action is sent again,
+  except those that would then happen twice (toggle, a button press, next
+  track). While an action waits, 5 s of silence is enough to check the
+  connection, instead of 5 minutes.
+- "Turn off the lights" is one message with every light in it, so they switch
+  together. New `Connector::execute_all`; a source that can't address several
+  at once gets them one by one. Sockets that act as lights are a second
+  message, sent at the same time. If one light fails, each is asked again so
+  the answer can still name it.
+- `events` logs what devices did, not sensors, the sun, the weather, or changes
+  to attributes only. Nothing read those rows. Old ones go after 30 days as
+  usual. The sun's `elevation` is no longer kept, since it changed every few
+  minutes and nothing used it.
+- In a test setup (362 entities, a bulb that takes 30 ms): a tap 338 to 34 ms,
+  a room command for five lights 201 to 38 ms. The Pi will be slower than that.
+
 ## 2026-12-24: Home opens on your room, and everything else is one tab away
 
 Second part of making the app simpler. App only, no server change. Nothing was

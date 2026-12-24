@@ -1,16 +1,17 @@
 //! Folding a source's discovery into the database.
 //!
 //! One call is one transaction, so a refresh is a single batch of writes. State
-//! rows are rewritten only when the value or attributes actually differ, and
-//! only those differences go to `events`: an unchanged refresh writes almost
-//! nothing to the SD card.
+//! rows are rewritten only when the value or attributes actually differ, so an
+//! unchanged refresh writes almost nothing to the SD card. `events` logs what
+//! devices did (a light went off, a lock opened): not their attributes, and
+//! not sensors, the sun or the weather, which change all day.
 
 use std::collections::{HashMap, HashSet};
 
 use arbitrator_api::SourceReport;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 
-use crate::model::{device_kind, Discovery, DiscoveredEntity, EntityState};
+use crate::model::{device_kind, only_reports, Discovery, DiscoveredEntity, EntityState};
 
 /// Default event retention, in days.
 pub const DEFAULT_EVENT_DAYS: i64 = 30;
@@ -44,7 +45,7 @@ pub fn apply_discovery(conn: &mut Connection, source: &str, found: &Discovery, n
         let (entity_id, device_id, existed) = upsert_entity(&tx, source, e, &rooms, now, &mut report)?;
         touched_devices.insert(device_id);
         if let Some(s) = &e.state {
-            if write_state(&tx, entity_id, s, now)? && existed {
+            if write_state(&tx, entity_id, &e.domain, s, now)? && existed {
                 report.states_changed += 1;
             }
         }
@@ -84,15 +85,15 @@ pub fn apply_state_changes(conn: &mut Connection, source: &str, changes: &[(Stri
     let tx = conn.transaction()?;
     let mut changed = 0;
     for (external_id, state) in changes {
-        let id: Option<i64> = tx
+        let known: Option<(i64, String)> = tx
             .query_row(
-                "SELECT id FROM entities WHERE source_id = ?1 AND external_id = ?2 AND present = 1",
+                "SELECT id, domain FROM entities WHERE source_id = ?1 AND external_id = ?2 AND present = 1",
                 params![source, external_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if let Some(id) = id {
-            if write_state(&tx, id, state, now)? {
+        if let Some((id, domain)) = known {
+            if write_state(&tx, id, &domain, state, now)? {
                 changed += 1;
             }
         }
@@ -307,8 +308,9 @@ fn upsert_entity(
     Ok((tx.last_insert_rowid(), device_id, false))
 }
 
-/// Write the state if it differs. Returns whether anything changed.
-fn write_state(tx: &Connection, entity_id: i64, s: &EntityState, now: i64) -> Result<bool> {
+/// Write the state if it differs, and log it when a device did something.
+/// Returns whether anything changed.
+fn write_state(tx: &Connection, entity_id: i64, domain: &str, s: &EntityState, now: i64) -> Result<bool> {
     // serde_json's Map is sorted by key, so this string is canonical.
     let attrs = serde_json::to_string(&s.attributes).unwrap_or_else(|_| "{}".into());
     let old: Option<(String, String)> = tx
@@ -323,11 +325,13 @@ fn write_state(tx: &Connection, entity_id: i64, s: &EntityState, now: i64) -> Re
                 "UPDATE state SET value = ?2, attributes = ?3, changed = ?4, updated_at = ?5 WHERE entity_id = ?1",
                 params![entity_id, s.value, attrs, s.changed, now],
             )?;
-            let data = serde_json::json!({ "from": v, "to": s.value }).to_string();
-            tx.execute(
-                "INSERT INTO events (at, kind, entity_id, data) VALUES (?1, 'state', ?2, ?3)",
-                params![now, entity_id, data],
-            )?;
+            if v != s.value && !only_reports(domain) {
+                let data = serde_json::json!({ "from": v, "to": s.value }).to_string();
+                tx.execute(
+                    "INSERT INTO events (at, kind, entity_id, data) VALUES (?1, 'state', ?2, ?3)",
+                    params![now, entity_id, data],
+                )?;
+            }
             Ok(true)
         }
         None => {
@@ -510,6 +514,27 @@ mod tests {
         assert_eq!(a.state.as_ref().unwrap().value, "off");
         let events: i64 = c.query_row("SELECT count(*) FROM events", [], |r| r.get(0)).unwrap();
         assert_eq!(events, 1);
+    }
+
+    #[test]
+    fn events_leave_out_sensors_and_attribute_changes() {
+        let mut c = setup();
+        let mut d = discovery("on");
+        d.entities.push(entity("sensor.power", None, None, "10"));
+        apply_discovery(&mut c, "ha_main", &d, 100).unwrap();
+        let st = |value: &str, brightness: i64| {
+            let attributes = json!({ "brightness": brightness }).as_object().unwrap().clone();
+            EntityState { value: value.into(), attributes, changed: None }
+        };
+        let changes = [
+            ("sensor.power".to_string(), st("11", 0)),
+            ("light.a".to_string(), st("on", 90)),
+            ("light.a".to_string(), st("off", 0)),
+        ];
+        assert_eq!(apply_state_changes(&mut c, "ha_main", &changes, 200).unwrap(), 3, "all three are saved");
+        let logged: Vec<String> =
+            c.prepare("SELECT data FROM events").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(logged, [r#"{"from":"on","to":"off"}"#]);
     }
 
     #[test]

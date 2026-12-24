@@ -51,7 +51,7 @@ pub fn ignored_entities(entities: &Value, platforms: &[String]) -> std::collecti
 /// state question needs. The lists behind a control (preset names, modes,
 /// sources) are not kept here: they go into the entity's controls at
 /// discovery, so a pushed state change never carries them.
-const KEEP_ATTRIBUTES: [&str; 38] = [
+const KEEP_ATTRIBUTES: [&str; 37] = [
     "brightness",
     "color_mode",
     "color_temp_kelvin",
@@ -62,7 +62,6 @@ const KEEP_ATTRIBUTES: [&str; 38] = [
     "device_class",
     "direction",
     "effect",
-    "elevation",
     "fan_mode",
     "hs_color",
     "humidity",
@@ -397,6 +396,23 @@ pub fn service_for(a: &Action) -> Option<(String, &'static str, Value)> {
         _ => return None,
     };
     Some((domain.to_string(), service, data))
+}
+
+/// Whether doing it twice ends the same as doing it once, so an action can be
+/// sent again when it isn't known to have arrived.
+pub fn repeatable(action: &str) -> bool {
+    !matches!(
+        action,
+        "toggle"
+            | "press"
+            | "trigger"
+            | "play_pause"
+            | "next"
+            | "previous"
+            | "start_dimming"
+            | "stop_dimming"
+            | "cycle_white"
+    )
 }
 
 /// The action's choice, when it has a sensible one.

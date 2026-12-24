@@ -2,9 +2,10 @@
 //!
 //! Each such connector gets a task that keeps its subscription open,
 //! reconnecting with backoff when it drops. Changes from every source go
-//! through one channel to a writer that batches them into the database. After
-//! a reconnect the writer refreshes, since changes made while the connection
-//! was down were missed.
+//! through one channel to a writer that saves them to the database: a light or
+//! a lock at once, since a tap may be waiting for it, and sensors in batches.
+//! After a reconnect the writer refreshes, since changes made while the
+//! connection was down were missed.
 //!
 //! Each connector also counts what its subscription receives per entity
 //! (`GET /v1/push/traffic`), and once an hour the busiest entities of that
@@ -21,7 +22,7 @@ use std::{
 };
 
 use arbitrator_connectors::{Connector, Push};
-use arbitrator_core::{sync, EntityState, SourceTraffic};
+use arbitrator_core::{only_reports, sync, EntityState, SourceTraffic};
 use axum::{extract::State, response::IntoResponse, Json};
 use tokio::sync::mpsc;
 
@@ -36,7 +37,7 @@ const FIRST_RETRY: Duration = Duration::from_secs(2);
 const MAX_RETRY: Duration = Duration::from_secs(300);
 /// A connection that lasted this long was healthy: retry quickly next time.
 const HEALTHY: Duration = Duration::from_secs(120);
-/// Changes that arrive together (a scene, a group) are written together.
+/// How long sensor changes wait for others to be written with.
 const BATCH: Duration = Duration::from_millis(250);
 
 /// Start a subscription per push-capable connector, plus the writer.
@@ -126,11 +127,23 @@ async fn keep_subscribed(c: Arc<dyn Connector>, tx: mpsc::Sender<Push>) {
     }
 }
 
+/// A change nobody waits for, so it can be written with the next few.
+fn can_wait(p: &Push) -> bool {
+    matches!(p, Push::Change(c) if c.external_id.split_once('.').is_some_and(|(domain, _)| only_reports(domain)))
+}
+
 async fn write(app: Arc<App>, mut rx: mpsc::Receiver<Push>) {
     let mut seen: HashSet<String> = HashSet::new();
     while let Some(first) = rx.recv().await {
-        tokio::time::sleep(BATCH).await;
+        let until = tokio::time::Instant::now() + BATCH;
         let mut batch = vec![first];
+        while batch.last().is_some_and(can_wait) {
+            match tokio::time::timeout_at(until, rx.recv()).await {
+                Ok(Some(p)) => batch.push(p),
+                _ => break,
+            }
+        }
+        // Whatever else is here by now goes along (a scene, a room command).
         while let Ok(p) = rx.try_recv() {
             batch.push(p);
         }
@@ -163,7 +176,10 @@ async fn write(app: Arc<App>, mut rx: mpsc::Receiver<Push>) {
             let now = arbitrator_core::now();
             let src = source.clone();
             match app.db(move |c| sync::apply_state_changes(c, &src, &changes, now)).await {
-                Ok(changed) => tracing::debug!(%source, received = n, changed, "push applied"),
+                Ok(changed) => {
+                    tracing::debug!(%source, received = n, changed, "push applied");
+                    app.state_saved.notify_waiters();
+                }
                 Err(e) => tracing::error!(%source, "push could not be saved: {e:#}"),
             }
         }

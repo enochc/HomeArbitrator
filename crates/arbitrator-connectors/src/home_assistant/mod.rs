@@ -12,7 +12,11 @@
 //! entities it already knows; new devices still need a refresh. If nothing
 //! arrives for [`QUIET`], one ping checks that Home Assistant is still there;
 //! no answer ends the subscription, and the server reconnects.
+//!
+//! Actions go out on that open connection too (see [`link`]). Without it, or
+//! with push off, an action opens a connection of its own.
 
+mod link;
 mod map;
 mod ws;
 
@@ -22,18 +26,22 @@ use arbitrator_core::{
     Action, Discovery, EntityState, LayoutChange, MovedEntity, Outcome, SourceTraffic, StateChange, TrafficCounter,
 };
 use async_trait::async_trait;
+use futures_util::future::join_all;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use crate::{Connector, ConnectorError, LayoutSync, Push, PushSource};
 pub use map::{
-    actions_for, build_discovery, entity_state, ignored_entities, service_for, tidy_name, wanted_domain,
+    actions_for, build_discovery, entity_state, ignored_entities, repeatable, service_for, tidy_name, wanted_domain,
     DEFAULT_DOMAINS, DEFAULT_IGNORE_PLATFORMS,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the push connection may be silent before it is checked with a ping.
 const QUIET: Duration = Duration::from_secs(300);
+
+/// A Home Assistant service call without its target: domain, service, data.
+type Service = (String, &'static str, Value);
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -59,6 +67,8 @@ pub struct Config {
 pub struct HomeAssistant {
     cfg: Config,
     traffic: TrafficCounter,
+    /// To the push connection, for actions.
+    line: link::Line,
     /// Entities of ignored integrations, from the last discovery. Push drops
     /// their events before anything else looks at them.
     ignored: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -90,7 +100,7 @@ impl HomeAssistant {
         if cfg.ignore_platforms.is_empty() {
             cfg.ignore_platforms = DEFAULT_IGNORE_PLATFORMS.iter().map(|s| s.to_string()).collect();
         }
-        Self { cfg, traffic, ignored: Default::default(), quiet: QUIET, answer: TIMEOUT }
+        Self { cfg, traffic, line: Default::default(), ignored: Default::default(), quiet: QUIET, answer: TIMEOUT }
     }
 
     /// Check a silent push connection after `quiet`, and give the ping
@@ -135,20 +145,35 @@ impl HomeAssistant {
         ))
     }
 
-    async fn execute_inner(&self, action: &Action) -> Result<Outcome, ConnectorError> {
-        let (domain, service, data) = service_for(action).ok_or(ConnectorError::Unsupported)?;
+    /// Run one service on every entity in `entities`, as one message.
+    async fn call_service(&self, call: &Service, entities: &[&str], repeatable: bool) -> Result<Outcome, ConnectorError> {
+        let (domain, service, data) = call;
+        let target = if let [one] = entities { json!(one) } else { json!(entities) };
+        let msg = json!({
+            "type": "call_service",
+            "domain": domain,
+            "service": service,
+            "service_data": data,
+            "target": { "entity_id": target },
+        });
+        ws::within(TIMEOUT, self.command(msg, repeatable)).await.map(|_| Outcome { ok: true })
+    }
+
+    /// Send a command over the open connection, or over one of its own when
+    /// there is none.
+    async fn command(&self, msg: Value, repeatable: bool) -> Result<Value, ConnectorError> {
+        match self.line.call(msg.clone()).await {
+            Ok(answer) => return answer,
+            // It may have run already, and running it twice is not the same.
+            Err(link::Lost::Unanswered) if !repeatable => {
+                return Err(ConnectorError::Unreachable("connection lost before the answer".into()))
+            }
+            Err(_) => {}
+        }
         let mut s = ws::Session::connect(&self.ws_url(), &self.cfg.token).await?;
-        let res = s
-            .request(json!({
-                "type": "call_service",
-                "domain": domain,
-                "service": service,
-                "service_data": data,
-                "target": { "entity_id": action.external_id },
-            }))
-            .await;
+        let res = s.request(msg).await;
         s.close().await;
-        res.map(|_| Outcome { ok: true })
+        res
     }
 
     async fn apply_layout_inner(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError> {
@@ -173,12 +198,13 @@ impl HomeAssistant {
     }
 
     async fn subscribe_inner(&self, tx: mpsc::Sender<Push>) -> Result<(), ConnectorError> {
-        let mut s = ws::within(TIMEOUT, async {
+        let s = ws::within(TIMEOUT, async {
             let mut s = ws::Session::connect(&self.ws_url(), &self.cfg.token).await?;
             s.request(json!({ "type": "subscribe_events", "event_type": "state_changed" })).await?;
             Ok(s)
         })
         .await?;
+        let mut link = link::Link::new(s, &self.line, self.quiet, self.answer);
         if tx.send(Push::Subscribed(self.cfg.id.clone())).await.is_err() {
             return Ok(());
         }
@@ -186,7 +212,7 @@ impl HomeAssistant {
         // changes Arbitrator drops (media positions, pictures); those stop here.
         let mut last: HashMap<String, EntityState> = HashMap::new();
         loop {
-            let (event, bytes) = s.next_event(self.quiet, self.answer).await?;
+            let (event, bytes) = link.next_event().await?;
             let entity = event.pointer("/event/data/entity_id").and_then(Value::as_str);
             let ignored =
                 entity.is_some_and(|id| self.ignored.lock().unwrap_or_else(|p| p.into_inner()).contains(id));
@@ -203,7 +229,7 @@ impl HomeAssistant {
             let change = StateChange { source: self.cfg.id.clone(), external_id: id, state };
             if tx.send(Push::Change(change)).await.is_err() {
                 // The server stopped listening: shutting down.
-                s.close().await;
+                link.close().await;
                 return Ok(());
             }
         }
@@ -369,9 +395,40 @@ impl Connector for HomeAssistant {
     }
 
     async fn execute(&self, action: &Action) -> Result<Outcome, ConnectorError> {
-        tokio::time::timeout(TIMEOUT, self.execute_inner(action))
-            .await
-            .map_err(|_| ConnectorError::Unreachable("timed out".into()))?
+        let service = service_for(action).ok_or(ConnectorError::Unsupported)?;
+        self.call_service(&service, &[&action.external_id], repeatable(&action.action)).await
+    }
+
+    /// Actions that come down to the same service with the same data go out
+    /// as one message for all their entities.
+    async fn execute_all(&self, actions: &[Action]) -> Vec<Result<Outcome, ConnectorError>> {
+        let mut groups: Vec<(Option<Service>, Vec<usize>)> = Vec::new();
+        for (i, a) in actions.iter().enumerate() {
+            let service = service_for(a);
+            match groups.iter_mut().find(|(s, _)| s.is_some() && *s == service && repeatable(&a.action)) {
+                Some((_, members)) => members.push(i),
+                None => groups.push((service, vec![i])),
+            }
+        }
+        let answers = join_all(groups.iter().map(|(service, members)| async move {
+            let one_by_one = || join_all(members.iter().map(|&i| self.execute(&actions[i])));
+            let (Some(service), true) = (service, members.len() > 1) else { return one_by_one().await };
+            let entities: Vec<&str> = members.iter().map(|&i| actions[i].external_id.as_str()).collect();
+            match self.call_service(service, &entities, true).await {
+                // One device failing fails the whole message, though the
+                // others may have acted. Asking each again finds the one.
+                Err(ConnectorError::Source(e)) => {
+                    tracing::debug!(entities = entities.len(), "a command for several entities failed, sending each: {e}");
+                    one_by_one().await
+                }
+                res => vec![res; members.len()],
+            }
+        }))
+        .await;
+        let mut results: Vec<(usize, _)> =
+            groups.iter().zip(answers).flat_map(|((_, members), res)| members.iter().copied().zip(res)).collect();
+        results.sort_by_key(|(i, _)| *i);
+        results.into_iter().map(|(_, res)| res).collect()
     }
 
     fn push(&self) -> Option<&dyn PushSource> {

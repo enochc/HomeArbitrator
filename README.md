@@ -183,8 +183,8 @@ Push keeps state current between refreshes. Any connector can offer it by
 implementing `PushSource` and returning it from `Connector::push`. Its
 `subscribe` sends `Push::Subscribed` and then one `Push::Change` per change. The
 server keeps each subscription open, reconnects with backoff (2 s doubling to
-5 minutes), writes changes in small batches, and refreshes after a reconnect
-to catch what it missed. A source that loses power never closes its
+5 minutes), writes changes as they come (sensors in small batches), and
+refreshes after a reconnect to catch what it missed. A source that loses power never closes its
 connection, so after 5 minutes with no message the Home Assistant connector
 sends one ping, and if nothing comes back within 30 seconds it drops the
 connection and the server reconnects. While events keep arriving no ping is
@@ -193,6 +193,13 @@ with `subscribe_events` for `state_changed`; the connector drops other
 domains and changes to attributes Arbitrator does not keep before they reach
 the database. Push only updates entities Arbitrator already knows: a new
 device still needs a refresh. `ARB_HA_PUSH=0` turns it off.
+
+Actions go out on that same open connection, so a tap needs no connection and
+login of its own; with push off, or while it reconnects, an action opens one.
+A room command goes through `Connector::execute_all`, which for Home Assistant
+is one `call_service` with every light in it. A source that doesn't implement
+it gets the actions one by one. `POST /v1/devices/{id}/action` answers as soon
+as the saved state shows what was asked for, or after 2 seconds.
 
 Layout write-back is the other direction, and works the same way for any
 source. A connector that keeps its own rooms and floors implements
@@ -208,8 +215,9 @@ always move together. Write-back is best effort: the edit is saved in Arbitrator
 for it).
 
 Each refresh is one SQLite transaction. State rows are rewritten only when a
-value or a kept attribute changes, and only those changes go to `events`,
-which are trimmed to 30 days. Names and rooms a person sets later
+value or a kept attribute changes. `events` logs what devices did (a light went
+off, a lock opened), not sensors, the sun, the weather or attribute changes,
+and is trimmed to 30 days. Names and rooms a person sets later
 (`name_set_by_user`, `room_set_by_user`) are never overwritten by sync.
 
 ### Building for the Pi

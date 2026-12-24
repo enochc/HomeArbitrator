@@ -43,6 +43,8 @@ pub struct App {
     presence: presence::PresenceState,
     /// Per device, which hold-to-dim is running (see [`DIM_SAFETY_STOP`]).
     dimming: std::sync::Mutex<std::collections::HashMap<i64, u64>>,
+    /// Told whenever pushed changes were saved, for actions waiting for theirs.
+    state_saved: tokio::sync::Notify,
 }
 
 impl App {
@@ -66,6 +68,7 @@ impl App {
             voice: voice::Voice::new(voice),
             presence,
             dimming: Default::default(),
+            state_saved: Default::default(),
         }))
     }
 
@@ -339,9 +342,27 @@ fn watch_dimming(app: &Arc<App>, device: &Device, started: &str) {
 /// How long an action waits for the source to report the new state.
 const ACTION_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How long after a first change the rest may follow, when that change isn't
+/// (or may not be) what was asked for: a dimmer on its way to its level.
+const ACTION_REST: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Whether `state` shows what was asked for. False when it can't be told.
+fn shows(state: &arbitrator_api::State, req: &ActionRequest) -> bool {
+    match req.action.as_str() {
+        "turn_on" => state.value == "on",
+        "turn_off" => state.value == "off",
+        "set_brightness" => {
+            let level = state.attributes.get("brightness").and_then(serde_json::Value::as_f64).map(|b| b / 255.0 * 100.0);
+            level.zip(req.value).is_some_and(|(is, asked)| (is - asked).abs() < 1.0)
+        }
+        _ => false,
+    }
+}
+
 /// `POST /v1/devices/{id}/action`. Runs the action through the entity's
-/// connector, then answers with the device once its state changed (push), or
-/// after [`ACTION_SETTLE`] as it stands.
+/// connector, then answers with the device as soon as its saved state shows
+/// what was asked for. When the state can't tell, that is [`ACTION_REST`]
+/// after its first change, and without any change after [`ACTION_SETTLE`].
 async fn post_action(
     State(app): State<Arc<App>>,
     Path(id): Path<i64>,
@@ -391,18 +412,25 @@ async fn post_action(
     }
     let before = entity.state.clone();
     let eid = entity.id.clone();
-    let started = std::time::Instant::now();
+    let deadline = tokio::time::Instant::now() + ACTION_SETTLE;
+    let mut until = deadline;
     loop {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let now = match app.db(move |c| home::load_device(c, id)).await {
+        // Listens from here on, so a change saved during the read counts.
+        let saved = app.state_saved.notified();
+        let device = match app.db(move |c| home::load_device(c, id)).await {
             Ok(Some(d)) => d,
             Ok(None) => return error(StatusCode::NOT_FOUND, codes::NOT_FOUND),
             Err(e) => return internal(e),
         };
-        let changed = now.entities.iter().find(|e| e.id == eid).map(|e| &e.state) != Some(&before);
-        if changed || started.elapsed() >= ACTION_SETTLE {
-            return Json(now).into_response();
+        let state = device.entities.iter().find(|e| e.id == eid).and_then(|e| e.state.as_ref());
+        let now = tokio::time::Instant::now();
+        if state.is_some_and(|s| shows(s, &req)) || now >= until {
+            return Json(device).into_response();
         }
+        if until == deadline && state != before.as_ref() {
+            until = deadline.min(now + ACTION_REST);
+        }
+        let _ = tokio::time::timeout_at(until, saved).await;
     }
 }
 

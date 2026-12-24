@@ -34,6 +34,17 @@ pub trait Connector: Send + Sync {
     async fn discover(&self) -> Result<Discovery, ConnectorError>;
     /// Carry out one action on one of this source's entities.
     async fn execute(&self, action: &Action) -> Result<Outcome, ConnectorError>;
+    /// Carry out several actions that belong together, such as "off" for every
+    /// light in a room. One result per action, in the same order. A source
+    /// that can address several entities at once does, so they act together;
+    /// without that they go one after another.
+    async fn execute_all(&self, actions: &[Action]) -> Vec<Result<Outcome, ConnectorError>> {
+        let mut results = Vec::with_capacity(actions.len());
+        for a in actions {
+            results.push(self.execute(a).await);
+        }
+        results
+    }
     /// Live updates, for sources that push them. The server keeps a
     /// subscription running for each connector that answers `Some`. Sources
     /// without push are refreshed on demand.
@@ -82,7 +93,7 @@ pub enum Push {
     Change(StateChange),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ConnectorError {
     /// Could not reach the source, or it timed out.
     Unreachable(String),

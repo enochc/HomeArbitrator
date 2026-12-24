@@ -241,6 +241,147 @@ async fn a_silent_connection_is_pinged_then_given_up_and_can_be_reopened() {
     }
 }
 
+/// A Home Assistant that takes any number of connections and commands. The
+/// entity decides how a `call_service` goes: a list with `light.bad` in it
+/// fails, `light.slow` answers late, and on the first connection
+/// `light.lost` and `switch.lost` make it go silent with the socket open.
+/// Reports each command as (connection, message).
+async fn busy_ha() -> (String, tokio::sync::mpsc::UnboundedReceiver<(usize, Value)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut conn = 0;
+        while let Ok((sock, _)) = listener.accept().await {
+            conn += 1;
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let (mut out, mut ws) = tokio_tungstenite::accept_async(sock).await.unwrap().split();
+                let (say, mut to_say) = tokio::sync::mpsc::unbounded_channel::<Value>();
+                tokio::spawn(async move {
+                    while let Some(v) = to_say.recv().await {
+                        let _ = out.send(Message::text(v.to_string())).await;
+                    }
+                });
+                say.send(json!({ "type": "auth_required" })).unwrap();
+                let mut silent = false;
+                while let Some(Ok(Message::Text(t))) = ws.next().await {
+                    let m: Value = serde_json::from_str(t.as_str()).unwrap();
+                    let _ = tx.send((conn, m.clone()));
+                    let targets = m["target"].to_string();
+                    silent |= conn == 1 && targets.contains(".lost");
+                    let mut reply = json!({ "id": m["id"], "type": "result", "success": true, "result": null });
+                    match m["type"].as_str().unwrap() {
+                        _ if silent => continue,
+                        "auth" => reply = json!({ "type": "auth_ok" }),
+                        "ping" => reply["type"] = json!("pong"),
+                        _ if targets.contains("light.bad") => {
+                            reply["success"] = json!(false);
+                            reply["error"] = json!({ "code": "home_assistant_error", "message": "no answer" });
+                        }
+                        _ => {}
+                    }
+                    let say = say.clone();
+                    let late = if targets.contains("light.slow") { 300 } else { 0 };
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(late)).await;
+                        let _ = say.send(reply);
+                    });
+                }
+            });
+        }
+    });
+    (format!("http://{addr}"), rx)
+}
+
+fn act(id: &str, action: &str) -> Action {
+    Action { external_id: id.into(), action: action.into(), ..Default::default() }
+}
+
+/// `ha` with its push connection open, as in the running server.
+async fn subscribed(ha: HomeAssistant) -> std::sync::Arc<HomeAssistant> {
+    let ha = std::sync::Arc::new(ha);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let running = ha.clone();
+    tokio::spawn(async move { running.push().unwrap().subscribe(tx).await });
+    assert_eq!(rx.recv().await.unwrap(), Push::Subscribed("ha_main".into()));
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    ha
+}
+
+/// The service calls seen so far, as (connection, target).
+fn calls(seen: &mut tokio::sync::mpsc::UnboundedReceiver<(usize, Value)>) -> Vec<(usize, Value)> {
+    std::iter::from_fn(|| seen.try_recv().ok())
+        .filter(|(_, m)| m["type"] == "call_service")
+        .map(|(conn, m)| (conn, m["target"]["entity_id"].clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn actions_share_the_open_connection_and_a_slow_one_holds_up_only_itself() {
+    let (url, mut seen) = busy_ha().await;
+    let ha = subscribed(connector(url, "good")).await;
+    let started = std::time::Instant::now();
+    let slow = tokio::spawn({
+        let ha = ha.clone();
+        async move { ha.execute(&act("light.slow", "turn_on")).await }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    ha.execute(&act("light.one", "turn_on")).await.unwrap();
+    assert!(started.elapsed() < Duration::from_millis(250), "{:?}", started.elapsed());
+    slow.await.unwrap().unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    let err = ha.execute(&act("light.bad", "turn_on")).await.unwrap_err();
+    assert_eq!(err.code(), "source_error");
+    assert_eq!(calls(&mut seen), [(1, json!("light.slow")), (1, json!("light.one")), (1, json!("light.bad"))]);
+}
+
+#[tokio::test]
+async fn a_room_goes_out_as_one_message_per_service() {
+    let (url, mut seen) = busy_ha().await;
+    let ha = subscribed(connector(url, "good")).await;
+    let off = |id: &str| act(id, "turn_off");
+    let results = ha
+        .execute_all(&[off("light.a"), off("switch.b"), act("light.x", "no_such"), off("light.c"), off("light.d")])
+        .await;
+    let codes: Vec<_> = results.iter().map(|r| r.as_ref().err().map(|e| e.code())).collect();
+    assert_eq!(codes, [None, None, Some("unsupported_action"), None, None]);
+    let mut got = calls(&mut seen);
+    got.sort_by_key(|(_, target)| target.to_string());
+    assert_eq!(got, [(1, json!("switch.b")), (1, json!(["light.a", "light.c", "light.d"]))]);
+
+    // Doing these twice is not the same as once, so each goes by itself.
+    ha.execute_all(&[act("light.a", "toggle"), act("light.c", "toggle")]).await;
+    assert_eq!(calls(&mut seen).len(), 2);
+}
+
+#[tokio::test]
+async fn one_failing_light_is_told_apart_from_the_rest() {
+    let (url, mut seen) = busy_ha().await;
+    // Also without an open connection.
+    let ha = connector(url, "good");
+    let results = ha.execute_all(&[act("light.a", "turn_off"), act("light.bad", "turn_off"), act("light.c", "turn_off")]).await;
+    let ok: Vec<bool> = results.iter().map(|r| r.is_ok()).collect();
+    assert_eq!(ok, [true, false, true]);
+    assert_eq!(calls(&mut seen).len(), 4, "together first, then each");
+}
+
+#[tokio::test]
+async fn an_action_lost_with_the_connection_is_sent_again_unless_that_could_do_it_twice() {
+    for (id, action, sent) in [("light.lost", "turn_on", 2), ("switch.lost", "toggle", 1)] {
+        let (url, mut seen) = busy_ha().await;
+        let ha = connector(url, "good").with_quiet_check(Duration::from_millis(100), Duration::from_millis(100));
+        let ha = subscribed(ha).await;
+        let res = tokio::time::timeout(Duration::from_secs(5), ha.execute(&act(id, action))).await.expect("must not hang");
+        assert_eq!(res.is_ok(), sent == 2, "{action}: {res:?}");
+        let got = calls(&mut seen);
+        assert_eq!(got.len(), sent, "{got:?}");
+        // The connection is gone, so the next one opens its own.
+        ha.execute(&act("light.one", "turn_on")).await.unwrap();
+        assert_ne!(calls(&mut seen)[0].0, 1);
+    }
+}
+
 #[tokio::test]
 async fn layout_changes_go_to_the_registries() {
     let (url, mut seen) = fake_ha(true).await;

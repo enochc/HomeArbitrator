@@ -64,7 +64,7 @@ Stack: tokio, axum, rusqlite (bundled SQLite, WAL mode, numbered SQL migrations)
 | `devices` | Arbitrator's name, aliases, room, kind, hidden flag, preferred route |
 | `entities` | Link from a device to a source's ID (`light.office_color_lamp`), its domain, allowed actions and how the source reaches it |
 | `state` | Latest state per entity, one row each |
-| `events` | State changes, append-only, trimmed to a retention window |
+| `events` | What devices did (state changes, without sensors, sun and weather), append-only, trimmed to a retention window |
 | `facts` | House facts (replaced `house-facts.md`) |
 | `rules` | The answer gate, later rules made by voice |
 | `commands` | Voice log (replaced `voice-log.jsonl`) |
@@ -76,7 +76,7 @@ Which room a phone is in, and when it was last heard, live in memory only and st
 
 The split between `devices` and `entities` is what lets one physical device have a clean name and room in Arbitrator while its IDs come from Home Assistant, and lets a device be reachable by more than one route. Names, rooms, aliases and floors set in Arbitrator are never overwritten by a sync.
 
-SD card care: write `state` in place, log to `events` only on real changes, batch writes, and keep 30 days of events by default.
+SD card care: write `state` in place, log to `events` only when a device really changed and never for sensors, write sensor changes in batches, and keep 30 days of events by default.
 
 ### Connectors
 
@@ -89,6 +89,9 @@ pub trait Connector: Send + Sync {
     async fn discover(&self) -> Result<Discovery, ConnectorError>;
     /// Carry out one action on one of this source's entities.
     async fn execute(&self, action: &Action) -> Result<Outcome, ConnectorError>;
+    /// Several actions that belong together, such as "off" for every light in
+    /// a room. One by one unless the source can do better.
+    async fn execute_all(&self, actions: &[Action]) -> Vec<Result<Outcome, ConnectorError>> { /* ... */ }
     /// Live updates, for sources that push them. Others are refreshed on demand.
     fn push(&self) -> Option<&dyn PushSource> { None }
     /// Layout write-back, for sources that keep their own rooms and floors.
@@ -96,7 +99,7 @@ pub trait Connector: Send + Sync {
 }
 ```
 
-The Home Assistant connector uses the websocket API: `get_states` and the registries for discovery, `call_service` for actions, and `subscribe_events` for `state_changed`. That subscription is push over the LAN, with no polling and nothing sent to the phone. It is on by default (`ARB_HA_PUSH=0` turns it off).
+The Home Assistant connector uses the websocket API: `get_states` and the registries for discovery, `call_service` for actions, and `subscribe_events` for `state_changed`. That subscription is push over the LAN, with no polling and nothing sent to the phone. It is on by default (`ARB_HA_PUSH=0` turns it off). Actions go out on the same connection, and a room's lights in one message.
 
 Room and floor edits made in Arbitrator are written back to Home Assistant (`ARB_HA_WRITE_LAYOUT=0` turns it off). Write-back is best effort: the edit is saved in Arbitrator either way.
 
