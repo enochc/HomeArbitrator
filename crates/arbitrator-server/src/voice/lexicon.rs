@@ -45,6 +45,12 @@ pub struct Lexicon {
     pub ask_time: Vec<String>,
     pub ask_date: Vec<String>,
     pub ask_year: Vec<String>,
+    /// How a question whether the lights are on opens, the words that make it
+    /// about the whole house, and those that add nothing to it. A question
+    /// with any other word in it is about something else.
+    pub ask_on_off: Vec<String>,
+    pub whole_house: Vec<String>,
+    pub on_off_fillers: Vec<String>,
     /// Device kind -> word starts that point at it (thermostat, lock, cover).
     pub hints: HashMap<String, Vec<String>>,
     say: HashMap<String, String>,

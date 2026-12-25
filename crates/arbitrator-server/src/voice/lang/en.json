@@ -217,6 +217,39 @@
     "what year is it",
     "what year is this"
   ],
+  "ask_on_off": [
+    "is",
+    "are",
+    "did i leave",
+    "did we leave",
+    "have i left",
+    "have we left"
+  ],
+  "whole_house": [
+    "any",
+    "all",
+    "house",
+    "home",
+    "anywhere",
+    "everywhere"
+  ],
+  "on_off_fillers": [
+    "the",
+    "of",
+    "my",
+    "our",
+    "in",
+    "at",
+    "here",
+    "this",
+    "room",
+    "still",
+    "now",
+    "right now",
+    "currently",
+    "turned",
+    "switched"
+  ],
   "hints": {
     "climate": [
       "temp",
@@ -285,6 +318,18 @@
     "own_room_floor": "You're in the {room}, on the {floor}.",
     "own_room_reported": "Your phone says you're in the {room}.",
     "own_room_unknown": "I don't know which room you're in. Your phone hasn't reported a room.",
-    "in_room": "{text} in the {room}"
+    "in_room": "{text} in the {room}",
+    "yes": "Yes, {text}",
+    "no": "No, {text}",
+    "one_on": "{name} is on.",
+    "one_off": "{name} is off.",
+    "group_on": "the {group} are on.",
+    "group_off": "the {group} are off.",
+    "one_of_group_on": "1 of the {group} is on: {names}.",
+    "some_of_group_on": "{on} of the {group} are on: {names}.",
+    "many_of_group_on": "{on} of the {group} are on.",
+    "list_last": "{list} and {last}",
+    "one_silent": "{name} isn't responding right now.",
+    "some_silent": "{count} {kinds} aren't responding right now."
   }
 }

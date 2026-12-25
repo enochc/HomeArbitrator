@@ -7,8 +7,8 @@
 //!    answered directly. The sun comes from `sun.sun` in the database (pushed
 //!    by Home Assistant), the forecast from Home Assistant's REST API.
 //! 2. "What room am I in" is answered from the room the phone sent.
-//!    Questions about a device's state ("is the porch light on") are answered
-//!    from the database (state.rs).
+//!    Questions about a device's state ("is the porch light on") or a room's
+//!    ("are the lights on") are answered from the database (state.rs).
 //! 3. A phrase matcher handles plain "turn on/off <device>" commands, and
 //!    "turn on/off the lights" acts on the room said, or the speaker's room.
 //! 4. Home Assistant's Assist gets the next try, when it is on and knows the
@@ -461,7 +461,7 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
         out["room"] = json!(room);
         return out;
     }
-    if let Some(say) = state::state_answer(heard, &snap.home) {
+    if let Some(say) = state::answer(heard, room, &snap.home, &snap.entities) {
         return direct_reply(heard, "state", true, say, started);
     }
 

@@ -256,7 +256,7 @@ impl RoomName<'_> {
 /// Whether an entity is a device of this kind: its own kind, or a switch on a
 /// device of that kind (a plug-in lamp). Of a fan with a light, "the light"
 /// is the light entity and "the fan" the fan entity.
-fn is_kind(e: &Entity, kind: &str) -> bool {
+pub fn is_kind(e: &Entity, kind: &str) -> bool {
     e.domain() == kind || (e.domain() == "switch" && e.kind == kind)
 }
 

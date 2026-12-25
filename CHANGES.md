@@ -5,6 +5,22 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-24: "Are the lights on" is answered from the database
+
+Server only: no change to the app, the API or the database schema.
+
+- "Are the lights on", "did I leave the fan on in the loft" and "are all the
+  lights off" are answered in `voice/state.rs`, with the names of up to five
+  that are on. They went to the voice model, which can't see the lights, unless
+  one device was named. The room said counts, then the room you're in; "any" and
+  "all" mean the whole house, and so does not knowing your room.
+- Lights that don't respond are named as such, not counted as off.
+- "Are the lights on in the office" is about every light there, also when one of
+  them is called Office. "Is the office light on" is still about that one.
+- A question with any other word in it ("are the garage lights on" without such
+  a room) is left to Assist and the model. The words and replies are in
+  `voice/lang/en.json` (`ask_on_off`, `whole_house`, `on_off_fillers`).
+
 ## 2026-12-24: Questions no longer switch things
 
 Server only: no change to the app, the API or the database schema.
