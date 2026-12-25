@@ -106,7 +106,12 @@ const POST_INTERVAL_MS: u64 = 1_000;
 const MAX_PHONES: usize = 16;
 /// Give up on one report after this long, so a lost packet or a slow server
 /// can't hold up every report after it.
-const POST_TIMEOUT: Duration = Duration::from_secs(3);
+const POST_TIMEOUT: Duration = Duration::from_millis(3_500);
+/// Give up when MeatHandler has been silent this long during a report. Shorter
+/// than [`POST_TIMEOUT`] because it ends better: the connection is reset, so
+/// MeatHandler closes its side too. Cutting a report off from outside drops the
+/// socket without a word, and MeatHandler would keep that connection open.
+const SOCKET_TIMEOUT: Duration = Duration::from_millis(2_500);
 /// Reboot if the radio hears no advertisement from any device for this long.
 /// The Pi scanner power-cycles its adapter for the same reason.
 const SILENT_REBOOT_SECS: u32 = 300;
@@ -193,7 +198,7 @@ const NO_IP_LOG_EVERY: Duration = Duration::from_secs(30);
 const HW_WDT_TIMEOUT_SECS: u64 = 30;
 const HW_WDT_FEED_EVERY: Duration = Duration::from_secs(5);
 /// With an IP address, the watchdog is only fed while the report loop keeps
-/// going round. One pass can take up to 16 reports x 3 s, so allow 60 s.
+/// going round. One pass can take up to 16 reports x 3.5 s, so allow 60 s.
 const REPORT_LOOP_STALL_SECS: u32 = 60;
 /// Uptime in seconds when the report loop last went round (0 = not started).
 static REPORT_TICK_SECS: AtomicU32 = AtomicU32::new(0);
@@ -331,7 +336,8 @@ async fn main(spawner: Spawner) -> ! {
         info!("Got IP {} as {hostname}", cfg.address);
     }
 
-    let tcp = TcpClient::new(stack, mk_static!(TcpClientState<1, 1024, 1024>, TcpClientState::new()));
+    let mut tcp = TcpClient::new(stack, mk_static!(TcpClientState<1, 1024, 1024>, TcpClientState::new()));
+    tcp.set_timeout(Some(SOCKET_TIMEOUT));
     let dns = DnsSocket::new(stack);
     report_loop(stack, &tcp, &dns, led).await
 }
@@ -487,7 +493,7 @@ impl core::fmt::Display for PostError {
             PostError::Http(e) => write!(f, "{e:?}"),
             PostError::Status(s) => write!(f, "HTTP {s}"),
             PostError::Body => f.write_str("request body too long"),
-            PostError::Timeout => f.write_str("no answer within 3 s"),
+            PostError::Timeout => f.write_str("no answer within 3.5 s"),
         }
     }
 }
