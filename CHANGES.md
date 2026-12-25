@@ -5,6 +5,18 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-25: It knows its name
+
+Server only.
+
+- "Do you have a name", "what's your name" and "who are you" are answered "My
+  name is Home Arbitrator." The voice model said "smart home assistant". The
+  ways to ask and the reply are in `voice/lang/en.json` (`ask_name`,
+  `own_name`).
+- Putting the name in the model's instructions worked too, but tried on the same
+  model (Qwen2.5-1.5B Q4_0) it made other answers worse: "I'm cold" turned on a
+  light, and "what's my name" got "Your name is Home".
+
 ## 2026-12-25: A main light switch in every room
 
 App only. It needs the server change below: with an older server the switch
