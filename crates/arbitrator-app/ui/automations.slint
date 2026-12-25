@@ -346,7 +346,7 @@ component RoomRuleCard inherits Rectangle {
     }
 }
 
-export component AutomationsView inherits VerticalLayout {
+export component AutomationsView inherits ScrollView {
     in property <bool> narrow;
     in property <bool> busy;
     in property <string> note;
@@ -363,17 +363,15 @@ export component AutomationsView inherits VerticalLayout {
     callback toggle-item(string, bool);
     callback run-item(string);
 
-    spacing: 0;
+    content-width: self.visible-width;
 
-    // Action bar + quick-start templates.
-    header-bar := VerticalLayout {
-        vertical-stretch: 0;
-        height: self.preferred-height;
+    VerticalLayout {
         padding-left: Theme.gap;
         padding-right: Theme.gap;
         padding-top: root.narrow ? 4px : 6px;
-        padding-bottom: 8px;
-        spacing: 8px;
+        padding-bottom: Theme.gap;
+        spacing: 12px;
+        alignment: start;
 
         HorizontalLayout {
             spacing: 8px;
@@ -399,147 +397,95 @@ export component AutomationsView inherits VerticalLayout {
             }
         }
 
-        if root.ha-configured: Flickable {
-            height: 36px;
-            content-width: tpl-row.preferred-width;
-            tpl-row := HorizontalLayout {
-                spacing: 6px;
-                Text {
-                    text: @tr("Templates:");
-                    color: Theme.muted;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                TemplateChip { label: @tr("Arrive home"); clicked => { root.open-new("arrive_home"); } }
-                TemplateChip { label: @tr("Leave home"); clicked => { root.open-new("leave_home"); } }
-                TemplateChip { label: @tr("Room light on"); clicked => { root.open-new("room_light_on"); } }
-                TemplateChip { label: @tr("Room light off"); clicked => { root.open-new("room_light_off"); } }
+        // Quick starts, on as many lines as they need.
+        if root.ha-configured: FlexboxLayout {
+            spacing: 6px;
+            Text {
+                height: 34px;
+                text: @tr("Templates:");
+                color: Theme.muted;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            TemplateChip { label: @tr("Arrive home"); clicked => { root.open-new("arrive_home"); } }
+            TemplateChip { label: @tr("Leave home"); clicked => { root.open-new("leave_home"); } }
+            TemplateChip { label: @tr("Room light on"); clicked => { root.open-new("room_light_on"); } }
+            TemplateChip { label: @tr("Room light off"); clicked => { root.open-new("room_light_off"); } }
+        }
+
+        if root.note != "": Rectangle {
+            background: Theme.active.with-alpha(0.14);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.active.with-alpha(0.45);
+            height: note-txt.preferred-height + 16px;
+            note-txt := Text {
+                x: 12px;
+                width: parent.width - 24px;
+                text: root.note == "server_outdated"
+                    ? @tr("Update Arbitrator on the Pi to manage automations.")
+                    : root.note == "automations_off"
+                    ? @tr("Home Assistant REST access isn't configured on the server.")
+                    : @tr("Couldn't load automations ({}).", root.note);
+                color: Theme.text;
+                font-size: 13px;
+                wrap: word-wrap;
+                vertical-alignment: center;
             }
         }
-    }
 
-    ScrollView {
-        vertical-stretch: 1;
-        VerticalLayout {
-            padding-left: Theme.gap;
-            padding-right: Theme.gap;
-            padding-top: 2px;
-            padding-bottom: Theme.gap;
-            spacing: 12px;
-            alignment: start;
-
-            if root.note != "": Rectangle {
-                background: Theme.active.with-alpha(0.14);
-                border-radius: 10px;
-                border-width: 1px;
-                border-color: Theme.active.with-alpha(0.45);
-                height: note-txt.preferred-height + 16px;
-                note-txt := Text {
-                    x: 12px;
-                    width: parent.width - 24px;
-                    text: root.note == "server_outdated"
-                        ? @tr("Update Arbitrator on the Pi to manage automations.")
-                        : root.note == "automations_off"
-                        ? @tr("Home Assistant REST access isn't configured on the server.")
-                        : @tr("Couldn't load automations ({}).", root.note);
-                    color: Theme.text;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                }
+        if !root.ha-configured && root.note == "": Rectangle {
+            background: Theme.active.with-alpha(0.10);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.active.with-alpha(0.32);
+            height: ha-off-txt.preferred-height + 16px;
+            ha-off-txt := Text {
+                x: 12px;
+                width: parent.width - 24px;
+                text: @tr("Read-only for now: the server can't change automations in Home Assistant yet.");
+                color: Theme.text-secondary;
+                font-size: 13px;
+                wrap: word-wrap;
+                vertical-alignment: center;
             }
+        }
 
-            if !root.ha-configured && root.note == "": Rectangle {
-                background: Theme.active.with-alpha(0.10);
-                border-radius: 10px;
-                border-width: 1px;
-                border-color: Theme.active.with-alpha(0.32);
-                height: ha-off-txt.preferred-height + 16px;
-                ha-off-txt := Text {
-                    x: 12px;
-                    width: parent.width - 24px;
-                    text: @tr("Read-only for now: the server can't change automations in Home Assistant yet.");
-                    color: Theme.text-secondary;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                }
-            }
-
-            if root.ha-configured && root.room-rules.length > 0: VerticalLayout {
-                spacing: 8px;
-                Text {
-                    text: @tr("Ready-made rules");
-                    color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 700;
-                }
-                for g in root.room-rules: RoomRuleCard {
-                    group: g;
-                    busy: root.busy;
-                    set(room, on) => { root.set-room-rule(g.rule, room, on); }
-                }
-            }
-
-            if root.legacy-items.length > 0: VerticalLayout {
-                spacing: 8px;
-                Rectangle {
-                    background: Theme.active.with-alpha(0.10);
-                    border-radius: 10px;
-                    border-width: 1px;
-                    border-color: Theme.active.with-alpha(0.32);
-                    height: leg-banner.preferred-height + 16px;
-                    leg-banner := Text {
-                        x: 12px;
-                        width: parent.width - 24px;
-                        text: @tr("Legacy MeatHandler automations found in Home Assistant. Recreate them with the templates above, then remove the old copies here.");
-                        color: Theme.text;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                        vertical-alignment: center;
-                    }
-                }
-                for a in root.legacy-items: AutomationCard {
-                    item: a;
-                    busy: root.busy;
-                    toggle(id, on) => { root.toggle-item(id, on); }
-                    run(id) => { root.run-item(id); }
-                    edit(id) => { root.edit-item(id); }
-                    remove(id) => { root.remove-item(id); }
-                }
-            }
-
+        if root.ha-configured && root.room-rules.length > 0: VerticalLayout {
+            spacing: 8px;
             Text {
-                text: @tr("Arbitrator automations");
+                text: @tr("Ready-made rules");
                 color: Theme.text;
                 font-size: 15px;
                 font-weight: 700;
             }
-            if root.arbitrator-items.length == 0: Rectangle {
-                background: Theme.surface;
-                border-radius: Theme.radius;
+            for g in root.room-rules: RoomRuleCard {
+                group: g;
+                busy: root.busy;
+                set(room, on) => { root.set-room-rule(g.rule, room, on); }
+            }
+        }
+
+        if root.legacy-items.length > 0: VerticalLayout {
+            spacing: 8px;
+            Rectangle {
+                background: Theme.active.with-alpha(0.10);
+                border-radius: 10px;
                 border-width: 1px;
-                border-color: Theme.border;
-                height: empty-col.preferred-height;
-                empty-col := VerticalLayout {
-                    padding: 16px;
-                    spacing: 4px;
-                    Text {
-                        text: @tr("No Arbitrator automations yet.");
-                        color: Theme.text;
-                        font-size: 14px;
-                        font-weight: 600;
-                    }
-                    Text {
-                        text: @tr("Pick a template above or tap New automation to build a When / If / Then rule.");
-                        color: Theme.muted;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                    }
+                border-color: Theme.active.with-alpha(0.32);
+                height: leg-banner.preferred-height + 16px;
+                leg-banner := Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: @tr("Legacy MeatHandler automations found in Home Assistant. Recreate them with the templates above, then remove the old copies here.");
+                    color: Theme.text;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
                 }
             }
-            for a in root.arbitrator-items: AutomationCard {
+            for a in root.legacy-items: AutomationCard {
                 item: a;
                 busy: root.busy;
                 toggle(id, on) => { root.toggle-item(id, on); }
@@ -547,29 +493,67 @@ export component AutomationsView inherits VerticalLayout {
                 edit(id) => { root.edit-item(id); }
                 remove(id) => { root.remove-item(id); }
             }
+        }
 
-            if root.ha-items.length > 0: VerticalLayout {
-                spacing: 8px;
+        Text {
+            text: @tr("Arbitrator automations");
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 700;
+        }
+        if root.arbitrator-items.length == 0: Rectangle {
+            background: Theme.surface;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.border;
+            height: empty-col.preferred-height;
+            empty-col := VerticalLayout {
+                padding: 16px;
+                spacing: 4px;
                 Text {
-                    text: @tr("Other Home Assistant automations");
+                    text: @tr("No Arbitrator automations yet.");
                     color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 700;
+                    font-size: 14px;
+                    font-weight: 600;
                 }
                 Text {
-                    text: @tr("Managed directly in Home Assistant. You can turn them on, off, or run them here.");
+                    text: @tr("Pick a template above or tap New automation to build a When / If / Then rule.");
                     color: Theme.muted;
                     font-size: 13px;
                     wrap: word-wrap;
                 }
-                for a in root.ha-items: AutomationCard {
-                    item: a;
-                    busy: root.busy;
-                    toggle(id, on) => { root.toggle-item(id, on); }
-                    run(id) => { root.run-item(id); }
-                    edit(id) => { root.edit-item(id); }
-                    remove(id) => { root.remove-item(id); }
-                }
+            }
+        }
+        for a in root.arbitrator-items: AutomationCard {
+            item: a;
+            busy: root.busy;
+            toggle(id, on) => { root.toggle-item(id, on); }
+            run(id) => { root.run-item(id); }
+            edit(id) => { root.edit-item(id); }
+            remove(id) => { root.remove-item(id); }
+        }
+
+        if root.ha-items.length > 0: VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: @tr("Other Home Assistant automations");
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 700;
+            }
+            Text {
+                text: @tr("Managed directly in Home Assistant. You can turn them on, off, or run them here.");
+                color: Theme.muted;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            for a in root.ha-items: AutomationCard {
+                item: a;
+                busy: root.busy;
+                toggle(id, on) => { root.toggle-item(id, on); }
+                run(id) => { root.run-item(id); }
+                edit(id) => { root.edit-item(id); }
+                remove(id) => { root.remove-item(id); }
             }
         }
     }
@@ -716,17 +700,13 @@ export component AutomationEditorModal inherits Rectangle {
                 }
             }
 
-            if !root.editing: Flickable {
-                height: 36px;
-                content-width: modal-tpls.preferred-width;
-                modal-tpls := HorizontalLayout {
-                    spacing: 6px;
-                    TemplateChip { label: @tr("Blank"); clicked => { root.apply-template("blank"); } }
-                    TemplateChip { label: @tr("Arrive home"); clicked => { root.apply-template("arrive_home"); } }
-                    TemplateChip { label: @tr("Leave home"); clicked => { root.apply-template("leave_home"); } }
-                    TemplateChip { label: @tr("Room light on"); clicked => { root.apply-template("room_light_on"); } }
-                    TemplateChip { label: @tr("Room light off"); clicked => { root.apply-template("room_light_off"); } }
-                }
+            if !root.editing: FlexboxLayout {
+                spacing: 6px;
+                TemplateChip { label: @tr("Blank"); clicked => { root.apply-template("blank"); } }
+                TemplateChip { label: @tr("Arrive home"); clicked => { root.apply-template("arrive_home"); } }
+                TemplateChip { label: @tr("Leave home"); clicked => { root.apply-template("leave_home"); } }
+                TemplateChip { label: @tr("Room light on"); clicked => { root.apply-template("room_light_on"); } }
+                TemplateChip { label: @tr("Room light off"); clicked => { root.apply-template("room_light_off"); } }
             }
 
             ScrollView {

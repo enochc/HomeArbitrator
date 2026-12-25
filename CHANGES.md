@@ -5,6 +5,27 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-25: The pages under More fit a phone
+
+App only: no change to the server or the API.
+
+- Room tracking didn't fit a phone: the scanner list and the feed each had a
+  few lines of their own to scroll in, the bottom one ended under the tabs, the
+  title was covered, and the row of buttons ran off the right edge. Below 1120
+  px the page now scrolls as one (`DebugPanel` is a `ScrollView`; wide windows
+  keep the two lists side by side). "Clear log" moved to the feed it clears.
+- People and Automations scroll as one page too, with no fixed part above the
+  list. Buttons in a row go on to the next line when they don't fit
+  (`FlexboxLayout`), such as the automation templates and the names to choose
+  from for a look-alike.
+- `ScrollView`s of whole pages have `content-width: self.visible-width`, so a
+  page never scrolls sideways or hides its right edge.
+- People: on a phone each scanner's name has its own line instead of "...".
+- Settings: "Your name" and "Home Wi-Fi" have the box under the text
+  (`SettingField`), which was squeezed into a narrow column.
+- Compact buttons were 16 px wider than meant, because their padding counted
+  twice.
+
 ## 2026-12-25: The open app stays in sync
 
 Server and app. Deploy the server before the app. MeatHandler needs no change.

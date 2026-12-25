@@ -216,6 +216,38 @@ fn a_room_in_the_list_has_its_own_light_button() {
 }
 
 #[test]
+fn room_tracking_scrolls_to_its_end_on_a_small_phone() {
+    let (ui, mut screen) = phone();
+    let (polled, filter) = (Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::RefCell::new(String::new())));
+    ui.on_poll_presence_now({
+        let polled = polled.clone();
+        move || polled.set(polled.get() + 1)
+    });
+    ui.on_set_debug_filter({
+        let filter = filter.clone();
+        move |f| *filter.borrow_mut() = f.to_string()
+    });
+    ui.window().set_size(PhysicalSize::new(360, 700));
+    ui.set_page(Page::Tracking);
+    settle();
+    // "Poll now", the last button of the top row, is inside the screen.
+    tap(&ui, 260.0, 144.0);
+    assert_eq!(polled.get(), 1);
+
+    // The feed is the end of the page. "Errors" is its last filter.
+    let position = LogicalPosition::new(180.0, 400.0);
+    for _ in 0..30 {
+        ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -200.0 });
+    }
+    settle();
+    // The next poll leaves the page where it is.
+    screen.render(&ui);
+    settle();
+    tap(&ui, 253.0, 568.0);
+    assert_eq!(filter.borrow().as_str(), "error");
+}
+
+#[test]
 fn an_older_home_does_not_undo_a_tap() {
     let (ui, mut screen) = phone();
     let before = screen.home.clone().unwrap();

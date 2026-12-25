@@ -503,7 +503,8 @@ export component ActionButton inherits Rectangle {
         : Theme.text;
 
     height: root.compact ? 34px : 40px;
-    min-width: content.preferred-width + (root.compact ? 24px : 30px);
+    // `content` has its own padding at the sides.
+    min-width: content.preferred-width + (root.compact ? 8px : 30px);
     preferred-width: self.min-width;
     max-width: self.min-width;
     horizontal-stretch: 0;
@@ -1845,10 +1846,42 @@ export component RoomLine inherits Rectangle {
     }
 }
 
+// How loud one scanner hears a phone, and how far it is ahead of the others.
+component ScannerSignal inherits HorizontalLayout {
+    in property <ScannerItem> sc;
+    spacing: 6px;
+    alignment: start;
+    VerticalLayout {
+        alignment: center;
+        SignalBar {
+            strength: sc.strength;
+            fresh: sc.fresh;
+            winner: sc.winner;
+        }
+    }
+    Text {
+        text: sc.rssi-text != "" ? sc.rssi-text : @tr("{} dBm", sc.rssi);
+        color: sc.fresh ? Theme.text-secondary : Theme.muted;
+        font-size: 13px;
+        width: 72px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    if sc.delta-text != "": Text {
+        text: sc.delta-text;
+        color: Theme.ok;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
 // One person on the People page: where they are, when a scanner last heard
 // them, and every scanner's reading, so a quiet scanner stands out.
 export component PersonCard inherits Rectangle {
     in property <PersonItem> person;
+    // On a phone a scanner's name gets a line of its own.
+    in property <bool> narrow;
     in property <bool> busy;
     // "This person is in this room": fixes a wrong room or floor by hand.
     callback here(string, string);
@@ -1917,7 +1950,7 @@ export component PersonCard inherits Rectangle {
                 font-size: 13px;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
-                overflow: elide;
+                wrap: word-wrap;
             }
             ActionButton {
                 text: @tr("Rename");
@@ -1969,30 +2002,32 @@ export component PersonCard inherits Rectangle {
                 wrap: word-wrap;
             }
         }
-        if root.confirming: HorizontalLayout {
-            spacing: 6px;
+        if root.confirming: VerticalLayout {
+            spacing: 8px;
             Text {
                 text: @tr("Remove this phone from the list? If it is still around, it comes back the next time a scanner hears it.");
                 color: Theme.text-secondary;
                 font-size: 13px;
                 wrap: word-wrap;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
             }
-            ActionButton {
-                text: @tr("Remove");
-                variant: "danger";
-                compact: true;
-                enabled: !root.busy;
-                clicked => {
-                    root.confirming = false;
-                    root.forget(person.beacon);
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                ActionButton {
+                    text: @tr("Remove");
+                    variant: "danger";
+                    compact: true;
+                    enabled: !root.busy;
+                    clicked => {
+                        root.confirming = false;
+                        root.forget(person.beacon);
+                    }
                 }
-            }
-            ActionButton {
-                text: @tr("Cancel");
-                compact: true;
-                clicked => { root.confirming = false; }
+                ActionButton {
+                    text: @tr("Cancel");
+                    compact: true;
+                    clicked => { root.confirming = false; }
+                }
             }
         }
         if person.margin-text != "": Text {
@@ -2013,39 +2048,21 @@ export component PersonCard inherits Rectangle {
         }
         for sc in person.scanners: HorizontalLayout {
             spacing: 6px;
-            Text {
-                text: sc.room;
-                color: sc.fresh ? Theme.text : Theme.muted;
-                font-size: 13px;
-                overflow: elide;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
             VerticalLayout {
+                horizontal-stretch: 1;
                 alignment: center;
-                horizontal-stretch: 0;
-                SignalBar {
-                    strength: sc.strength;
-                    fresh: sc.fresh;
-                    winner: sc.winner;
+                spacing: 1px;
+                Text {
+                    text: sc.room;
+                    color: sc.fresh ? Theme.text : Theme.muted;
+                    font-size: 13px;
+                    overflow: elide;
                 }
+                if root.narrow: ScannerSignal { sc: sc; }
             }
-            Text {
-                text: sc.rssi-text != "" ? sc.rssi-text : @tr("{} dBm", sc.rssi);
-                color: sc.fresh ? Theme.text-secondary : Theme.muted;
-                font-size: 13px;
-                width: 72px;
+            if !root.narrow: ScannerSignal {
+                sc: sc;
                 horizontal-stretch: 0;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-            }
-            if sc.delta-text != "": Text {
-                text: sc.delta-text;
-                color: Theme.ok;
-                font-size: 12px;
-                font-weight: 600;
-                horizontal-stretch: 0;
-                vertical-alignment: center;
             }
             Text {
                 width: 54px;

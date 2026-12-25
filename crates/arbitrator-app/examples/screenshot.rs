@@ -280,6 +280,7 @@ fn main() {
     shot(&window, &ui, 1000, 680, &dir.join("debug.png"));
     shot(&window, &ui, 1280, 760, &dir.join("debug-wide.png"));
     shot(&window, &ui, 400, 820, &dir.join("debug-phone.png"));
+    shot(&window, &ui, 360, 700, &dir.join("debug-short-phone.png"));
     ui.set_mark_state("listening".into());
     ui.set_mark_room("Bedroom".into());
     // "Choose rooms".
