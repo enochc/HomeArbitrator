@@ -5,6 +5,16 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-25: A room's floor settings behind one button
+
+App only: no change to the server or the API.
+
+- The room menu (the pencil) shows which floor the room is on and a "Manage
+  floor" button. The floor list, the order, stairs heights, adding a floor and
+  "Remove from floor" are behind it, in the same menu. Back goes to the room.
+- The button is amber while some stairs have no height, as "Set floor height"
+  was.
+
 ## 2026-12-25: The pages under More fit a phone
 
 App only: no change to the server or the API.

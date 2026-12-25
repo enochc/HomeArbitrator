@@ -1572,7 +1572,14 @@ export component AppWindow inherits Window {
     in property <int> room-menu-room;
     in property <string> room-menu-name;
     in property <[FloorChoiceItem]> room-menu-floors;
-    in property <bool> room-menu-on-floor;
+    // The floor it is on ("" for none), and whether the menu shows the floors
+    // instead of the room (behind "Manage floor").
+    in property <string> room-menu-floor-name;
+    in-out property <bool> room-menu-flooring;
+    // Some stairs have no height yet.
+    in property <bool> room-menu-height-missing;
+    // The menu shows the room itself, not its floors or a stairs height.
+    property <bool> room-menu-main: !root.room-menu-flooring && root.height-floor == 0;
     in-out property <string> room-menu-edit-name;
     in-out property <string> room-menu-new-floor;
     // Rooms this one can merge into, and the one picked (0 for none yet).
@@ -1809,6 +1816,8 @@ export component AppWindow inherits Window {
                 root.room-menu-merge-into = 0;
             } else if root.room-menu-merging {
                 root.room-menu-merging = false;
+            } else if root.room-menu-flooring {
+                root.room-menu-flooring = false;
             } else {
                 root.room-menu-open = false;
             }
@@ -1836,7 +1845,7 @@ export component AppWindow inherits Window {
     // Keys only arrive while something has the focus, and a text box takes
     // the focus with it when its dialog closes. So it comes back here each
     // time a layer opens or closes.
-    property <string> layers: (root.auto-editor-open ? "e" : "") + (root.room-menu-open ? "r" : "") + root.height-floor
+    property <string> layers: (root.auto-editor-open ? "e" : "") + (root.room-menu-open ? (root.room-menu-flooring ? "rf" : "r") : "") + root.height-floor
         + (root.menu-open ? "m" : "");
     out property <bool> dialog-open: root.layers != "0";
     changed page => {
@@ -2460,8 +2469,9 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Room menu: rename it and choose its floor. The floor order (which is
-        // above which) also tells room presence whether stairs lead up or down.
+        // Room menu: its name, lights and scanner; its floor behind a button. The
+        // floor order (which is above which) also tells room presence whether
+        // stairs lead up or down.
         if room-menu-open: Rectangle {
             background: #000000a8;
             TouchArea { clicked => { root.room-menu-open = false; } }
@@ -2506,7 +2516,7 @@ export component AppWindow inherits Window {
                             clicked => { root.room-menu-open = false; }
                         }
                     }
-                    HorizontalLayout {
+                    if root.room-menu-main: HorizontalLayout {
                         spacing: 8px;
                         LineEdit {
                             text <=> root.room-menu-edit-name;
@@ -2521,7 +2531,7 @@ export component AppWindow inherits Window {
                             clicked => { root.rename-room(root.room-menu-room, root.room-menu-edit-name); }
                         }
                     }
-                    if root.height-floor == 0 && root.room-menu-lights.length > 0: VerticalLayout {
+                    if root.room-menu-main && root.room-menu-lights.length > 0: VerticalLayout {
                         spacing: 8px;
                         Rectangle { height: 1px; background: Theme.border-subtle; }
                         HorizontalLayout {
@@ -2582,7 +2592,7 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if root.height-floor == 0 && root.room-menu-scanners-known: VerticalLayout {
+                    if root.room-menu-main && root.room-menu-scanners-known: VerticalLayout {
                         spacing: 8px;
                         Rectangle { height: 1px; background: Theme.border-subtle; }
                         if root.room-menu-scanners.length == 0: ScannerRow { }
@@ -2596,7 +2606,38 @@ export component AppWindow inherits Window {
                         }
                     }
                     Rectangle { height: 1px; background: Theme.border-subtle; }
-                    if root.height-floor == 0: Text {
+                    // Set once and then left alone, so the floors wait behind a button.
+                    if root.room-menu-main: HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: @tr("Floor");
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: root.room-menu-floor-name != "" ? root.room-menu-floor-name : @tr("Not on a floor");
+                                color: Theme.muted;
+                                font-size: 13px;
+                                overflow: elide;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                text: @tr("Manage floor");
+                                // Unmeasured stairs count as 2.8 m; nudge to measure them.
+                                variant: root.room-menu-height-missing ? "attention" : "secondary";
+                                compact: true;
+                                clicked => { root.room-menu-flooring = true; }
+                            }
+                        }
+                    }
+                    if root.room-menu-flooring && root.height-floor == 0: Text {
                         text: root.room-menu-floors.length > 0
                             ? @tr("Floors, top first. Drag a floor by its name to reorder: room presence uses the order to tell up the stairs from down.")
                             : @tr("This house has no floors yet. Add one:");
@@ -2606,7 +2647,7 @@ export component AppWindow inherits Window {
                     }
                     // One row per floor: drag it by its name to reorder (rows
                     // come top floor first), set the stairs height, move here.
-                    if root.height-floor == 0: VerticalLayout {
+                    if root.room-menu-flooring && root.height-floor == 0: VerticalLayout {
                     spacing: 6px;
                     for f[i] in root.room-menu-floors: Rectangle {
                         height: root.floor-row-h;
@@ -2698,7 +2739,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     }
-                    if root.height-floor == 0: HorizontalLayout {
+                    if root.room-menu-flooring && root.height-floor == 0: HorizontalLayout {
                         spacing: 8px;
                         LineEdit {
                             text <=> root.room-menu-new-floor;
@@ -2713,8 +2754,6 @@ export component AppWindow inherits Window {
                             clicked => { root.add-floor(root.room-menu-room, root.room-menu-new-floor); }
                         }
                     }
-                    // One room known by two names ("Living Room" and "Family
-                    // Room"): fold this one into the other.
                     if root.height-floor != 0: VerticalLayout {
                         spacing: 10px;
                         Text {
@@ -2812,9 +2851,11 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if root.height-floor == 0 && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Rectangle { height: 1px; background: Theme.border-subtle; }
+                    if root.room-menu-main && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Rectangle { height: 1px; background: Theme.border-subtle; }
+                    // One room known by two names ("Living Room" and "Family
+                    // Room"): fold this one into the other.
                     // Merging is a once-in-a-while fix, so the list waits behind a button.
-                    if root.height-floor == 0 && root.room-menu-merge-choices.length > 0 && !root.room-menu-merging: HorizontalLayout {
+                    if root.room-menu-main && root.room-menu-merge-choices.length > 0 && !root.room-menu-merging: HorizontalLayout {
                         alignment: start;
                         ActionButton {
                             text: @tr("Merge into another room");
@@ -2823,13 +2864,13 @@ export component AppWindow inherits Window {
                             clicked => { root.room-menu-merging = true; }
                         }
                     }
-                    if root.height-floor == 0 && root.room-menu-merging && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Text {
+                    if root.room-menu-main && root.room-menu-merging && root.room-menu-merge-choices.length > 0 && root.room-menu-merge-into == 0: Text {
                         text: @tr("Same room as another? Merge it in: its devices move there, its name becomes another name for that room, and this room is removed (in Home Assistant too, when room changes sync there).");
                         color: Theme.muted;
                         font-size: 13px;
                         wrap: word-wrap;
                     }
-                    if root.height-floor == 0 && root.room-menu-merging && root.room-menu-merge-into == 0: VerticalLayout {
+                    if root.room-menu-main && root.room-menu-merging && root.room-menu-merge-into == 0: VerticalLayout {
                         spacing: 8px;
                         merge-list := VerticalLayout {
                             spacing: 6px;
@@ -2864,7 +2905,7 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if root.room-menu-merge-into != 0: Rectangle {
+                    if root.room-menu-main && root.room-menu-merge-into != 0: Rectangle {
                         background: Theme.danger.with-alpha(0.10);
                         border-width: 1px;
                         border-color: Theme.danger.with-alpha(0.35);
@@ -2897,15 +2938,22 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
+                    if root.room-menu-flooring && root.height-floor == 0: HorizontalLayout {
+                        alignment: space-between;
+                        ActionButton {
+                            text: @tr("Back");
+                            variant: "ghost";
+                            clicked => { root.room-menu-flooring = false; }
+                        }
                         // Takes this room off its floor (presence then ignores stairs for it).
-                        if root.room-menu-on-floor: ActionButton {
+                        if root.room-menu-floor-name != "": ActionButton {
                             text: @tr("Remove from floor");
                             enabled: !root.busy;
                             clicked => { root.set-room-floor(root.room-menu-room, 0); }
                         }
+                    }
+                    if !root.room-menu-flooring: HorizontalLayout {
+                        alignment: end;
                         ActionButton {
                             text: @tr("Close");
                             clicked => { root.room-menu-open = false; }

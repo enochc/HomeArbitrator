@@ -836,14 +836,17 @@ impl Screen {
             ui.set_room_menu_new_floor("".into());
             ui.set_room_menu_merge_into(0);
             ui.set_room_menu_merging(false);
+            ui.set_room_menu_flooring(false);
             ui.set_height_floor(0);
             ui.set_height_note("".into());
         }
         ui.set_room_menu_room(room as i32);
         ui.set_room_menu_name(r.name.as_str().into());
-        ui.set_room_menu_on_floor(r.floor_id.is_some());
         let home = self.home.as_ref().expect("checked above");
-        ui.set_room_menu_floors(model(view::floor_choices(home, room).into_iter().map(|f| FloorChoiceItem {
+        let floors = view::floor_choices(home, room);
+        ui.set_room_menu_floor_name(floors.iter().find(|f| f.current).map(|f| f.name.as_str()).unwrap_or_default().into());
+        ui.set_room_menu_height_missing(floors.iter().any(|f| f.above.is_some() && f.height_m.is_none()));
+        ui.set_room_menu_floors(model(floors.into_iter().map(|f| FloorChoiceItem {
             id: f.id as i32,
             name: f.name.into(),
             current: f.current,

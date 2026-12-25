@@ -248,6 +248,37 @@ fn room_tracking_scrolls_to_its_end_on_a_small_phone() {
 }
 
 #[test]
+fn the_floors_wait_behind_a_button_in_the_room_settings() {
+    let (ui, screen) = phone();
+    screen.open_room_menu(&ui, 3);
+    settle();
+    assert_eq!((ui.get_room_menu_floor_name().as_str(), ui.get_room_menu_flooring()), ("Upstairs", false));
+    let opened = (290..560).step_by(8).any(|y| {
+        tap(&ui, 308.0, y as f32);
+        ui.get_room_menu_flooring()
+    });
+    assert!(opened && ui.get_room_menu_open(), "no \"Manage floor\" button");
+
+    // A change to the home keeps the floors open. Back goes to the room, then closes.
+    screen.open_room_menu(&ui, 3);
+    settle();
+    assert!(ui.get_room_menu_flooring());
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_room_menu_open() && !ui.get_room_menu_flooring());
+    assert!(press(&ui, Key::Back));
+    assert!(!ui.get_room_menu_open() && !ui.get_dialog_open());
+
+    // Closed from the floors, it opens on the room again.
+    screen.open_room_menu(&ui, 3);
+    ui.set_room_menu_flooring(true);
+    ui.set_room_menu_open(false);
+    settle();
+    assert!(!ui.get_dialog_open());
+    screen.open_room_menu(&ui, 3);
+    assert!(!ui.get_room_menu_flooring());
+}
+
+#[test]
 fn an_older_home_does_not_undo_a_tap() {
     let (ui, mut screen) = phone();
     let before = screen.home.clone().unwrap();
