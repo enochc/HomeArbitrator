@@ -393,12 +393,16 @@ pub async fn post_report(State(app): State<Arc<App>>, body: Result<Json<ScannerR
         resp["led"] = json!(on);
     }
     if upd.changed {
-        tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, why = %app.presence.tracker.why(&upd.beacon), "presence: room changed");
-        trace_room(&app, &upd);
-        recheck_later(app.clone(), upd.beacon.clone());
-        announce(&app, upd);
+        room_changed(&app, upd);
     }
     Json(resp).into_response()
+}
+
+fn room_changed(app: &Arc<App>, upd: Update) {
+    tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, why = %app.presence.tracker.why(&upd.beacon), "presence: room changed");
+    trace_room(app, &upd);
+    recheck_later(app.clone(), upd.beacon.clone());
+    announce(app, upd);
 }
 
 fn trace_room(app: &App, upd: &Update) {
@@ -499,6 +503,12 @@ pub async fn post_motion(State(app): State<Arc<App>>, body: Result<Json<PhoneMot
     if req.moving == Some(true) && app.presence.floors_due(now) {
         // A walk starts from the floors as they are in the database now.
         load_floors(&app).await;
+    }
+    // Stairs change the room now, not when a scanner next hears the phone.
+    if req.climb_m.is_some() {
+        if let Some(upd) = app.presence.tracker.recheck_at(&beacon, now).filter(|u| u.changed) {
+            room_changed(&app, upd);
+        }
     }
     StatusCode::NO_CONTENT.into_response()
 }

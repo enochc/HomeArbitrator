@@ -10,8 +10,11 @@
 //! entity says they left home, or their phone reports leaving home Wi-Fi.
 //!
 //! Motion gate: the phone reports whether it is moving (steps or significant
-//! motion). While it says it is still, its room never changes, so small
-//! signal swings between two nearby scanners can't flip it back and forth.
+//! motion). "Still" is a hint, as step sensors miss a short walk or even a
+//! flight of stairs: a room on the same floor then needs a clearer, longer lead
+//! ([STILL_DB], [STILL_FOR]), so small signal swings between two nearby
+//! scanners can't flip it back and forth, and other floors need the stairs.
+//! Once it has said so for [STILL_SURE] without a break, it is believed.
 //! While it is moving, the usual quick switch applies. A phone that never
 //! reports motion keeps the plain signal strength behaviour.
 //!
@@ -31,7 +34,9 @@
 //! for the number of floors: one flight never skips the floor in between.
 //! Each floor's height to the next comes from the database (measured with a
 //! phone's barometer, or typed in); a floor without one counts as [STOREY_M].
-//! Stairs still count when the "still" report is what tells of them.
+//! Stairs still count when the "still" report is what tells of them, and they
+//! change the room at once: to the only one with a scanner on the new floor even
+//! before that scanner hears the phone, else to the one heard best.
 //!
 //! After a restart a saved phone's motion is unknown until it next reports.
 //! Until then a room needs a clear, lasting lead ([UNSURE_DB], [UNSURE_FOR]).
@@ -127,6 +132,15 @@ const SETTLE_FOR: Duration = Duration::from_secs(60);
 /// since the restart whether it is moving.
 const UNSURE_DB: f64 = 8.0;
 const UNSURE_FOR: Duration = Duration::from_secs(20);
+/// The same, while a phone says it is still. Its step sensor can miss a walk
+/// next door, so this may not lock the room, but readings of a phone on a table
+/// swing by several dB. Between two rooms that sound exactly alike, this gives
+/// about one wrong change an hour at worst; 4 dB for 2 s gave hundreds a day.
+const STILL_DB: f64 = 8.0;
+const STILL_FOR: Duration = Duration::from_secs(15);
+/// After saying "still" this long without a break, the phone really is: its room
+/// then only changes by stairs or [OVERRIDE_DB].
+const STILL_SURE: Duration = Duration::from_secs(5 * 60);
 /// Rooms whose floor is remembered (room names plus their aliases).
 const MAX_FLOOR_ROOMS: usize = 128;
 
@@ -250,8 +264,10 @@ struct BeaconTracker {
     /// When `current` was last set (see [MIN_STAY]).
     entered: Option<Instant>,
     last_any: Option<Instant>,
-    /// `None` until the phone reports motion; then room changes need it moving.
+    /// `None` until the phone reports motion.
     motion: Option<Motion>,
+    /// Since when it has said "still" without a break.
+    still_since: Option<Instant>,
     /// When the current (or last) walk started.
     walk_from: Option<Instant>,
     /// When it ended, by the phone's own word.
@@ -384,7 +400,7 @@ impl Presence {
         }
         let now = Instant::now();
         let t = st.beacons.entry(b.clone()).or_default();
-        let (room, _, scanners) = Self::resolve_beacon(t, &st.floors, &st.marks, now);
+        let (room, _, scanners) = Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now);
         t.announced = room.clone();
         let person_opt = st.names.get(&b).cloned();
         let others_in_room = Self::others_in_room(st, &b, room.as_deref(), now);
@@ -477,7 +493,7 @@ impl Presence {
     fn update(st: &mut StateInner, b: String, now: Instant) -> Update {
         let tracker = st.beacons.entry(b.clone()).or_default();
         let before = tracker.announced.clone();
-        let (resolved_room, _, scanners) = Self::resolve_beacon(tracker, &st.floors, &st.marks, now);
+        let (resolved_room, _, scanners) = Self::resolve_beacon(tracker, &st.floors, &st.marks, &st.scanners, now);
         tracker.announced = resolved_room.clone();
         let changed = resolved_room != before;
         if changed {
@@ -518,6 +534,7 @@ impl Presence {
         let unused = t.climbed().filter(|d| d.abs() >= flight).unwrap_or(0.0);
         t.unsure = false;
         t.motion = moving.map(|moving| Motion { moving, at: now, climb });
+        t.still_since = (moving == Some(false)).then(|| t.still_since.unwrap_or(now));
         if moving == Some(true) && !was_moving {
             t.walk_from = Some(now);
             t.walk_end = None;
@@ -657,7 +674,7 @@ impl Presence {
         let st = &mut *st;
         if let Some(b) = beacon.map(norm_beacon).filter(|s| !s.is_empty()) {
             let t = st.beacons.get_mut(&b)?;
-            return Self::resolve_beacon(t, &st.floors, &st.marks, now).0;
+            return Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now).0;
         }
         let latest_key = st
             .beacons
@@ -666,7 +683,7 @@ impl Presence {
             .max_by_key(|(_, ts)| *ts)
             .map(|(k, _)| k)?;
         let t = st.beacons.get_mut(&latest_key)?;
-        Self::resolve_beacon(t, &st.floors, &st.marks, now).0
+        Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now).0
     }
 
     pub fn room_for(&self, beacon: Option<&str>) -> Option<String> {
@@ -692,7 +709,7 @@ impl Presence {
 
         let (room, scanners, person, motion) = match target_key.as_ref().and_then(|k| st.beacons.get_mut(k).map(|t| (k.clone(), t))) {
             Some((k, t)) => {
-                let (rm, _, _) = Self::resolve_beacon(t, &st.floors, &st.marks, now);
+                let (rm, _, _) = Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now);
                 let sc: serde_json::Map<String, Value> = t
                     .rooms
                     .iter()
@@ -741,7 +758,7 @@ impl Presence {
         for k in keys {
             let person = st.names.get(&k).cloned();
             let Some(t) = st.beacons.get_mut(&k) else { continue };
-            let room = Self::resolve_beacon(t, &st.floors, &st.marks, now).0;
+            let room = Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now).0;
             let heard: HashMap<String, f64> = t
                 .rooms
                 .iter()
@@ -824,7 +841,7 @@ impl Presence {
         let mut out = HashMap::new();
         for k in keys {
             if let Some(t) = st.beacons.get_mut(&k) {
-                if let Some(rm) = Self::resolve_beacon(t, &st.floors, &st.marks, now).0 {
+                if let Some(rm) = Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now).0 {
                     let label = st.names.get(&k).cloned().unwrap_or_else(|| k.clone());
                     out.insert(label, rm);
                 }
@@ -839,7 +856,7 @@ impl Presence {
         let mut others = Vec::new();
         for k in keys {
             if let Some(t) = st.beacons.get_mut(&k) {
-                if Self::resolve_beacon(t, &st.floors, &st.marks, now).0.as_deref() == Some(target_room) {
+                if Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now).0.as_deref() == Some(target_room) {
                     others.push(st.names.get(&k).cloned().unwrap_or_else(|| k.clone()));
                 }
             }
@@ -852,6 +869,7 @@ impl Presence {
         st: &mut BeaconTracker,
         floors: &Floors,
         marks: &Marks,
+        scanners: &HashMap<String, ScannerStat>,
         now: Instant,
     ) -> (Option<String>, bool, HashMap<String, f64>) {
         let prev = st.current.clone();
@@ -933,7 +951,10 @@ impl Presence {
         // Metres climbed since entering the current room. Stairs count even
         // once the phone is still: its last report may be the one with them.
         let climbed = st.climbed().filter(|_| cur_floor.is_some() && (moving || took_stairs));
+        // The phone says it hasn't moved. It can be wrong (see [STILL_DB]).
+        let still = st.motion.is_some() && !moving && !took_stairs;
         let reachable = |room: &str| match (climbed, cur_floor, floor_of(room)) {
+            (_, Some(cf), Some(rf)) if still => rf.id == cf.id,
             (Some(d), Some(cf), Some(rf)) if !a_flight(d) => rf.id == cf.id,
             (Some(d), Some(cf), Some(rf)) => {
                 rf.id != cf.id
@@ -955,7 +976,14 @@ impl Presence {
             .iter()
             .find(|f| reachable(&f.room))
             .filter(|_| loud.as_ref().is_none_or(|(room, _)| fit(room).is_some()));
-        let best_room = closest.map(|f| f.room.clone()).or_else(|| loud.as_ref().map(|(room, _)| room.clone()));
+        // After the stairs, the only room with a scanner that they can lead to
+        // is where the phone is, whether or not it has been heard there yet.
+        let only_one = || {
+            let mut there = scanners.keys().filter(|room| took_stairs && floor_of(room).is_some() && reachable(room));
+            there.next().cloned().filter(|_| there.next().is_none())
+        };
+        let best_room =
+            closest.map(|f| f.room.clone()).or_else(|| loud.as_ref().map(|(room, _)| room.clone())).or_else(only_one);
         let Some(best_room) = best_room else {
             // Nightstand rule: stay in the last room entered until another room
             // hears this phone or Home Assistant / Wi-Fi marks them away.
@@ -963,15 +991,25 @@ impl Presence {
             return (st.current.clone(), st.current != prev, fresh);
         };
 
-        // Motion gate: a phone that says it is still keeps its room.
-        if st.current.is_some() && st.motion.is_some() && !moving && !took_stairs {
+        // A phone that has been still for long keeps its room. So does one whose
+        // own room can't hear it right now, as a nightstand can be a bad spot.
+        // Only the override gets past that.
+        let sure = st.still_since.is_some_and(|t| now.saturating_duration_since(t) >= STILL_SURE);
+        let unheard = |cur: &str| !candidates.keys().any(|r| same_room(r, cur));
+        if still && st.current.as_deref().is_some_and(|cur| sure || unheard(cur)) {
             st.pending = None;
             return (st.current.clone(), st.current != prev, fresh);
         }
 
-        let (margin, hold) = if st.unsure { (UNSURE_DB, UNSURE_FOR) } else { (HYSTERESIS_DB, HOLD_FOR) };
+        let (margin, hold) = match (st.unsure, still) {
+            (true, _) => (UNSURE_DB, UNSURE_FOR),
+            (_, true) => (STILL_DB, STILL_FOR),
+            _ => (HYSTERESIS_DB, HOLD_FOR),
+        };
         st.why = if took_stairs {
             "stairs"
+        } else if still {
+            "clearly ahead for a while, phone says still"
         } else if closest.is_some() {
             "closest match"
         } else if st.unsure {
@@ -1580,28 +1618,115 @@ mod tests {
         assert_eq!(p.people_at(at(23))["people"].as_array().unwrap().len(), 1);
     }
 
+    /// Reports from both rooms every second for `secs`, and the room after that.
+    fn hear_both(p: &Presence, b: &str, cur: (&str, f64), other: (&str, f64), from: Instant, secs: u64) -> Option<String> {
+        let mut room = None;
+        for s in 0..=secs {
+            p.record_at(b, cur.0, cur.1, 0.0, from + Duration::from_secs(s));
+            room = p.record_at(b, other.0, other.1, 0.0, from + Duration::from_secs(s)).room;
+        }
+        room
+    }
+
     #[test]
-    fn still_phone_keeps_its_room_even_when_another_scanner_is_louder() {
+    fn a_still_phone_keeps_its_room_on_a_small_or_short_lead() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let b = "1111-2222";
+        p.record_at(b, "Master Bedroom", -70.0, 0.0, t0);
+        assert!(p.set_motion_at(b, Some(false), None, t0));
+        let (cur, at) = (("Master Bedroom", -70.0), |s| t0 + Duration::from_secs(s));
+        // 7 dB is within what a phone on a table swings by, however long it lasts.
+        assert_eq!(hear_both(&p, b, cur, ("Loft", -63.0), t0, 200).as_deref(), Some("Master Bedroom"));
+        assert_eq!(p.people_at(at(200))["people"][0]["motion"]["state"], "still");
+        // 10 dB, but not for long, twice.
+        for from in [201, 241] {
+            assert_eq!(hear_both(&p, b, cur, ("Loft", -60.0), at(from), 12).as_deref(), Some("Master Bedroom"));
+            assert_eq!(hear_both(&p, b, cur, ("Loft", -80.0), at(from + 13), 20).as_deref(), Some("Master Bedroom"));
+        }
+    }
+
+    #[test]
+    fn a_phone_that_missed_the_steps_next_door_still_gets_there() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        house(&p);
+        let b = "1111-2222";
+        p.record_at(b, "Loft", -60.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), Some(0.0), t0);
+        let next_door = hear_both(&p, b, ("Loft", -80.0), ("Master Bedroom", -68.0), t0 + Duration::from_secs(60), 30);
+        assert_eq!(next_door.as_deref(), Some("Master Bedroom"));
+        // The room below comes through the floor just as loud: that takes stairs.
+        let below = hear_both(&p, b, ("Master Bedroom", -80.0), ("Family Room", -70.0), t0 + Duration::from_secs(120), 120);
+        assert_eq!(below.as_deref(), Some("Master Bedroom"));
+    }
+
+    #[test]
+    fn five_minutes_of_still_is_believed_until_the_next_steps() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        let b = "1111-2222";
+        p.record_at(b, "Loft", -70.0, 0.0, t0);
+        // "Still" said again doesn't start the five minutes over.
+        p.set_motion_at(b, Some(false), None, t0);
+        p.set_motion_at(b, Some(false), None, at(200));
+        let (cur, other) = (("Loft", -70.0), ("Master Bedroom", -60.0));
+        assert_eq!(hear_both(&p, b, cur, other, at(301), 120).as_deref(), Some("Loft"));
+        p.set_motion_at(b, Some(true), None, at(430));
+        assert_eq!(hear_both(&p, b, cur, other, at(431), 5).as_deref(), Some("Master Bedroom"));
+    }
+
+    #[test]
+    fn stairs_change_the_room_before_a_scanner_there_hears_the_phone() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        p.set_floors(parse_room_floors("View Room=2,Master Bedroom=2,Family Room=1,Kitchen=1,Office=0").unwrap());
+        // Every scanner has heard someone at some time. The Kitchen has none.
+        for room in ["Master Bedroom", "Family Room", "Office"] {
+            p.record_at("9999-9999", room, -60.0, 0.0, t0);
+        }
+        let b = "1111-2222";
+        p.record_at(b, "View Room", -60.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), None, t0);
+        let climbed = |s, m| {
+            p.set_motion_at(b, Some(true), Some(m), at(s));
+            p.recheck_at(b, at(s)).unwrap().room
+        };
+        assert_eq!(climbed(400, -1.5).as_deref(), Some("View Room"));
+        assert_eq!(climbed(402, -2.0).as_deref(), Some("Family Room"));
+        assert_eq!(climbed(420, -4.8).as_deref(), Some("Office"));
+        // Two rooms upstairs: that takes a scanner to tell.
+        p.set_motion_at(b, Some(false), Some(-5.6), at(450));
+        assert_eq!(climbed(600, 5.6).as_deref(), Some("Office"));
+        assert_eq!(p.record_at(b, "Master Bedroom", -80.0, 0.0, at(601)).room.as_deref(), Some("Master Bedroom"));
+    }
+
+    #[test]
+    fn a_still_phone_nobody_hears_well_stays_in_its_room() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        house(&p);
+        let b = "1111-2222";
+        p.record_at(b, "Master Bedroom", -80.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), None, t0);
+        // On the nightstand its own scanner doesn't hear it; the next one barely.
+        for s in 40..280 {
+            let u = p.record_at(b, "Loft", -86.0, 0.0, t0 + Duration::from_secs(s));
+            assert_eq!(u.room.as_deref(), Some("Master Bedroom"), "{s} s");
+        }
+    }
+
+    #[test]
+    fn a_phone_without_step_permission_goes_by_signal_alone() {
         let p = Presence::new_for_test();
         let t0 = Instant::now();
         let b = "1111-2222";
         p.record_at(b, "Family Room", -60.0, 0.0, t0);
-        assert!(p.set_motion_at(b, Some(false), None, t0));
-        // Loft is 10 dB louder for a long time, but the phone is sitting still.
-        for s in 1..20 {
-            let u = p.record_at(b, "Loft", -50.0, 0.0, t0 + Duration::from_secs(s));
-            p.record_at(b, "Family Room", -60.0, 0.0, t0 + Duration::from_secs(s));
-            assert_eq!(u.room.as_deref(), Some("Family Room"));
-        }
-        // Even when Family Room stops hearing it (until the override, 20 s on).
-        let u = p.record_at(b, "Loft", -50.0, 0.0, t0 + Duration::from_secs(60));
-        assert_eq!(u.room.as_deref(), Some("Family Room"));
-        assert_eq!(p.people_at(t0 + Duration::from_secs(60))["people"][0]["motion"]["state"], "still");
-        // The phone lost its step sensor permission: plain signal strength again.
-        assert!(p.set_motion_at(b, None, None, t0 + Duration::from_secs(61)));
-        p.record_at(b, "Loft", -50.0, 0.0, t0 + Duration::from_secs(62));
-        let u = p.record_at(b, "Loft", -50.0, 0.0, t0 + Duration::from_secs(65));
-        assert_eq!(u.room.as_deref(), Some("Loft"));
+        p.set_motion_at(b, Some(false), None, t0);
+        assert!(p.set_motion_at(b, None, None, t0 + Duration::from_secs(1)));
+        assert_eq!(hear_both(&p, b, ("Family Room", -60.0), ("Loft", -50.0), t0 + Duration::from_secs(2), 5).as_deref(), Some("Loft"));
     }
 
     #[test]

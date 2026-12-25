@@ -432,8 +432,8 @@ class BleBeaconService : Service() {
     /**
      * How often to broadcast. The scanners share their radio with Wi-Fi and
      * listen a quarter of the time, so at one a second (low power) they catch
-     * a phone only every several seconds. That is plenty while it is still,
-     * when its room can't change; while walking, ten a second (low latency)
+     * a phone only every several seconds. That is enough while it is still,
+     * when its room takes longer to change; while walking, ten a second (low latency)
      * lets them hear every second. Balanced is four a second. TX power is the
      * same in all of them, so signal strengths stay comparable. It is high, as
      * a scanner in the same room can otherwise hear the phone at -80 to -90 dBm,

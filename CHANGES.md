@@ -18,6 +18,16 @@ the rooms again.
   the walk right, even when fitted to that same walk.
 - The beacon is now sent at high power instead of medium.
 - A mark with fewer than 4 scanner reports isn't saved, and the page says so.
+- "Still" no longer locks the room. On that walk the phone counted 17 steps in
+  five minutes, and said "still" at 8 of the 11 taps. For 60 s after the last
+  step a room changes as if walking. Until 5 minutes of "still" without a break,
+  a room on the same floor needs 8 dB more for 15 s. After that the phone is
+  believed, and only stairs or a very clear lead (12 dB, as before) change it.
+- Stairs count without steps. The phone reads its air pressure all the time and
+  tells the server about a climb it sees, steps or not. The server changes the
+  room at once, about two thirds of the way along the flight, without waiting
+  for a scanner. When one room on the new floor has a scanner it is that one;
+  otherwise it is the one heard best.
 - Marking a room still changes nothing about where presence thinks you are. It
   is the answer to compare with when trying a room-picking rule on a recording.
 

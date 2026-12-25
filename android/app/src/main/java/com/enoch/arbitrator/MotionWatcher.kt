@@ -26,8 +26,9 @@ import kotlin.math.abs
 
 /**
  * Tells the room presence service (through Arbitrator) whether the person carrying this phone is walking, so the
- * room only changes while they are actually moving. A phone sitting still
- * between two scanners otherwise flips rooms on a few dB of noise.
+ * room changes quickly while they are and only on a clear lead while they
+ * aren't. A phone sitting still between two scanners otherwise flips rooms on
+ * a few dB of noise.
  *
  * Uses the step detector (each step, low latency) and the significant motion
  * sensor (a one-shot wake-up trigger that fires when someone starts moving).
@@ -39,10 +40,11 @@ import kotlin.math.abs
  * Phones with a barometer also report how far they have climbed since the walk
  * started ([StairTracker]), so the server knows whether the stairs were taken
  * and can rule out rooms on the wrong floor. While still, the barometer samples
- * once a second in the sensor hub with batched delivery, so it doesn't wake the
- * CPU. During a walk it is read live ([liveListener]): a batch can come up to a
- * minute late, and the room upstairs would wait for it;
- * an extra report goes out each time the climb changes by about a third of a storey.
+ * once a second in the sensor hub with batched delivery, which doesn't wake the
+ * CPU. A flight of stairs in there starts a walk too, as the step detector can
+ * miss one. During a walk it is read live ([liveListener]), so the room upstairs
+ * doesn't wait for a batch;
+ * an extra report goes out each time the climb changes by half a metre.
  *
  * While walking, a short partial wake lock keeps the CPU awake so step events
  * arrive in real time instead of in a batch after the walk. It is released as
@@ -82,9 +84,16 @@ class MotionWatcher(
     private val pressureListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             stairs.add(event.timestamp, event.values[0])
-            if (!moving) return
+            if (!moving) {
+                stairs.missedClimb()?.let { onMotion("stairs without steps", event.timestamp, it) }
+                return
+            }
             val climb = stairs.climbM() ?: return
-            if (abs(climb - (lastSentClimb ?: 0f)) >= CLIMB_REPORT_M) send(true, "climb", event.timestamp)
+            if (abs(climb - (lastSentClimb ?: 0f)) >= CLIMB_REPORT_M) {
+                // Still on the stairs, whether or not the steps are counted.
+                keepMoving()
+                send(true, "climb", event.timestamp)
+            }
         }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
@@ -176,16 +185,22 @@ class MotionWatcher(
         statusText = "Off"
     }
 
-    private fun onMotion(source: String, eventNs: Long) {
-        if (!running) return
-        val now = SystemClock.elapsedRealtime()
-        lastMotionMs = now
+    /** Count [STILL_AFTER_MS] from now, and stay awake for it. */
+    private fun keepMoving() {
+        lastMotionMs = SystemClock.elapsedRealtime()
         wakeLock?.let { runCatching { it.acquire(STILL_AFTER_MS + 5_000L) } }
+    }
+
+    /** [walkFromNs] is when the walk began, if that was before this event. */
+    private fun onMotion(source: String, eventNs: Long, walkFromNs: Long = eventNs) {
+        if (!running) return
+        keepMoving()
+        val now = lastMotionMs
         if (!moving) {
             moving = true
             statusText = "Moving"
             Log.i(TAG, "moving ($source)")
-            stairs.startWalk(eventNs)
+            stairs.startWalk(walkFromNs)
             // Deliver the readings the hub batched while still: they hold the baseline.
             barometer?.let {
                 sensors?.flush(pressureListener)
@@ -254,10 +269,12 @@ class MotionWatcher(
         /** Repeat "moving" this often during a long walk (server forgets it after 150 s). */
         const val REPEAT_MOVING_MS = 60_000L
         /** Report again when the climb changes this much. A storey is about 3 m and
-         *  the server counts stairs from 1.8 m, so a flight sends two or three. */
-        const val CLIMB_REPORT_M = 0.9f
+         *  the server changes the room at about 1.8 m, so a flight sends five or six
+     *  and the room is at most half a metre behind. */
+        const val CLIMB_REPORT_M = 0.5f
         private const val BARO_PERIOD_US = 1_000_000
-        private const val BARO_BATCH_US = 60_000_000
+        /** How late a flight without steps is noticed at most, while the phone is awake. */
+        private const val BARO_BATCH_US = 2_000_000
         private const val LIVE_PERIOD_US = 250_000
 
         /** Live state for Settings: "Moving", "Still" or why it is off. */

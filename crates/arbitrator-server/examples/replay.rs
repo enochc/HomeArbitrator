@@ -73,6 +73,10 @@ fn main() -> anyhow::Result<()> {
             }
             "motion" => {
                 p.set_motion_at(&b, e["moving"].as_bool(), e["climb_m"].as_f64(), clock(t));
+                if let Some(room) = p.recheck_at(&b, clock(t)).filter(|u| u.changed).and_then(|u| u.room) {
+                    now.push((t, room));
+                    recheck.push((t + MIN_STAY.as_millis() as u64 + 50, b));
+                }
             }
             "room" => {
                 then.push((t, text("room")));
