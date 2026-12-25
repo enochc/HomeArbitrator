@@ -22,6 +22,7 @@
 //! Only phone names are saved (the `phones` table). Rooms and last heard
 //! times are memory only, and reset on restart.
 
+pub mod options;
 pub mod trace;
 pub mod tracker;
 
@@ -30,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arbitrator_api::{codes, PersonPresence, Presence, PresenceForget, PresenceMark, PresenceName, PresenceRoom, RoomChange, ScannerReading, ScannerStatus};
+use arbitrator_api::{codes, PersonPresence, Presence, PresenceForget, PresenceMark, PresenceName, PresenceRoom, RoomChange, ScannerLed, ScannerReading, ScannerStatus};
 use arbitrator_core::{home, phones};
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
@@ -43,7 +44,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use self::tracker::{floors_from_home, person_entity_id, PhoneWrite, Update};
-use crate::{bad_body, error, App};
+use crate::{bad_body, error, internal, App};
 
 /// Floors are read again from the database when a phone starts walking, at
 /// most this often, so a room or floor edit counts from the next walk.
@@ -59,6 +60,7 @@ const MAX_WATCH: Duration = Duration::from_secs(60);
 pub struct PresenceState {
     pub tracker: tracker::Presence,
     pub trace: trace::Trace,
+    pub options: options::ScannerOptions,
     floors_loaded: Mutex<Option<Instant>>,
     /// Held while one change is written to Home Assistant, so two changes
     /// can't interleave there.
@@ -69,9 +71,9 @@ pub struct PresenceState {
 }
 
 impl PresenceState {
-    pub fn new(entity_id: String, phones: Vec<phones::Phone>) -> Self {
+    pub fn new(entity_id: String, phones: Vec<phones::Phone>, options: options::ScannerOptions) -> Self {
         let entity_id = if entity_id.trim().is_empty() { "sensor.homevoice_room".to_string() } else { entity_id };
-        PresenceState { tracker: tracker::Presence::new(entity_id, phones), trace: Default::default(), floors_loaded: Mutex::new(None), ha_writes: Mutex::new(()), moves: watch::Sender::new(false) }
+        PresenceState { tracker: tracker::Presence::new(entity_id, phones), trace: Default::default(), options, floors_loaded: Mutex::new(None), ha_writes: Mutex::new(()), moves: watch::Sender::new(false) }
     }
 
     /// Answer every held `watch` request now, and any later one at once.
@@ -126,7 +128,11 @@ async fn save_names(app: &Arc<App>) {
 // ---------- What the app reads and corrects ----------
 
 pub async fn get_presence(State(app): State<Arc<App>>) -> Response {
-    Json(parse(&app.presence.tracker.people())).into_response()
+    let mut p = parse(&app.presence.tracker.people());
+    for s in &mut p.scanners {
+        s.led = app.presence.options.led(&s.room);
+    }
+    Json(p).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -222,6 +228,26 @@ pub async fn post_mark(State(app): State<Arc<App>>, body: Result<Json<PresenceMa
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// `POST /v1/presence/scanner {room, led}`: switch a scanner's light. It gets
+/// the news in the answer to its next report. Answers `204`, or `404` when no
+/// scanner in that room has a light to switch.
+pub async fn post_scanner(State(app): State<Arc<App>>, body: Result<Json<ScannerLed>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if app.presence.options.led(&req.room).is_none() {
+        return error(StatusCode::NOT_FOUND, codes::NOT_FOUND);
+    }
+    let (room, now) = (req.room.clone(), arbitrator_core::now());
+    if let Err(e) = app.db(move |c| options::save_led(c, &room, req.led, now)).await {
+        return internal(e);
+    }
+    app.presence.options.pick_led(&req.room, req.led);
+    tracing::info!(room = %req.room.trim(), led = req.led, "presence: scanner light switched");
+    StatusCode::NO_CONTENT.into_response()
+}
+
 /// `POST /v1/presence/forget {beacon}`: drop a stale phone and its saved
 /// name. Answers `204`.
 pub async fn post_forget(State(app): State<Arc<App>>, body: Result<Json<PresenceForget>, JsonRejection>) -> Response {
@@ -269,10 +295,14 @@ pub struct ScannerReport {
     /// Added to `rssi`, to even out scanners that hear louder or quieter.
     #[serde(default)]
     offset: f64,
+    /// Its own setting for its light, from a scanner that has one to switch.
+    #[serde(default)]
+    led: Option<bool>,
 }
 
-/// `POST /v1/presence/report {room, beacon, rssi, offset}`: a scanner in
-/// `room` heard a phone. Answers the phone's room as it stands now.
+/// `POST /v1/presence/report {room, beacon, rssi, offset, led}`: a scanner in
+/// `room` heard a phone. Answers the phone's room as it stands now, and `led`
+/// when the app picked whether that scanner's light blinks.
 pub async fn post_report(State(app): State<Arc<App>>, body: Result<Json<ScannerReport>, JsonRejection>) -> Response {
     let Json(req) = match body {
         Ok(b) => b,
@@ -286,14 +316,17 @@ pub async fn post_report(State(app): State<Arc<App>>, body: Result<Json<ScannerR
     let was = app.presence.tracker.announced_room(&req.beacon);
     let upd = app.presence.tracker.record_at(&req.beacon, room, req.rssi, req.offset, Instant::now());
     app.presence.trace.add(json!({ "e": "report", "beacon": upd.beacon, "room": room, "rssi": req.rssi, "offset": req.offset, "was": was }));
-    let resp = json!({
+    let led = app.presence.options.reported(room, req.led);
+    let mut resp = json!({
         "ok": true,
         "beacon": upd.beacon,
         "person": upd.person,
         "room": upd.room,
         "changed": upd.changed,
-        "scanners": upd.scanners,
     });
+    if let Some(on) = led {
+        resp["led"] = json!(on);
+    }
     if upd.changed {
         tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, why = %app.presence.tracker.why(&upd.beacon), "presence: room changed");
         trace_room(&app, &upd);
@@ -621,6 +654,7 @@ pub fn parse(v: &Value) -> Presence {
                     beacon: str_of(s, "beacon").unwrap_or_default(),
                     name: str_of(s, "person"),
                     rssi: s.get("rssi").and_then(Value::as_f64).unwrap_or(0.0),
+                    led: None,
                 })
             })
             .collect();

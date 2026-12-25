@@ -7,7 +7,19 @@ why. For the overall design and current state, see
 
 ## 2026-12-25: NanoC6 blue LED can be turned off
 
-Scanner firmware only: no change to the server, the app or how it scans.
+Scanner firmware, server and app. No change to how it scans, or to the
+database schema.
+
+- A room's settings (the pencil) say when its scanner last reported, or that
+  nothing was reported since the server started: the time is in memory only.
+  Opening them fetches presence once; nothing polls.
+- The scanner's blue light has a switch there, for scanners with this firmware.
+- The server never contacts a scanner, so it needs no address or token: the
+  pick goes out in the answer to the scanner's next report
+  (`presence/options.rs`, `POST /v1/presence/scanner`), and is saved by room
+  name in the `rules` table.
+- That answer no longer lists every scanner's reading, which no scanner used,
+  so there is less traffic than before.
 
 - `./nanoc6-config.sh <address> led=off` stops the blue LED blinking on that
   board, `led=on` brings it back. It is saved on the board and stays on by

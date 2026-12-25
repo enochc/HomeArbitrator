@@ -60,7 +60,7 @@ impl App {
             sync::ensure_source(&conn, c.id(), c.kind())?;
         }
         let phones = arbitrator_core::phones::list(&conn)?;
-        let presence = presence::PresenceState::new(voice.presence_entity.clone(), phones);
+        let presence = presence::PresenceState::new(voice.presence_entity.clone(), phones, presence::options::ScannerOptions::load(&conn)?);
         Ok(Arc::new(App {
             db: Arc::new(Mutex::new(conn)),
             connectors,
@@ -208,6 +208,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/presence/motion", post(presence::post_motion))
         .route("/v1/presence/away", post(presence::post_away))
         .route("/v1/presence/off", post(presence::post_off))
+        .route("/v1/presence/scanner", post(presence::post_scanner))
         .route("/v1/presence/mark", post(presence::post_mark))
         .merge(automations::routes())
         .merge(voice::routes())

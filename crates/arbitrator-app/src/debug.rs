@@ -396,6 +396,7 @@ mod tests {
                 beacon: "f2b1-4d14".into(),
                 name: Some("Enoch".into()),
                 rssi: -68.0,
+                led: None,
             }],
             changes: vec![],
         };
@@ -419,6 +420,7 @@ mod tests {
                 beacon: "f2b1-4d14".into(),
                 name: Some("Enoch".into()),
                 rssi: -70.5,
+                led: None,
             }],
             changes: vec![],
         };

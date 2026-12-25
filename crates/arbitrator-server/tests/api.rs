@@ -233,6 +233,36 @@ async fn facts_round_trip_and_have_a_limit() {
 }
 
 #[tokio::test]
+async fn a_scanners_light_is_switched_in_the_answer_to_its_report() {
+    let (r, _, _, token) = setup();
+    let post = |path: &str, v: serde_json::Value| r.clone().oneshot(json_req("POST", path, &token, v));
+    let report = |room: &str, led: Option<bool>| {
+        let mut v = serde_json::json!({ "room": room, "beacon": "1111-2222", "rssi": -55.0 });
+        if let Some(on) = led {
+            v["led"] = on.into();
+        }
+        post("/v1/presence/report", v)
+    };
+    let off = serde_json::json!({ "room": "Bedroom", "led": false });
+
+    // One that says nothing about a light has none to switch.
+    let rep: serde_json::Value = body(report("Bedroom", None).await.unwrap()).await;
+    assert!(rep.get("led").is_none());
+    assert_eq!(post("/v1/presence/scanner", off.clone()).await.unwrap().status(), StatusCode::NOT_FOUND);
+
+    let rep: serde_json::Value = body(report("Bedroom", Some(true)).await.unwrap()).await;
+    assert!(rep.get("led").is_none(), "nothing picked yet");
+    assert_eq!(post("/v1/presence/scanner", off).await.unwrap().status(), StatusCode::NO_CONTENT);
+    let p: arbitrator_api::Presence = body(r.clone().oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap()).await;
+    assert_eq!(p.scanners[0].led, Some(false));
+
+    // The scanner reads only the start of the answer.
+    let res = report("Bedroom", Some(true)).await.unwrap();
+    let text = String::from_utf8(axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap().to_vec()).unwrap();
+    assert!(text.find("\"led\":false").is_some_and(|at| at < 128), "{text}");
+}
+
+#[tokio::test]
 async fn scanners_place_phones_and_only_names_are_saved() {
     let (r, app, _, token) = setup();
     let post = |path: &str, v: serde_json::Value| r.clone().oneshot(json_req("POST", path, &token, v));

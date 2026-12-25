@@ -318,6 +318,9 @@ impl Screen {
                 known_room: self.home.as_ref().is_none_or(|h| view::match_room(h, &s.room).is_some()),
             }
         })));
+        if ui.get_room_menu_open() {
+            self.render_room_scanners(ui, ui.get_room_menu_room() as i64);
+        }
         ui.set_active_scanners_count(p.map(debug::active_scanners).unwrap_or(0) as i32);
         ui.set_changes(model(p.into_iter().flat_map(|p| &p.changes).map(|c| ChangeItem {
             ago_s: c.ago_s.min(i32::MAX as u64) as i32,
@@ -761,6 +764,18 @@ impl Screen {
     }
 
     /// Fill the room menu: name and the house's floors.
+    /// The room menu's scanner rows: when each last reported, and its light.
+    fn render_room_scanners(&self, ui: &AppWindow, room: i64) {
+        let found = self.home.as_ref().zip(self.presence.as_ref()).map(|(h, p)| view::room_scanners(h, p, room));
+        ui.set_room_menu_scanners_known(found.is_some() && self.presence_note.is_empty());
+        ui.set_room_menu_scanners(model(found.into_iter().flatten().map(|s| RoomScannerItem {
+            name: s.room.as_str().into(),
+            ago_s: s.last_report_s.min(i32::MAX as u64) as i32,
+            has_light: s.led.is_some(),
+            light_on: s.led.unwrap_or(false),
+        })));
+    }
+
     pub fn open_room_menu(&self, ui: &AppWindow, room: i64) {
         let Some(r) = self.home.as_ref().and_then(|h| h.rooms.iter().find(|r| r.id == room)) else {
             ui.set_room_menu_open(false);
@@ -789,6 +804,7 @@ impl Screen {
             view::merge_choices(home, room).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
         ));
         self.render_room_rule(ui, room);
+        self.render_room_scanners(ui, room);
         ui.set_room_menu_open(true);
     }
 
@@ -1716,6 +1732,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
             screen.borrow().open_room_menu(&ui, id as i64);
             // For its "Lights follow people" switches.
             worker.send(Command::LoadAutomations);
+            // For when its scanner last reported, once as it opens.
+            worker.send(Command::Presence);
         }
     });
     ui.on_rename_room({
@@ -1800,6 +1818,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.on_set_presence_room({
         let worker = worker.clone();
         move |beacon, room| worker.send(Command::SetPresenceRoom { beacon: beacon.to_string(), room: room.to_string() })
+    });
+    ui.on_set_scanner_light({
+        let worker = worker.clone();
+        move |room, on| worker.send(Command::SetScannerLed { room: room.to_string(), on })
     });
     ui.on_mark_presence({
         let worker = worker.clone();

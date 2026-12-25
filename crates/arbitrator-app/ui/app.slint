@@ -4,9 +4,9 @@ import { ExchangeItem, VoicePanel } from "voice.slint";
 import { Icons, VectorIcon } from "icons.slint";
 import { AskLine, BottomNav, MorePage, Page, PageHeader, RoomsList, Sidebar } from "nav.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
+import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, ScannerItem, RoomScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, ScannerItem, ScannerStatusItem }
+export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, ScannerItem, RoomScannerItem, ScannerStatusItem }
 
 // Two devices that look like one (view.rs DupView).
 struct LookAlikeItem {
@@ -243,6 +243,54 @@ component ScannerStatusRow inherits Rectangle {
             color: Theme.active;
             font-size: 13px;
             wrap: word-wrap;
+        }
+    }
+}
+
+// A room's scanner in the room menu: when it last reported, and its light.
+component ScannerRow inherits HorizontalLayout {
+    in property <RoomScannerItem> scanner;
+    in property <bool> named;
+    // Whether it has reported since the server started.
+    in property <bool> heard;
+    in property <bool> busy;
+    callback set-light(bool);
+    spacing: 10px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.named ? @tr("Room scanner: {}", root.scanner.name) : @tr("Room scanner");
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.heard
+                ? @tr("Last reported {}. It reports only while it hears a phone.", Labels.ago(root.scanner.ago-s))
+                : @tr("Nothing reported here since the server started. A scanner reports only while it hears a phone.");
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    if root.scanner.has-light: Text {
+        text: @tr("Blue light");
+        color: Theme.text-secondary;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    if root.scanner.has-light: VerticalLayout {
+        alignment: center;
+        ToggleSwitch {
+            label: @tr("Blue light on the room scanner");
+            checked: root.scanner.light-on;
+            controlled: true;
+            enabled: !root.busy;
+            active-color: Theme.accent;
+            toggled(on) => { root.set-light(on); }
         }
     }
 }
@@ -1447,6 +1495,10 @@ export component AppWindow inherits Window {
     in property <bool> room-menu-follow-any;
     in property <[RuleLightItem]> room-menu-lights;
     in-out property <string> room-menu-merge-name;
+    // The room's scanners that reported since the server started, and whether
+    // the server could be asked.
+    in property <[RoomScannerItem]> room-menu-scanners;
+    in property <bool> room-menu-scanners-known;
     // Stairs height editor in the room menu: the floor whose stairs up are
     // being set (0 while closed), and the barometer measure on phones.
     in-out property <int> height-floor;
@@ -1597,6 +1649,8 @@ export component AppWindow inherits Window {
     callback poll-presence-now();
     callback clear-debug-log();
     callback mark-presence(string);
+    // Switch a scanner's light, by the scanner's room name.
+    callback set-scanner-light(string, bool);
     callback set-poll-interval(int);
     callback set-debug-filter(string);
     callback prefs-changed();
@@ -2419,6 +2473,19 @@ export component AppWindow inherits Window {
                                 active-color: Theme.accent;
                                 toggled(on) => { root.set-light-follows(l.device, on); }
                             }
+                        }
+                    }
+                    if root.height-floor == 0 && root.room-menu-scanners-known: VerticalLayout {
+                        spacing: 8px;
+                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                        if root.room-menu-scanners.length == 0: ScannerRow { }
+                        for sc in root.room-menu-scanners: ScannerRow {
+                            scanner: sc;
+                            // Two scanners can share a room under different names.
+                            named: root.room-menu-scanners.length > 1;
+                            heard: true;
+                            busy: root.busy;
+                            set-light(on) => { root.set-scanner-light(sc.name, on); }
                         }
                     }
                     Rectangle { height: 1px; background: Theme.border-subtle; }

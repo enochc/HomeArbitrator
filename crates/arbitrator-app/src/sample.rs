@@ -263,10 +263,10 @@ pub fn presence() -> Presence {
             },
         ],
         scanners: vec![
-            ScannerStatus { room: "Bedroom".into(), last_report_s: 140, reports: 3120, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), rssi: -91.0 },
-            ScannerStatus { room: "Kitchen".into(), last_report_s: 4, reports: 845, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), rssi: -79.0 },
-            ScannerStatus { room: "Living Room".into(), last_report_s: 2, reports: 2210, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), rssi: -58.0 },
-            ScannerStatus { room: "Office".into(), last_report_s: 9, reports: 12, beacon: "9c0d-1e2f".into(), name: None, rssi: -66.0 },
+            ScannerStatus { room: "Bedroom".into(), last_report_s: 140, reports: 3120, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), rssi: -91.0, led: Some(false) },
+            ScannerStatus { room: "Kitchen".into(), last_report_s: 4, reports: 845, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), rssi: -79.0, led: None },
+            ScannerStatus { room: "Living Room".into(), last_report_s: 2, reports: 2210, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), rssi: -58.0, led: Some(true) },
+            ScannerStatus { room: "Office".into(), last_report_s: 9, reports: 12, beacon: "9c0d-1e2f".into(), name: None, rssi: -66.0, led: Some(true) },
         ],
         changes: vec![
             RoomChange { ago_s: 75, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), from: Some("Kitchen".into()), to: Some("Living Room".into()) },

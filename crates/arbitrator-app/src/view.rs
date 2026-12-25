@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use arbitrator_api::{
     ActionRequest, AutomationAction, AutomationCondition, AutomationSpec, AutomationTrigger, Device, Duplicate, Entity,
-    HaPerson, Home, PersonPresence, Presence, RoomRule,
+    HaPerson, Home, PersonPresence, Presence, RoomRule, ScannerStatus,
 };
 use serde_json::Value;
 
@@ -1073,6 +1073,11 @@ pub fn room_mates(home: &Home, device: i64) -> Vec<(i64, String)> {
 /// The Arbitrator room a scanner's room name means, by name or alias.
 pub fn match_room(home: &Home, name: &str) -> Option<i64> {
     home.room_named(name).map(|r| r.id)
+}
+
+/// The scanners reporting for `room`, under its name or an alias.
+pub fn room_scanners<'a>(home: &Home, p: &'a Presence, room: i64) -> Vec<&'a ScannerStatus> {
+    p.scanners.iter().filter(|s| match_room(home, &s.room) == Some(room)).collect()
 }
 
 /// Scanner rows in an order that never depends on their readings, so a row

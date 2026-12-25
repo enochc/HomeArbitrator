@@ -20,7 +20,7 @@ boot, and it runs from any USB port.
 - Keeps its room, MeatHandler address, token, RSSI offset and Wi-Fi in flash. Change any of
   them over Wi-Fi with `nanoc6-config.sh`; no cable or reflash. `nanoc6.env` only sets the defaults.
 - The blue LED blinks on each report it sends. Turn it off per scanner in the Arbitrator app
-  (Settings, Room scanners), for example in a bedroom. The choice comes back in the server's
+  (the room's pencil menu), for example in a bedroom. The choice comes back in the server's
   answer to each report. `led=off` below sets the board's own default, used when nothing was
   chosen in the app. After a restart the LED stays dark until the server has answered once.
 - Reboots itself if the radio hears nothing at all for 5 minutes, or if the BLE stack stops.

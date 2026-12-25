@@ -137,6 +137,15 @@ export struct ScannerStatusItem {
     known-room: bool,
 }
 
+// One scanner in the room menu.
+export struct RoomScannerItem {
+    name: string,
+    // Seconds since its last report.
+    ago-s: int,
+    has-light: bool,
+    light-on: bool,
+}
+
 // Someone moved rooms; `to` is empty when they left home.
 export struct ChangeItem {
     ago-s: int,

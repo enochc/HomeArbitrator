@@ -7,7 +7,7 @@ use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
     ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Device,
     DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceMark, PresenceName,
-    PresenceRoom, Room, RoomLightsReply, RoomPatch, RoomRulePatch,
+    PresenceRoom, Room, RoomLightsReply, RoomPatch, RoomRulePatch, ScannerLed,
 };
 
 /// Why a request failed. `code` values are the server's machine codes
@@ -156,6 +156,12 @@ impl Client {
     /// `POST /v1/presence/mark`: "I just walked in here", for the server's log.
     pub fn mark_presence(&self, room: &str) -> Result<(), ClientError> {
         self.send("POST", "/v1/presence/mark", &PresenceMark { room: room.into() })?;
+        Ok(())
+    }
+
+    /// `POST /v1/presence/scanner`: switch a room scanner's light.
+    pub fn set_scanner_led(&self, room: &str, led: bool) -> Result<(), ClientError> {
+        self.send("POST", "/v1/presence/scanner", &ScannerLed { room: room.into(), led })?;
         Ok(())
     }
 

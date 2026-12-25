@@ -419,6 +419,18 @@ pub struct ScannerStatus {
     pub name: Option<String>,
     #[serde(default)]
     pub rssi: f64,
+    /// Whether its light blinks as it reports. Left out for a scanner whose
+    /// light can't be switched from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub led: Option<bool>,
+}
+
+/// `POST /v1/presence/scanner`: switch a scanner's light. `room` is the
+/// scanner's room name. It follows with its next report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScannerLed {
+    pub room: String,
+    pub led: bool,
 }
 
 /// Someone moved rooms (`to` is `None` when they left home).

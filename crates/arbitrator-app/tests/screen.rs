@@ -345,3 +345,26 @@ fn all_rooms_is_one_tap_away() {
     tap(&ui, 60.0, 790.0);
     assert!(ui.get_all_rooms());
 }
+
+#[test]
+fn a_rooms_settings_say_when_its_scanner_reported() {
+    let (ui, mut screen) = phone();
+    let shown = |ui: &AppWindow| ui.get_room_menu_scanners().iter().map(|s| (s.name.to_string(), s.ago_s, s.has_light, s.light_on)).collect::<Vec<_>>();
+    let home = sample::home();
+    let room = |name: &str| home.rooms.iter().find(|r| r.name == name).unwrap().id;
+
+    screen.open_room_menu(&ui, room("Bedroom"));
+    assert_eq!(shown(&ui), [("Bedroom".to_string(), 140, true, false)]);
+    // One without a light to switch still says when it reported.
+    screen.open_room_menu(&ui, room("Kitchen"));
+    assert_eq!(shown(&ui), [("Kitchen".to_string(), 4, false, false)]);
+
+    // A newer reading reaches the open menu.
+    screen.presence.as_mut().unwrap().scanners.retain(|s| s.room != "Kitchen");
+    screen.render(&ui);
+    assert!(shown(&ui).is_empty() && ui.get_room_menu_scanners_known());
+    // Without an answer from the server, nothing is claimed.
+    screen.presence = None;
+    screen.render(&ui);
+    assert!(!ui.get_room_menu_scanners_known());
+}
