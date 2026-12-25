@@ -92,6 +92,17 @@ fn main() {
     shot(&window, &ui, 400, 820, &dir.join("colors-phone.png"));
     window.dispatch_event(WindowEvent::PointerPressed { position, button });
     window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    // A room with one light, and that light not answering.
+    screen.room = Some(1);
+    screen.render(&ui);
+    shot(&window, &ui, 400, 820, &dir.join("one-light-phone.png"));
+    let mut gone = sample::home();
+    gone.devices.iter_mut().find(|d| d.id == 1).unwrap().entities[0].state.as_mut().unwrap().value = "unavailable".into();
+    let mut gone = Screen { home: Some(gone), room: Some(1), ..Default::default() };
+    gone.render(&ui);
+    shot(&window, &ui, 400, 820, &dir.join("light-gone-phone.png"));
+    screen.room = Some(2);
+    screen.render(&ui);
     // A phone on its side.
     shot(&window, &ui, 820, 380, &dir.join("short.png"));
     ui.set_all_rooms(true);

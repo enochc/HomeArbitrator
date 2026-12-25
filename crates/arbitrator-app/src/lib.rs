@@ -30,7 +30,7 @@ use prefs::Prefs;
 use secrets::Login;
 use speech::{Listener, Speaker, SpeechEvent, VoiceChoice};
 use voice::Exchange;
-use worker::{Command, Event, Worker};
+use worker::{Command, Event, Target, Worker};
 
 slint::include_modules!();
 
@@ -137,10 +137,10 @@ pub struct Screen {
     pub automations_note: String,
     /// Editor wizard backing state.
     pub draft: AutomationDraft,
-    /// Devices with an action on its way, and how many.
-    pub acting: std::collections::HashMap<i64, u32>,
-    /// What each acting device was last asked, shown until it is done.
-    pub asked: std::collections::HashMap<i64, ActionRequest>,
+    /// Devices, and rooms' lights, with an action on its way, and how many.
+    pub acting: std::collections::HashMap<Target, u32>,
+    /// What each of those was last asked, shown until it is done.
+    pub asked: std::collections::HashMap<Target, ActionRequest>,
     /// The number of each device's last finished action, while a home asked
     /// for before it may still arrive.
     pub acted: std::collections::HashMap<i64, u64>,
@@ -267,6 +267,7 @@ impl Screen {
                             people: people.into(),
                             people_n,
                             me: my_room_id == Some(r.id),
+                            light: self.room_light_item(r.id),
                         }
                     })),
                 })));
@@ -360,6 +361,7 @@ impl Screen {
         ui.set_room_id(room as i32);
         let title = floors.iter().flat_map(|f| &f.rooms).find(|r| r.id == room).map(|r| r.name.clone()).unwrap_or_default();
         ui.set_room_title(title.into());
+        ui.set_room_light(self.room_light_item(room));
         let tiles = view::tiles(home, room).into_iter().map(|t| self.device_item(t)).collect();
         // In place, so a tile keeps what it is doing (a finger holding its
         // dim button) across a refresh.
@@ -835,22 +837,58 @@ impl Screen {
             label: r.label.into(),
             first: r.first,
         })));
-        ui.set_menu_busy(self.acting.contains_key(&device));
+        ui.set_menu_busy(self.is_acting(device));
         ui.set_menu_open(true);
+    }
+
+    /// The room whose main switch works this device's light.
+    fn room_of_light(&self, device: i64) -> Option<i64> {
+        self.home.as_ref().and_then(|h| view::room_of_light(h, device))
+    }
+
+    /// Whether an action is on its way for a device, by itself or as one of
+    /// its room's lights.
+    fn is_acting(&self, device: i64) -> bool {
+        self.acting.contains_key(&Target::Device(device))
+            || self.room_of_light(device).is_some_and(|r| self.acting.contains_key(&Target::Room(r)))
+    }
+
+    /// What a device was last asked, by itself or as one of its room's lights.
+    fn asked_of(&self, device: i64) -> Option<ActionRequest> {
+        self.asked.get(&Target::Device(device)).cloned().or_else(|| {
+            let room = self.room_of_light(device)?;
+            view::light_request(self.home.as_ref()?, room, device, self.asked.get(&Target::Room(room))?)
+        })
     }
 
     /// The device's tile with what it is doing right now.
     fn device_item(&self, mut t: view::Tile) -> DeviceItem {
-        if let Some(req) = self.asked.get(&t.id) {
-            t.ask(req);
+        if let Some(req) = self.asked_of(t.id) {
+            t.ask(&req);
         }
-        DeviceItem { busy: self.acting.contains_key(&t.id), ..device_item(&t) }
+        DeviceItem { busy: self.is_acting(t.id), ..device_item(&t) }
+    }
+
+    /// The room's main light switch, the same way.
+    fn room_light_item(&self, room: i64) -> RoomLightItem {
+        let light = self.home.as_ref().and_then(|h| view::room_light(h, room, |d| self.asked_of(d)));
+        let Some(l) = light else { return RoomLightItem::default() };
+        RoomLightItem {
+            shown: true,
+            lights: l.lights as i32,
+            on: l.on as i32,
+            level: l.level.unwrap_or(0),
+            has_level: l.level.is_some(),
+            can_dim: l.can_dim,
+            gone: l.unavailable,
+            busy: self.acting.contains_key(&Target::Room(room)),
+        }
     }
 
     fn show_controls(&self, ui: &AppWindow, d: &Device) {
         let mut rows = view::controls(d);
-        if let Some(req) = self.asked.get(&d.id) {
-            rows.iter_mut().for_each(|r| r.ask(req));
+        if let Some(req) = self.asked_of(d.id) {
+            rows.iter_mut().for_each(|r| r.ask(&req));
         }
         let rows = rows.into_iter().map(control_item).collect();
         if let Some(new) = update_rows(&ui.get_menu_controls(), rows, |a, b| (&a.entity, &a.action) == (&b.entity, &b.action)) {
@@ -868,31 +906,63 @@ impl Screen {
                 tiles.set_row_data(i, item);
             }
         }
-        if ui.get_menu_open() && ui.get_menu_device() as i64 == device {
-            self.show_controls(ui, d);
+        if ui.get_menu_device() as i64 == device {
+            ui.set_menu_busy(self.is_acting(device));
+            if ui.get_menu_open() {
+                self.show_controls(ui, d);
+            }
+        }
+    }
+
+    /// Draw one room's main light switch again, in the room and in the list.
+    fn show_room_light(&self, ui: &AppWindow, room: i64) {
+        let light = self.room_light_item(room);
+        for floor in ui.get_floors().iter() {
+            if let Some((i, row)) = floor.rooms.iter().enumerate().find(|(_, r)| r.id as i64 == room) {
+                if row.light != light {
+                    floor.rooms.set_row_data(i, RoomItem { light: light.clone(), ..row });
+                }
+            }
+        }
+        if ui.get_room_id() as i64 == room {
+            ui.set_room_light(light);
+        }
+    }
+
+    /// Draw everything an action on `target` shows on again.
+    fn show(&self, ui: &AppWindow, target: Target) {
+        let room = match target {
+            Target::Device(device) => {
+                self.show_device(ui, device);
+                self.room_of_light(device)
+            }
+            Target::Room(room) => {
+                let lights = self.home.iter().flat_map(|h| &h.rooms).filter(|r| r.id == room).flat_map(|r| &r.lights);
+                lights.for_each(|l| self.show_device(ui, l.device_id));
+                Some(room)
+            }
+        };
+        if let Some(room) = room {
+            self.show_room_light(ui, room);
         }
     }
 
     /// The person asked for this: show it at once.
-    pub fn ask(&mut self, ui: &AppWindow, device: i64, req: ActionRequest) {
-        self.asked.insert(device, req);
-        self.show_device(ui, device);
+    pub fn ask(&mut self, ui: &AppWindow, target: Target, req: ActionRequest) {
+        self.asked.insert(target, req);
+        self.show(ui, target);
     }
 
-    /// An action on `device` started or ended: lock or free its controls and
+    /// An action on `target` started or ended: lock or free its controls and
     /// nothing else.
-    pub fn set_acting(&mut self, ui: &AppWindow, device: i64, on: bool) {
-        let left = self.acting.entry(device).or_default();
+    pub fn set_acting(&mut self, ui: &AppWindow, target: Target, on: bool) {
+        let left = self.acting.entry(target).or_default();
         *left = if on { *left + 1 } else { left.saturating_sub(1) };
-        let busy = *left > 0;
-        if !busy {
-            self.acting.remove(&device);
-            self.asked.remove(&device);
+        if *left == 0 {
+            self.acting.remove(&target);
+            self.asked.remove(&target);
         }
-        self.show_device(ui, device);
-        if ui.get_menu_device() as i64 == device {
-            ui.set_menu_busy(busy);
-        }
+        self.show(ui, target);
     }
 
     /// A device as it is after action number `number`.
@@ -1557,11 +1627,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     let act = {
         let (ui, screen, worker) = (ui.as_weak(), screen.clone(), worker.clone());
-        move |device: i64, req: ActionRequest| {
+        move |target: Target, req: ActionRequest| {
             if let Some(ui) = ui.upgrade() {
-                screen.borrow_mut().ask(&ui, device, req.clone());
+                screen.borrow_mut().ask(&ui, target, req.clone());
             }
-            worker.send(Command::Action { device, req });
+            worker.send(Command::Action { target, req });
         }
     };
     ui.on_device_action({
@@ -1569,7 +1639,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
         move |device, entity, action, value| {
             let value = action_takes_value(&action).then_some(value as f64);
             let entity_id = (!entity.is_empty()).then(|| entity.to_string());
-            act(device as i64, ActionRequest { action: action.to_string(), value, entity_id, ..Default::default() });
+            act(Target::Device(device as i64), ActionRequest { action: action.to_string(), value, entity_id, ..Default::default() });
+        }
+    });
+    ui.on_room_lights({
+        let act = act.clone();
+        move |room, action, value| {
+            let value = action_takes_value(&action).then_some(value as f64);
+            act(Target::Room(room as i64), ActionRequest { action: action.to_string(), value, ..Default::default() });
         }
     });
     ui.on_device_control({
@@ -1577,7 +1654,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let value = action_takes_value(&action).then_some(value as f64);
             let entity_id = (!entity.is_empty()).then(|| entity.to_string());
             let option = (!option.is_empty()).then(|| option.to_string());
-            act(device as i64, ActionRequest { action: action.to_string(), value, entity_id, option, ..Default::default() });
+            act(Target::Device(device as i64), ActionRequest { action: action.to_string(), value, entity_id, option, ..Default::default() });
         }
     });
     ui.on_dismiss_error({
@@ -2357,11 +2434,11 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
                 clear_error(ui);
             }
         }
-        Event::DeviceBusy(device, busy) => {
+        Event::Acting(target, busy) => {
             if busy {
                 clear_error(ui);
             }
-            screen.set_acting(ui, device, busy);
+            screen.set_acting(ui, target, busy);
         }
         Event::Home(home, asked) => {
             screen.set_home(*home, asked);
@@ -2408,8 +2485,8 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
                 screen.render_presence(ui);
             }
         }
-        Event::Device(device, number) => {
-            screen.set_device(*device, number);
+        Event::Devices(devices, number) => {
+            devices.into_iter().for_each(|d| screen.set_device(d, number));
             screen.render(ui);
         }
         Event::Error { code, detail } => {

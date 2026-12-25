@@ -303,6 +303,8 @@ component ListCaption inherits Text {
 export component RoomsList inherits ScrollView {
     in property <[FloorItem]> floors;
     callback chosen(int);
+    // (room, action, value) for a room's lights.
+    callback lights(int, string, float);
     VerticalLayout {
         padding: Theme.gap;
         padding-top: 0px;
@@ -325,6 +327,7 @@ export component RoomsList inherits ScrollView {
                         selected: r.me;
                         border-radius: Theme.radius - 1px;
                         clicked => { root.chosen(r.id); }
+                        light-clicked => { root.lights(r.id, r.light.on > 0 ? "turn_off" : "turn_on", 0); }
                     }
                 }
             }

@@ -281,6 +281,11 @@ Home opens on the room you're in (matched by "Your name" in Settings), and on
 the list of all rooms when that isn't known. "All rooms" at the top left, the
 Home tab, or Back goes from a room to that list.
 
+A room with lights starts with its main light switch, which switches and dims
+them together (`POST /v1/rooms/{id}/lights`). Each room in the list has a bulb
+that does the same. The pencil at the top of a room says which lights count.
+Dimming takes the ones that are on, or all of them when none is.
+
 The "⋯" on a tile shows how the device is reached (for example "Home
 Assistant → Control4 → Philips"), lets you pick the route used first, and
 hides it. When two devices in a room look like one thing reached two ways, a

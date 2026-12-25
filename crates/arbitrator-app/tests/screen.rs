@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use arbitrator_app::{sample, AppWindow, Page, Screen};
+use arbitrator_app::{sample, worker::Target, AppWindow, Page, Screen};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent, WindowEventDispatchResult};
 use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
@@ -114,9 +114,9 @@ fn an_action_locks_only_its_own_device() {
     let busy = |ui: &AppWindow| ui.get_devices().iter().filter(|d| d.busy).map(|d| d.id).collect::<Vec<_>>();
     screen.open_menu(&ui, 3);
     // Two in a row: the first one ending doesn't free the device.
-    screen.set_acting(&ui, 3, true);
-    screen.set_acting(&ui, 3, true);
-    screen.set_acting(&ui, 3, false);
+    screen.set_acting(&ui, Target::Device(3), true);
+    screen.set_acting(&ui, Target::Device(3), true);
+    screen.set_acting(&ui, Target::Device(3), false);
     assert_eq!(busy(&ui), [3]);
     assert!(ui.get_menu_busy());
     // Still locked when the list is drawn again, or its menu opened again.
@@ -124,7 +124,7 @@ fn an_action_locks_only_its_own_device() {
     screen.open_menu(&ui, 4);
     assert_eq!(busy(&ui), [3]);
     assert!(!ui.get_menu_busy());
-    screen.set_acting(&ui, 3, false);
+    screen.set_acting(&ui, Target::Device(3), false);
     assert!(busy(&ui).is_empty());
 }
 
@@ -138,20 +138,80 @@ fn a_slider_stays_where_it_was_left() {
     });
     let lamp = |ui: &AppWindow| ui.get_devices().iter().find(|d| d.id == 3).unwrap();
     // The lamp's brightness, three quarters along.
-    tap(&ui, 252.0, 188.0);
+    tap(&ui, 252.0, 312.0);
     let (id, action, value) = asked.borrow_mut().take().unwrap();
     assert_eq!((id, action.as_str()), (3, "set_brightness"));
     assert!((70.0..80.0).contains(&value), "{value}");
 
     let req = |value: f64| arbitrator_api::ActionRequest { action: action.clone(), value: Some(value), ..Default::default() };
-    screen.ask(&ui, 3, req(75.0));
-    screen.set_acting(&ui, 3, true);
+    screen.ask(&ui, Target::Device(3), req(75.0));
+    screen.set_acting(&ui, Target::Device(3), true);
     assert_eq!((lamp(&ui).level, lamp(&ui).busy), (75, true));
     screen.render(&ui);
     assert_eq!(lamp(&ui).level, 75, "still, when everything is drawn again");
     // It failed: back to what the server says.
-    screen.set_acting(&ui, 3, false);
+    screen.set_acting(&ui, Target::Device(3), false);
     assert_eq!((lamp(&ui).level, lamp(&ui).busy), (50, false));
+}
+
+#[test]
+fn the_main_light_switches_the_rooms_lights_together() {
+    let (ui, mut screen) = phone();
+    let asked = Rc::new(std::cell::RefCell::new(None));
+    ui.on_room_lights({
+        let asked = asked.clone();
+        move |room, action, value| *asked.borrow_mut() = Some((room, action.to_string(), value))
+    });
+    let tile = |ui: &AppWindow, id: i32| ui.get_devices().iter().find(|d| d.id == id).unwrap();
+    let row = |ui: &AppWindow| ui.get_floors().iter().flat_map(|f| f.rooms.iter().collect::<Vec<_>>()).find(|r| r.id == 2).unwrap();
+    assert_eq!((ui.get_room_light().on, ui.get_room_light().lights, ui.get_room_light().level), (2, 2, 50));
+
+    // Anywhere on its top is the switch.
+    tap(&ui, 150.0, 146.0);
+    assert_eq!(asked.borrow_mut().take(), Some((2, "turn_off".to_string(), 0.0)));
+    let req = |action: &str, value: Option<f64>| arbitrator_api::ActionRequest { action: action.into(), value, ..Default::default() };
+    screen.ask(&ui, Target::Room(2), req("turn_off", None));
+    screen.set_acting(&ui, Target::Room(2), true);
+    // Off at once, here, on each light and in the list. The TV is left alone.
+    assert_eq!((ui.get_room_light().on, ui.get_room_light().busy, row(&ui).light.on), (0, true, 0));
+    assert_eq!([3, 12, 17].map(|id| (tile(&ui, id).on, tile(&ui, id).busy)), [(false, true), (false, true), (true, false)]);
+    settle();
+    tap(&ui, 150.0, 146.0);
+    assert!(asked.borrow().is_none(), "one at a time");
+
+    // The answer: one went off, the other didn't.
+    let mut lamp = screen.home.as_ref().unwrap().devices.iter().find(|d| d.id == 3).unwrap().clone();
+    lamp.entities[0].state.as_mut().unwrap().value = "off".into();
+    screen.set_device(lamp, 1);
+    screen.set_acting(&ui, Target::Room(2), false);
+    screen.render(&ui);
+    assert_eq!((ui.get_room_light().on, ui.get_room_light().busy, row(&ui).light.on), (1, false, 1));
+    assert_eq!([3, 12].map(|id| (tile(&ui, id).on, tile(&ui, id).busy)), [(false, false), (true, false)]);
+
+    // A tap on one light shows on the main switch too.
+    screen.ask(&ui, Target::Device(3), req("set_brightness", Some(80.0)));
+    assert_eq!((ui.get_room_light().on, ui.get_room_light().level), (2, 80));
+}
+
+#[test]
+fn a_room_in_the_list_has_its_own_light_button() {
+    let (ui, _screen) = phone();
+    let (asked, picked) = (Rc::new(std::cell::RefCell::new(None)), Rc::new(std::cell::Cell::new(0)));
+    ui.on_room_lights({
+        let asked = asked.clone();
+        move |room, action, _| *asked.borrow_mut() = Some((room, action.to_string()))
+    });
+    ui.on_select_room({
+        let picked = picked.clone();
+        move |id| picked.set(id)
+    });
+    ui.set_all_rooms(true);
+    settle();
+    // The bulb in the first row (the Bedroom, its fan's light on), then its name.
+    tap(&ui, 324.0, 130.0);
+    assert_eq!((asked.borrow_mut().take(), picked.get()), (Some((3, "turn_off".to_string())), 0));
+    tap(&ui, 100.0, 130.0);
+    assert_eq!((asked.borrow_mut().take(), picked.get()), (None, 3));
 }
 
 #[test]

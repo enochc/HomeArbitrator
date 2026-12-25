@@ -5,9 +5,31 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-25: A main light switch in every room
+
+App only. It needs the server change below: with an older server the switch
+doesn't show, and the rest works as before.
+
+- A room with lights starts with one big switch for all of them, with their
+  state ("2 of 3 on · 60%") and a dimmer when any of them dims. The whole top
+  of it is the switch. `RoomLightCard` in `widgets.slint`, `RoomLight` in
+  `view.rs`.
+- Each room in the phone's list of all rooms has a bulb that is lit while any
+  of its lights is on. A tap switches them.
+- Which lights count is the server's `Room.lights`: the per-light choice in the
+  room menu (the pencil), which was only for "Lights follow people" until now.
+- Turning off or on takes all of them. Dimming takes the ones that are on, or
+  all when none is, so turning the light down never turns another one on
+  (`light_request`).
+- Like a tile, the switch shows what was asked for right away, on the lights'
+  own tiles too, then what the server says. A light that didn't respond is
+  named in the error.
+- `worker.rs`: an action is for a `Target`, a device or a room's lights.
+  `Event::Device` became `Event::Devices`, and `DeviceBusy` became `Acting`.
+
 ## 2026-12-25: A room's lights as one
 
-Server and API. The app's button for it comes separately. No change to the
+Server and API. The app's switch for it is above. No change to the
 database schema.
 
 - `GET /v1/home` gives each room its `lights`: the ones "Lights follow people"
