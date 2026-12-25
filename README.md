@@ -46,8 +46,9 @@ BLE scanners ---HTTP------------+                    +--> Home Assistant ---> Co
   at home and away.
 - **The voice pipeline** runs in Arbitrator (`/v1/voice`). It answers clock,
   facts, weather and sun questions itself, matches plain "turn on the porch
-  light" phrases, tries Home Assistant's Assist when it is on, and only then
-  asks the model on the EVK, with a prompt and grammar built from the
+  light" phrases, asks Home Assistant's Assist when it is on and knows the
+  sentence (never its guesses, which can switch things), and only then asks
+  the model on the EVK, with a prompt and grammar built from the
   database, using Arbitrator's device names, aliases and rooms.
 - **Room presence**: the BLE scanners hear each phone's beacon and report it.
   Arbitrator works out the room and publishes per-person room sensors to Home

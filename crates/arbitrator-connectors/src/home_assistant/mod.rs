@@ -30,7 +30,7 @@ use futures_util::future::join_all;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use crate::{Connector, ConnectorError, LayoutSync, Push, PushSource};
+use crate::{Assistant, Connector, ConnectorError, LayoutSync, Push, PushSource, Understood};
 pub use map::{
     actions_for, build_discovery, entity_state, ignored_entities, repeatable, service_for, tidy_name, wanted_domain,
     DEFAULT_DOMAINS, DEFAULT_IGNORE_PLATFORMS,
@@ -39,6 +39,16 @@ pub use map::{
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the push connection may be silent before it is checked with a ping.
 const QUIET: Duration = Duration::from_secs(300);
+
+/// What Assist can be asked that changes nothing. Any other intent acts.
+const ANSWERS: [&str; 6] = [
+    "HassGetState",
+    "HassClimateGetTemperature",
+    "HassGetWeather",
+    "HassGetCurrentTime",
+    "HassGetCurrentDate",
+    "HassTimerStatus",
+];
 
 /// A Home Assistant service call without its target: domain, service, data.
 type Service = (String, &'static str, Value);
@@ -437,6 +447,48 @@ impl Connector for HomeAssistant {
 
     fn layout(&self) -> Option<&dyn LayoutSync> {
         self.cfg.write_layout.then_some(self as &dyn LayoutSync)
+    }
+
+    fn assistant(&self) -> Option<&dyn Assistant> {
+        Some(self)
+    }
+}
+
+/// Assist. When it doesn't know a sentence it picks the closest thing it does
+/// know and does that ("fuzzy matching", on since 2025 with no setting to turn
+/// it off): Home Assistant 2026.2 switches on the light called Office for "what
+/// is the capital of France in the office". This command, which Home Assistant's
+/// own developer tools use, says how a sentence was matched and runs nothing.
+#[async_trait]
+impl Assistant for HomeAssistant {
+    async fn understands(&self, sentence: &str) -> Result<Understood, ConnectorError> {
+        let msg = json!({
+            "type": "conversation/agent/homeassistant/debug",
+            "sentences": [sentence],
+            "language": "en",
+        });
+        let res = ws::within(TIMEOUT, self.command(msg, true)).await?;
+        let found = res.pointer("/results/0").ok_or_else(|| ConnectorError::Source("no result for the sentence".into()))?;
+        Ok(understood(found))
+    }
+}
+
+/// Reads one result of `conversation/agent/homeassistant/debug`: null, or
+/// `{"match": true, "fuzzy_match": false, "source": "builtin", "intent": {"name": "HassGetState"}, ...}`.
+fn understood(found: &Value) -> Understood {
+    let is = |key: &str, want: bool| found.get(key).and_then(Value::as_bool) == Some(want);
+    // A sentence that triggers an automation has no `fuzzy_match`.
+    if found["source"] == "trigger" && is("match", true) {
+        return Understood::Answers;
+    }
+    if !is("match", true) || !is("fuzzy_match", false) {
+        return Understood::No;
+    }
+    let intent = found.pointer("/intent/name").and_then(Value::as_str).unwrap_or_default();
+    if found["source"] == "custom" || ANSWERS.contains(&intent) {
+        Understood::Answers
+    } else {
+        Understood::Acts
     }
 }
 

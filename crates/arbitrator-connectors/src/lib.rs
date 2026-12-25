@@ -7,6 +7,8 @@
 //! - [`PushSource`] through [`Connector::push`]: live state changes.
 //! - [`LayoutSync`] through [`Connector::layout`]: rooms, floors and device
 //!   moves made in Arbitrator go back to the source.
+//! - [`Assistant`] through [`Connector::assistant`]: understands sentences
+//!   about its own devices.
 //!
 //! The server holds connectors as `Arc<dyn Connector>` and never needs to
 //! know which kind it is. It asks each one for a capability and skips those
@@ -56,6 +58,10 @@ pub trait Connector: Send + Sync {
     fn layout(&self) -> Option<&dyn LayoutSync> {
         None
     }
+    /// The voice assistant that comes with the source, if it has one.
+    fn assistant(&self) -> Option<&dyn Assistant> {
+        None
+    }
 }
 
 /// A source that pushes state changes as they happen.
@@ -82,6 +88,25 @@ pub trait LayoutSync: Send + Sync {
     /// Apply one change. Answers the new id for [`LayoutChange::CreateRoom`]
     /// and [`LayoutChange::CreateFloor`], else `None`.
     async fn apply_layout(&self, change: &LayoutChange) -> Result<Option<String>, ConnectorError>;
+}
+
+/// A source that understands sentences about its own devices.
+#[async_trait]
+pub trait Assistant: Send + Sync {
+    /// What the assistant would do with a sentence, found out without doing
+    /// it.
+    async fn understands(&self, sentence: &str) -> Result<Understood, ConnectorError>;
+}
+
+/// How an assistant takes a sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Understood {
+    /// It doesn't know the sentence, or would guess.
+    No,
+    /// It would only answer, or do what someone set up for this sentence.
+    Answers,
+    /// It would switch or change something.
+    Acts,
 }
 
 /// What a subscription sends to the server.

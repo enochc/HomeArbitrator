@@ -7,12 +7,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arbitrator_core::{clients, db};
+use arbitrator_connectors::{Assistant, Connector, ConnectorError, Understood};
+use arbitrator_core::{clients, db, Action, Discovery, Outcome};
 use arbitrator_server::{
     router,
     voice::{spawn_keep_warm, HaRest, VoiceConfig},
     App,
 };
+use async_trait::async_trait;
 use axum::{
     body::{to_bytes, Body, Bytes},
     extract::State,
@@ -76,9 +78,46 @@ const ASSIST: &str = "POST /api/conversation/process";
 const MODEL: &str = "POST /v1/chat/completions";
 const FORECASTS: &str = "POST /api/services/weather/get_forecasts";
 
+/// Home Assistant's side of the open connection: which sentences it knows.
+#[derive(Default)]
+struct Knows {
+    sentences: Mutex<HashMap<String, Understood>>,
+    broken: Mutex<bool>,
+}
+
+#[async_trait]
+impl Connector for Knows {
+    fn id(&self) -> &str {
+        "ha"
+    }
+    fn kind(&self) -> &'static str {
+        "home_assistant"
+    }
+    async fn discover(&self) -> Result<Discovery, ConnectorError> {
+        Err(ConnectorError::Unsupported)
+    }
+    async fn execute(&self, _: &Action) -> Result<Outcome, ConnectorError> {
+        Err(ConnectorError::Unsupported)
+    }
+    fn assistant(&self) -> Option<&dyn Assistant> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl Assistant for Knows {
+    async fn understands(&self, sentence: &str) -> Result<Understood, ConnectorError> {
+        if *self.broken.lock().unwrap() {
+            return Err(ConnectorError::Source("Unknown command.".into()));
+        }
+        Ok(self.sentences.lock().unwrap().get(sentence).copied().unwrap_or(Understood::No))
+    }
+}
+
 struct Setup {
     router: Router,
     app: Arc<App>,
+    assistant: Arc<Knows>,
     ha: Arc<Web>,
     llm: Arc<Web>,
     token: String,
@@ -106,8 +145,9 @@ async fn setup() -> Setup {
         keep_warm: true,
         ..Default::default()
     };
-    let app = App::new(conn, vec![], 30, voice).unwrap();
-    Setup { router: router(app.clone()), app, ha, llm, token }
+    let assistant = Arc::new(Knows::default());
+    let app = App::new(conn, vec![assistant.clone()], 30, voice).unwrap();
+    Setup { router: router(app.clone()), app, assistant, ha, llm, token }
 }
 
 impl Setup {
@@ -127,6 +167,14 @@ impl Setup {
     async fn say(&self, text: &str) -> Value {
         self.call("POST", "/v1/voice", json!({ "text": text })).await
     }
+
+    async fn say_in(&self, room: &str, text: &str) -> Value {
+        self.call("POST", "/v1/voice", json!({ "text": text, "room": room })).await
+    }
+
+    fn knows(&self, sentence: &str, how: Understood) {
+        self.assistant.sentences.lock().unwrap().insert(sentence.into(), how);
+    }
 }
 
 fn assist(kind: &str, speech: &str) -> Value {
@@ -136,6 +184,7 @@ fn assist(kind: &str, speech: &str) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_goes_to_the_model_when_assist_is_slow() {
     let s = setup().await;
+    s.knows("what is the capital of france", Understood::Answers);
     s.ha.on(ASSIST, Duration::from_secs(20), assist("error", "Sorry"));
     let start = Instant::now();
     let out = s.say("what is the capital of france").await;
@@ -148,6 +197,7 @@ async fn a_question_goes_to_the_model_when_assist_is_slow() {
 async fn a_late_answer_from_assist_beats_a_later_one_from_the_model() {
     let s = setup().await;
     let lights = "how many lights are on upstairs";
+    s.knows(lights, Understood::Answers);
     s.ha.on(ASSIST, Duration::from_millis(3500), assist("query_answer", "Two"));
     s.llm.on(MODEL, Duration::from_millis(1500), json!({ "choices": [{ "message": { "content": "say: Nine." } }] }));
     assert_eq!(s.say(lights).await["say"], "Two");
@@ -163,6 +213,7 @@ async fn a_late_answer_from_assist_beats_a_later_one_from_the_model() {
 async fn a_question_the_model_may_not_answer_waits_for_assist() {
     let s = setup().await;
     s.call("PATCH", "/v1/voice/gate", json!({ "open": false })).await;
+    s.knows("how many lights are on upstairs", Understood::Answers);
     s.ha.on(ASSIST, Duration::from_secs(4), assist("query_answer", "Two"));
     assert_eq!(s.say("how many lights are on upstairs").await["say"], "Two");
     assert_eq!(s.llm.asked(), Vec::<String>::new());
@@ -171,6 +222,7 @@ async fn a_question_the_model_may_not_answer_waits_for_assist() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_waits_for_assist() {
     let s = setup().await;
+    s.knows("start movie time", Understood::Acts);
     // Assist may be carrying it out, so the model must not do it as well.
     s.ha.on(ASSIST, Duration::from_secs(4), assist("action_done", "Started movie time"));
     let out = s.say("start movie time").await;
@@ -178,17 +230,73 @@ async fn a_command_waits_for_assist() {
     assert_eq!(s.llm.asked(), Vec::<String>::new());
 }
 
+/// Home Assistant acts on its guesses: "what is the capital of France", asked
+/// in the den, came back as "Den is off".
 #[tokio::test(flavor = "multi_thread")]
-async fn assist_guessing_the_time_is_not_an_answer() {
+async fn assist_only_gets_what_it_knows() {
     let s = setup().await;
-    let mut guess = assist("action_done", "5:54 PM");
-    guess["response"]["speech_slots"] = json!({ "time": "17:54:53" });
-    s.ha.on(ASSIST, Duration::ZERO, guess);
-    assert_eq!(s.say("what is the capital of france").await["say"], "Paris.");
-    // What Assist does know still comes from Assist.
-    s.ha.on(ASSIST, Duration::ZERO, assist("query_answer", "Two"));
-    let out = s.say("how many lights are on upstairs").await;
-    assert_eq!((out["source"].as_str(), out["say"].as_str()), (Some("assist"), Some("Two")), "{out}");
+    s.ha.on(ASSIST, Duration::ZERO, assist("action_done", "Turned on the light"));
+    let out = s.say_in("Den", "what is the capital of france").await;
+    assert_eq!((out["source"].as_str(), out["say"].as_str()), (Some("llm"), Some("Paris.")), "{out}");
+    assert_eq!(out["room"], Value::Null);
+    // The model hears the question as it was asked.
+    let (_, prompt) = s.llm.take().pop().unwrap();
+    assert!(prompt.contains("capital of france") && !prompt.contains("in the den"), "{prompt}");
+
+    // The same for a command, which does need the room.
+    s.say_in("Den", "make it cozy").await;
+    let (_, prompt) = s.llm.take().pop().unwrap();
+    assert!(prompt.contains("make it cozy in the den"), "{prompt}");
+    assert_eq!(s.ha.asked(), Vec::<String>::new(), "nothing may reach Assist");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_never_makes_assist_switch_anything() {
+    let s = setup().await;
+    s.ha.on(ASSIST, Duration::ZERO, assist("action_done", "Opened the garage door"));
+    s.knows("is the garage locked", Understood::Acts);
+    assert_eq!(s.say("is the garage locked").await["source"], "llm");
+    assert_eq!(s.ha.asked(), Vec::<String>::new());
+    s.knows("open up the garage", Understood::Acts);
+    assert_eq!(s.say("open up the garage").await["say"], "Opened the garage door");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assist_gets_the_wording_it_knows() {
+    let s = setup().await;
+    s.ha.on(ASSIST, Duration::ZERO, assist("query_answer", "Ann"));
+    let asked = |s: &Setup| {
+        let sent: Vec<Value> = s.ha.take().iter().map(|(_, body)| serde_json::from_str(body).unwrap()).collect();
+        sent.iter().map(|b| b["text"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    // A question means what it says, though Assist would take it with the room.
+    s.knows("who is home", Understood::Answers);
+    s.knows("who is home in the den", Understood::Answers);
+    assert_eq!(s.say_in("Den", "who is home").await["room"], Value::Null);
+    assert_eq!(asked(&s), ["who is home"]);
+    // Some need the room.
+    assert_eq!(s.say_in("Den", "how humid is it").await["source"], "llm");
+    s.knows("how humid is it in the den", Understood::Answers);
+    assert_eq!(s.say_in("Den", "how humid is it").await["room"], "Den");
+    assert_eq!(asked(&s), ["how humid is it in the den"]);
+
+    // A command is about the room, unless it makes no sense there.
+    s.knows("volume up", Understood::Acts);
+    s.knows("volume up in the den", Understood::Acts);
+    s.knows("add milk to my shopping list", Understood::Acts);
+    s.say_in("Den", "volume up").await;
+    s.say_in("Den", "add milk to my shopping list").await;
+    assert_eq!(asked(&s), ["volume up in the den", "add milk to my shopping list"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assist_is_left_out_when_it_cant_be_checked() {
+    let s = setup().await;
+    s.ha.on(ASSIST, Duration::ZERO, assist("action_done", "Done"));
+    *s.assistant.broken.lock().unwrap() = true;
+    assert_eq!(s.say("what is the capital of france").await["source"], "llm");
+    assert_eq!(s.say("make it cozy").await["source"], "llm");
+    assert_eq!(s.ha.asked(), Vec::<String>::new());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -311,7 +311,13 @@ where
             let snowy: Vec<&Entry<Tz>> = wet.iter().copied().filter(|e| is_snow(e, &u)).collect();
             let amount = |list: &[&Entry<Tz>]| {
                 let total: f64 = list.iter().map(|e| e.precip).sum();
-                if total >= u.wet() { format!(", about {} {}", if u.precip == "mm" { format!("{}", round(total)) } else { format!("{:.1}", total) }, u.precip) } else { String::new() }
+                match u.precip.as_str() {
+                    _ if total < u.wet() => String::new(),
+                    "mm" => format!(", about {} mm", round(total)),
+                    // Would read as "about 0.0 in".
+                    unit if total < 0.05 => format!(", less than 0.1 {unit}"),
+                    unit => format!(", about {total:.1} {unit}"),
+                }
             };
             if snow {
                 if !snowy.is_empty() {
@@ -532,6 +538,21 @@ mod tests {
         assert_eq!(ask("is it going to snow this weekend"), "Yes, snow is expected Saturday, about 0.4 in.");
         assert_eq!(ask("will it snow tomorrow"), "No snow tomorrow, but rain is expected.");
         assert_eq!(ask("will it rain this week"), "Yes, rain and snow are expected tomorrow and Saturday, about 0.7 in.");
+    }
+
+    #[test]
+    fn a_trace_of_rain_is_not_zero() {
+        let q = question("will it rain tomorrow").unwrap();
+        let say = |unit: &str, amount: f64| {
+            let (mut state, mut daily) = (state(), daily());
+            state["attributes"]["precipitation_unit"] = json!(unit);
+            daily[1]["precipitation"] = json!(amount);
+            answer(q, &state, &daily, &[], &now())
+        };
+        assert_eq!(say("in", 0.03), "Yes, rain is expected tomorrow, less than 0.1 in.");
+        assert_eq!(say("in", 0.05), "Yes, rain is expected tomorrow, about 0.1 in.");
+        assert_eq!(say("in", 0.0), "Yes, rain is expected tomorrow.");
+        assert_eq!(say("mm", 0.5), "Yes, rain is expected tomorrow, about 1 mm.");
     }
 
     #[test]

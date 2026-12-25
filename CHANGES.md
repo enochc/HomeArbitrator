@@ -5,6 +5,35 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-24: Questions no longer switch things
+
+Server only: no change to the app, the API or the database schema.
+
+- "What is the capital of France", asked in the Office, was answered with
+  "Office is off". Arbitrator added the room to every sentence, and Home
+  Assistant's Assist, which acts on the closest thing it knows when it doesn't
+  know a sentence, took it as something about the light called Office. In a
+  test Home Assistant (2026.2.3) the same guessing switched the lights on for
+  "are the lights on" and "make it cozy", so a question could have opened a
+  cover too. Home Assistant has no setting to turn the guessing off.
+- Arbitrator now first asks Home Assistant how it would take a sentence, which
+  runs nothing, and only sends it on when Assist knows it. Guesses go to the
+  voice model. A question is only sent on when Assist would just answer it. New
+  capability `Assistant` on the connector (`Connector::assistant`); the check is
+  the websocket command `conversation/agent/homeassistant/debug`, sent on the
+  open connection. It isn't in Home Assistant's public API, so if an update
+  removes it, Assist is left out, the log says so, and the model gets those
+  sentences.
+- A question means what it says: "what lights are on" is about the whole house,
+  not the room you're in, and "who is home" no longer becomes "who is home in
+  the office". The room is only tried when Assist doesn't know the question
+  without it ("what's the temperature"). Commands still get the room first, and
+  are tried without it when they make no sense with it ("add milk to my
+  shopping list").
+- Assist's answers about the time and its timers are used again, now that they
+  are never guesses.
+- "Yes, rain is expected tomorrow, about 0.0 in" says "less than 0.1 in".
+
 ## 2026-12-24: Slow and wrong answers to questions
 
 From the efficiency review. Server only: no change to the app, the API or the

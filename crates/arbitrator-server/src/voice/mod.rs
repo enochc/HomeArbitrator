@@ -11,8 +11,10 @@
 //!    from the database (state.rs).
 //! 3. A phrase matcher handles plain "turn on/off <device>" commands, and
 //!    "turn on/off the lights" acts on the room said, or the speaker's room.
-//! 4. Home Assistant's Assist gets the next try, when it is on. A question
-//!    goes to the model as well after 3 s, and the first answer counts.
+//! 4. Home Assistant's Assist gets the next try, when it is on and knows the
+//!    sentence. Its guesses are not used, and a question never makes it switch
+//!    anything. A question goes to the model as well after 3 s, and the first
+//!    answer counts.
 //! 5. Anything else goes to llama-server on the EVK, held to a grammar of the
 //!    real devices and their actions. Its spoken answers pass the answer gate
 //!    (the `answer_gate` rule) or become "I don't know".
@@ -39,7 +41,7 @@ use std::{
 };
 
 use arbitrator_api::{codes, Home};
-use arbitrator_connectors::{Connector, ConnectorError};
+use arbitrator_connectors::{Assistant, Connector, ConnectorError, Understood};
 use arbitrator_core::{home, house as db_house, Action};
 use axum::{
     extract::{rejection::JsonRejection, State},
@@ -75,13 +77,14 @@ const EDITS_SETTLE: Duration = Duration::from_secs(2);
 /// A warm-up that took longer than this read the whole prompt.
 const WARM_IS_QUICK: Duration = Duration::from_secs(5);
 
-/// How long Home Assistant's REST API gets to answer.
+/// How long Home Assistant's REST API gets to answer, and Assist to say what it
+/// would do.
 const HA_WAIT: Duration = Duration::from_secs(15);
 /// How long Assist gets for a question before the model is asked too. It loads
 /// its sentences for the first one after a restart, which is slow on a small
 /// Home Assistant machine, and the model answers in about 4 s. A command waits
-/// the whole [`HA_WAIT`]: Assist may be carrying it out, and the model would do
-/// it a second time.
+/// until Assist is done: it may be carrying it out, and the model would do it a
+/// second time.
 const ASSIST_HEAD_START: Duration = Duration::from_secs(3);
 
 /// Voice settings, from `ARB_*` variables (see config.rs).
@@ -465,10 +468,12 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
     let entities = &snap.entities;
     let facts = &snap.facts;
     // The matcher only sees what was said: "in the office" would make it pick
-    // the light called "Office" for "turn on the lamp". The model and the
-    // guards get the room.
-    let (text, room_used) = logic::with_room(heard, room, entities);
-    let text = text.as_str();
+    // the light called "Office" for "turn on the lamp". For a command, the
+    // model and the guards get the room. A question means what it says, and
+    // most have nothing to do with the room.
+    let asks = logic::is_question(heard);
+    let (placed, own_room) = logic::with_room(heard, room, entities);
+    let (text, room_used) = if asks { (heard, None) } else { (placed.as_str(), own_room.clone()) };
     let matched = logic::match_phrase(heard, entities);
     // Why a command that names a kind of device, not a device, couldn't be
     // settled here. Said if the model can't settle it either.
@@ -494,18 +499,24 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
     let (intent, source) = match matched {
         Some(i) => (Ok(i), "matcher"),
         None => {
-            let by_assist = |a: logic::AssistReply| {
+            let by_assist = |(text, a): (String, logic::AssistReply)| {
                 tracing::info!(text, kind = %a.kind, "voice: Home Assistant Assist handled it");
+                let room = own_room.as_deref().filter(|_| text == placed);
                 json!({
-                    "heard": heard, "room": room_used, "ok": a.ok, "say": a.say, "can_refresh": false,
+                    "heard": heard, "room": room, "ok": a.ok, "say": a.say, "can_refresh": false,
                     "source": "assist", "action": a.kind, "entity_id": "", "value": null,
                     "ms": started.elapsed().as_millis() as u64,
                 })
             };
-            let assist = ask_assist(v, text);
-            let gate = logic::is_question(text).then(|| snap.rules.decide(heard, facts));
-            let wait = if matches!(gate, Some((true, _))) { ASSIST_HEAD_START } else { HA_WAIT };
-            if let Some(a) = assist.within(wait) {
+            // The other wording is for what doesn't make sense with the room
+            // ("add milk to the shopping list") or without it ("what's the
+            // temperature").
+            let mut wordings = vec![text.to_string(), if asks { placed.clone() } else { heard.to_string() }];
+            wordings.dedup();
+            let assist = ask_assist(app, rt, wordings, asks);
+            let gate = asks.then(|| snap.rules.decide(heard, facts));
+            let head_start = matches!(gate, Some((true, _))).then_some(ASSIST_HEAD_START);
+            if let Some(a) = head_start.map_or_else(|| assist.wait(), |t| assist.within(t)) {
                 return by_assist(a);
             }
             // A question the model can't be trusted with: don't spend 4 s on a guess.
@@ -517,7 +528,7 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
             let answer = ask_llm(v, text, entities, facts);
             // Assist may have finished meanwhile. It knows the house, the model
             // guesses. Without an answer from the model it gets its full time.
-            if let Some(a) = assist.within(if answer.is_ok() { Duration::ZERO } else { HA_WAIT }) {
+            if let Some(a) = if answer.is_ok() { assist.within(Duration::ZERO) } else { assist.wait() } {
                 return by_assist(a);
             }
             (answer, "llm")
@@ -546,7 +557,7 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
         let (allowed, why) = snap.rules.decide(heard, facts);
         if !allowed {
             tracing::info!(text, said = %intent.say, gate = %why, "voice: dropped the model's answer");
-            intent.say = if logic::is_question(text) {
+            intent.say = if asks {
                 snap.rules.dont_know.clone()
             } else {
                 lex().say("no_match", &[])
@@ -813,25 +824,41 @@ fn weather_answer(v: &Voice, home: &Home, q: weather::Question) -> anyhow::Resul
 }
 
 /// An answer on its way from Assist.
-struct Assist(mpsc::Receiver<Option<logic::AssistReply>>);
+struct Assist(mpsc::Receiver<Option<(String, logic::AssistReply)>>);
 
 impl Assist {
-    /// Its answer, if it comes in time. None too when there won't be one.
-    fn within(&self, wait: Duration) -> Option<logic::AssistReply> {
+    /// The wording it understood and its answer, if it comes in time. None too
+    /// when there won't be one.
+    fn within(&self, wait: Duration) -> Option<(String, logic::AssistReply)> {
         self.0.recv_timeout(wait).ok().flatten()
+    }
+
+    /// The same, however long it takes: at most [`HA_WAIT`] to understand the
+    /// sentence and as long again to answer it.
+    fn wait(&self) -> Option<(String, logic::AssistReply)> {
+        self.0.recv().ok().flatten()
     }
 }
 
 /// Ask Home Assistant's built-in Assist, on a thread of its own so the model
-/// can be asked while it thinks. No answer when it's off, unreachable, or
-/// didn't understand (then the model tries).
-fn ask_assist(v: &Voice, text: &str) -> Assist {
+/// can be asked while it thinks. It gets the first of `wordings` it knows. No
+/// answer when it's off, unreachable, or knows none (then the model tries).
+fn ask_assist(app: &App, rt: &Handle, wordings: Vec<String>, asks: bool) -> Assist {
     let (tx, rx) = mpsc::channel();
-    if let Some(h) = v.cfg.ha.clone().filter(|_| v.cfg.assist) {
-        let text = text.to_string();
+    let cfg = &app.voice.cfg;
+    let connector = app.connectors.iter().find(|c| c.assistant().is_some()).cloned();
+    if let (Some(h), Some(connector)) = (cfg.ha.clone().filter(|_| cfg.assist), connector) {
+        let rt = rt.clone();
         let ask = move || {
             let started = Instant::now();
-            let answer = assist_answer(&h, &text);
+            let known = connector.assistant().and_then(|a| {
+                let known = async { tokio::time::timeout(HA_WAIT, known_wording(a, wordings, asks)).await };
+                rt.block_on(known).unwrap_or_else(|_| {
+                    tracing::warn!("voice: Assist took too long to say what it would do, so it isn't asked");
+                    None
+                })
+            });
+            let answer = known.and_then(|text| assist_answer(&h, &text).map(|a| (text, a)));
             tracing::info!(ms = started.elapsed().as_millis() as u64, answered = answer.is_some(), "voice: Assist");
             let _ = tx.send(answer);
         };
@@ -840,6 +867,24 @@ fn ask_assist(v: &Voice, text: &str) -> Assist {
         }
     }
     Assist(rx)
+}
+
+/// The first wording the assistant is sure about. Only that one may be sent to
+/// it, because it acts on its guesses. A question must not make it switch
+/// anything, however sure it is.
+async fn known_wording(assistant: &dyn Assistant, wordings: Vec<String>, asks: bool) -> Option<String> {
+    for text in wordings {
+        match assistant.understands(&text).await {
+            Ok(Understood::Answers) => return Some(text),
+            Ok(Understood::Acts) => return (!asks).then_some(text),
+            Ok(Understood::No) => {}
+            Err(e) => {
+                tracing::warn!("voice: can't check what Assist would do, so it isn't asked: {e}");
+                return None;
+            }
+        }
+    }
+    None
 }
 
 fn assist_answer(h: &HaRest, text: &str) -> Option<logic::AssistReply> {

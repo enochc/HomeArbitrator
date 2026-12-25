@@ -1,10 +1,10 @@
 //! The Home Assistant connector against a scripted fake of its websocket API.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, sync::Mutex, time::Duration};
 
 use arbitrator_connectors::{
     home_assistant::{Config, HomeAssistant},
-    Connector, ConnectorError, Push,
+    Connector, ConnectorError, Push, Understood,
 };
 use arbitrator_core::{Action, LayoutChange};
 use futures_util::{SinkExt, StreamExt};
@@ -275,6 +275,10 @@ async fn busy_ha() -> (String, tokio::sync::mpsc::UnboundedReceiver<(usize, Valu
                         _ if silent => continue,
                         "auth" => reply = json!({ "type": "auth_ok" }),
                         "ping" => reply["type"] = json!("pong"),
+                        "conversation/agent/homeassistant/debug" => {
+                            let found = SAID.lock().unwrap().get(m["sentences"][0].as_str().unwrap()).cloned();
+                            reply["result"] = json!({ "results": Vec::from_iter(found) });
+                        }
                         _ if targets.contains("light.bad") => {
                             reply["success"] = json!(false);
                             reply["error"] = json!({ "code": "home_assistant_error", "message": "no answer" });
@@ -293,6 +297,9 @@ async fn busy_ha() -> (String, tokio::sync::mpsc::UnboundedReceiver<(usize, Valu
     });
     (format!("http://{addr}"), rx)
 }
+
+/// How [`busy_ha`] takes a sentence. It has no result for others.
+static SAID: Mutex<BTreeMap<String, Value>> = Mutex::new(BTreeMap::new());
 
 fn act(id: &str, action: &str) -> Action {
     Action { external_id: id.into(), action: action.into(), ..Default::default() }
@@ -380,6 +387,54 @@ async fn an_action_lost_with_the_connection_is_sent_again_unless_that_could_do_i
         ha.execute(&act("light.one", "turn_on")).await.unwrap();
         assert_ne!(calls(&mut seen)[0].0, 1);
     }
+}
+
+/// The answers are what Home Assistant 2026.2.3 gave.
+#[tokio::test]
+async fn assist_is_only_sure_of_sentences_it_knows() {
+    let (url, mut seen) = busy_ha().await;
+    let ha = subscribed(connector(url, "good")).await;
+    for (sentence, found, want) in [
+        ("who wrote hamlet", json!(null), Understood::No),
+        // It would switch on the light called Office.
+        (
+            "what is the capital of france in the office",
+            json!({ "match": true, "fuzzy_match": true, "source": "builtin", "intent": { "name": "HassTurnOn" } }),
+            Understood::No,
+        ),
+        // The closest one it has, without all it needs.
+        (
+            "play some music",
+            json!({ "match": false, "fuzzy_match": false, "source": "builtin", "intent": { "name": "HassMediaSearchAndPlay" } }),
+            Understood::No,
+        ),
+        (
+            "what lights are on",
+            json!({ "match": true, "fuzzy_match": false, "source": "builtin", "intent": { "name": "HassGetState" } }),
+            Understood::Answers,
+        ),
+        (
+            "close the garage door",
+            json!({ "match": true, "fuzzy_match": false, "source": "builtin", "intent": { "name": "HassTurnOff" } }),
+            Understood::Acts,
+        ),
+        // Set up by the household for exactly these words.
+        (
+            "is it movie time",
+            json!({ "match": true, "source": "trigger", "sentence_template": "is it movie time" }),
+            Understood::Answers,
+        ),
+    ] {
+        SAID.lock().unwrap().insert(sentence.into(), found);
+        assert_eq!(ha.assistant().unwrap().understands(sentence).await.unwrap(), want, "{sentence}");
+    }
+    let asked: Vec<(usize, Value)> =
+        std::iter::from_fn(|| seen.try_recv().ok()).filter(|(_, m)| m.get("sentences").is_some()).collect();
+    assert_eq!(asked.len(), 6);
+    assert!(asked.iter().all(|(conn, m)| *conn == 1 && m["type"] == "conversation/agent/homeassistant/debug"), "{asked:?}");
+    // A Home Assistant without the command, or with another answer to it.
+    let err = ha.assistant().unwrap().understands("never heard").await.unwrap_err();
+    assert_eq!(err.code(), "source_error");
 }
 
 #[tokio::test]
