@@ -21,7 +21,7 @@ pub(crate) fn room_row(r: &rusqlite::Row) -> Result<Room> {
     let mut aliases = json_list(&r.get::<_, String>(5)?);
     aliases.extend(json_list(&r.get::<_, Option<String>>(6)?.unwrap_or_default()));
     let aliases = crate::edit::clean_aliases(&aliases).into_iter().filter(|a| !a.eq_ignore_ascii_case(&name)).collect();
-    Ok(Room { id: r.get(0)?, name, house_id: r.get(2)?, floor_id: r.get(3)?, floor: r.get(4)?, aliases })
+    Ok(Room { id: r.get(0)?, name, house_id: r.get(2)?, floor_id: r.get(3)?, floor: r.get(4)?, aliases, lights: Vec::new() })
 }
 
 pub fn load_houses(conn: &Connection) -> Result<Vec<House>> {

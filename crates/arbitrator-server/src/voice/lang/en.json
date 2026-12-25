@@ -329,6 +329,10 @@
     "some_of_group_on": "{on} of the {group} are on: {names}.",
     "many_of_group_on": "{on} of the {group} are on.",
     "list_last": "{list} and {last}",
+    "one_already_on": "{name} is already on.",
+    "one_already_off": "{name} is already off.",
+    "group_already_on": "The {group} are already on.",
+    "group_already_off": "The {group} are already off.",
     "one_silent": "{name} isn't responding right now.",
     "some_silent": "{count} {kinds} aren't responding right now."
   }

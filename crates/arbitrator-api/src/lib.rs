@@ -79,6 +79,33 @@ pub struct Room {
     pub floor: Option<String>,
     #[serde(default)]
     pub aliases: Vec<String>,
+    /// The lights that make up "the light" of this room: the ones "Lights
+    /// follow people" controls, picked in the room's settings. `POST
+    /// /v1/rooms/{id}/lights` switches them together. Only `GET /v1/home`
+    /// fills this in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<RoomLight>,
+}
+
+/// One of a room's lights: the device, and which of its entities to switch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomLight {
+    pub device_id: i64,
+    pub entity_id: String,
+}
+
+/// `POST /v1/rooms/{id}/lights` takes an [`ActionRequest`] with `turn_on`,
+/// `turn_off` or `set_brightness`, and answers with this.
+///
+/// On and off go to the lights not already so. A level goes to those that can
+/// dim and are on, or to all that can dim when none of them is on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomLightsReply {
+    /// Every one of the room's lights, as it is after the action.
+    pub devices: Vec<Device>,
+    /// Devices whose command failed. All of them failing is an error instead.
+    #[serde(default)]
+    pub failed: Vec<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

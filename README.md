@@ -108,7 +108,7 @@ ever read from the environment.
 | Route | Auth | Purpose |
 | --- | --- | --- |
 | `GET /v1/health` | none | Liveness for MeatHandler or systemd checks |
-| `GET /v1/home` | bearer | Rooms, devices and current state, with an `ETag`. Send `If-None-Match` to get `304` when nothing changed. `?include_hidden=true` adds hidden devices. |
+| `GET /v1/home` | bearer | Rooms, devices and current state, with an `ETag`. A room's `lights` are the ones that make up "the light" of the room: those its "Lights follow people" rule controls, one entity per device. Send `If-None-Match` to get `304` when nothing changed. `?include_hidden=true` adds hidden devices. |
 | `POST /v1/refresh` | bearer | Re-run discovery on every source and report what changed per source |
 | `GET /v1/devices/{id}` | bearer | One device, hidden or not |
 | `PATCH /v1/devices/{id}` | bearer | Set `name`, `aliases`, `room_id`, `hidden`, `preferred_entity` (the entity id whose route is tried first), `lights_follow` (whether the "Lights follow people" rule controls it; `null` lets its kind and name decide). Leave a field out to keep it. `"name": null` goes back to the source's name; `"room_id": null` takes it out of any room. With layout write-back on, a room change goes to the device's sources too (see Layout write-back below). |
@@ -118,6 +118,7 @@ ever read from the environment.
 | `POST /v1/duplicates/dismiss` | bearer | `{"a": 10, "b": 11}`: not the same, stop suggesting it |
 | `PATCH /v1/rooms/{id}` | bearer | Set `name`, `aliases`, `floor_id`, same rules |
 | `POST /v1/rooms/{id}/merge` | bearer | `{"from": 7}`: one room known by two names. `from`'s devices move into this room, its name and aliases become aliases here, it takes `from`'s floor if it had none, and `from` is deleted. Later syncs put anything still in `from`'s source area here. With layout write-back on, Home Assistant gets the same merge: devices and entities move to the kept area, the old name joins its aliases, and the old area is deleted. |
+| `POST /v1/rooms/{id}/lights` | bearer | `{"action": "turn_off"}`: switch the room's `lights` together, with `turn_on`, `turn_off` or `set_brightness` (`value` 0 to 100). On and off go to the lights not already so, since some remotes only toggle; a level goes to those that can dim and are on, or to all that can dim when none of them is. Answers `{"devices": [...], "failed": [ids]}` like a device action, without waiting for lights that were unavailable. An error only when every light failed; `422 no_lights` when the room has none picked. |
 | `PUT /v1/rooms/{id}/rules/{rule}` | bearer | `{"enabled": true}`: switch a ready-made rule on or off in one room. `lights_follow` turns the room's lights on when the first tracked person comes in and off when the last one leaves, from sunset to sunrise. Its lights are every light there plus plugs named as one, unless a device's `lights_follow` says otherwise. `204`, or `422 no_lights`. `GET /v1/automations` lists every rule and room under `room_rules`, with each device it could control. |
 | `POST /v1/floors` | bearer | Add a floor: `name`, optional `level` (0 ground, 1 up, -1 basement) and `house_id` |
 | `PATCH /v1/floors/{id}` | bearer | Set `name`, `level`, `height_m` (metres up to the next floor, for room presence). Values set here win over the source. |
@@ -200,7 +201,11 @@ login of its own; with push off, or while it reconnects, an action opens one.
 A room command goes through `Connector::execute_all`, which for Home Assistant
 is one `call_service` with every light in it. A source that doesn't implement
 it gets the actions one by one. `POST /v1/devices/{id}/action` answers as soon
-as the saved state shows what was asked for, or after 2 seconds.
+as the saved state shows what was asked for, or after 2 seconds, and so does
+`POST /v1/rooms/{id}/lights`. "The lights" of a room are the same ones for that
+request, for voice and for the "Lights follow people" rule: the ones picked in
+the room's settings (`room_lights.rs`). With none picked, voice still takes
+every light there.
 
 Layout write-back is the other direction, and works the same way for any
 source. A connector that keeps its own rooms and floors implements

@@ -5,6 +5,26 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-25: A room's lights as one
+
+Server and API. The app's button for it comes separately. No change to the
+database schema.
+
+- `GET /v1/home` gives each room its `lights`: the ones "Lights follow people"
+  controls, as picked in the room's settings. `POST /v1/rooms/{id}/lights` turns
+  them on or off or sets their level together, and answers with all of them as
+  they are after it (`room_lights.rs`).
+- Voice means the same lights by "the lights", in commands and in "are the
+  lights on". It used every light in the room and ignored what was picked, and
+  it left out plugs that are only a light by name. With none picked it still
+  uses every light there, so "turn off the light" keeps working.
+- "Turn on the lights" and the new request skip lights that already are. Some
+  remotes only toggle, so "off" could turn one on that was off. Voice says
+  "already on" or "already off" when there was nothing to do. A light asked for
+  by its own name always gets its command.
+- A light that is unavailable gets the command, but the answer doesn't wait for
+  it. Setting a light to 0 percent is answered when it is off, not after 2 s.
+
 ## 2026-12-24: "Are the lights on" is answered from the database
 
 Server only: no change to the app, the API or the database schema.

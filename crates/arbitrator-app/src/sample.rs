@@ -54,6 +54,7 @@ fn room(id: i64, name: &str, floor: Option<(i64, &str)>) -> Room {
         floor_id: floor.map(|f| f.0),
         floor: floor.map(|f| f.1.to_string()),
         aliases: vec![],
+        lights: vec![],
     }
 }
 

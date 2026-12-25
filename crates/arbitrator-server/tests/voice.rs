@@ -168,9 +168,9 @@ async fn without_a_model_other_requests_fail_softly() {
 async fn a_light_with_no_room_said_uses_the_speakers_room() {
     let (r, _, fake, token) = setup().await;
     // One light in the house: no room needed.
-    let v = say(&r, &token, "turn off the light").await;
+    let v = say(&r, &token, "turn on the light").await;
     assert_eq!((v["source"].as_str(), v["ok"].as_bool()), (Some("room"), Some(true)), "{v}");
-    assert_eq!(v["say"], "Turning off Kitchen light.");
+    assert_eq!(v["say"], "Turning on Kitchen light.");
     // The phone's room.
     let (_, v) = call(&r, &token, "POST", "/v1/voice", Some(json!({ "text": "turn on the lights", "room": "kitchen" }))).await;
     assert_eq!((v["source"].as_str(), v["room"].as_str()), (Some("room"), Some("Kitchen")), "{v}");
