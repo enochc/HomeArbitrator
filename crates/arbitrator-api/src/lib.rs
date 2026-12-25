@@ -518,6 +518,9 @@ pub struct PersonPresence {
     /// The room a mark is being saved for with this phone right now.
     #[serde(default)]
     pub marking: Option<String>,
+    /// The last mark with this phone wasn't saved: the scanners heard too little.
+    #[serde(default)]
+    pub mark_failed: bool,
     /// How well each marked room fits what the scanners hear now, best first.
     #[serde(default)]
     pub fits: Vec<RoomFit>,

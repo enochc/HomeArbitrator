@@ -362,7 +362,8 @@ impl Screen {
         ui.set_mark_ready(phone.is_some());
         let marking = phone.and_then(|p| p.marking.clone());
         if let (Some(done), None) = (&self.marking, &marking) {
-            let saved = rooms.iter().any(|r| r.saved > 0 && arbitrator_api::room_key(&r.room) == arbitrator_api::room_key(done));
+            let failed = phone.is_some_and(|p| p.mark_failed);
+            let saved = !failed && rooms.iter().any(|r| r.saved > 0 && arbitrator_api::room_key(&r.room) == arbitrator_api::room_key(done));
             ui.set_mark_state(if saved { "saved" } else { "unheard" }.into());
             ui.set_mark_room(done.as_str().into());
         }

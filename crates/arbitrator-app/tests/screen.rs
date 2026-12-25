@@ -464,6 +464,13 @@ fn marking_a_room_says_how_it_went() {
     screen.presence.as_mut().unwrap().people[0].marking = None;
     screen.render_presence(&ui);
     assert_eq!((ui.get_mark_state().as_str(), ui.get_mark_room().as_str()), ("saved", "Kitchen"));
+    // Kitchen has a mark from before, but this one failed.
+    for (marking, failed) in [(Some("Kitchen".into()), false), (None, true)] {
+        let p = &mut screen.presence.as_mut().unwrap().people[0];
+        (p.marking, p.mark_failed) = (marking, failed);
+        screen.render_presence(&ui);
+    }
+    assert_eq!(ui.get_mark_state(), "unheard");
 
     screen.show_tracking_room(&ui, "Office", false);
     assert!(!marks(&ui).contains(&"Office".to_string()));

@@ -435,7 +435,9 @@ class BleBeaconService : Service() {
      * a phone only every several seconds. That is plenty while it is still,
      * when its room can't change; while walking, ten a second (low latency)
      * lets them hear every second. Balanced is four a second. TX power is the
-     * same in all of them, so signal strengths stay comparable.
+     * same in all of them, so signal strengths stay comparable. It is high, as
+     * a scanner in the same room can otherwise hear the phone at -80 to -90 dBm,
+     * where packets get lost. Changing it makes saved room marks out of date.
      */
     private fun wantMode(): Int = when {
         walking -> AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
@@ -533,7 +535,7 @@ class BleBeaconService : Service() {
         advertisingMode = wantMode()
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(advertisingMode)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .setConnectable(false)
             .setTimeout(0)
             .build()

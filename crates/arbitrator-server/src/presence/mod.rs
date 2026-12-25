@@ -261,6 +261,8 @@ fn finish_mark_later(app: Arc<App>, beacon: String) {
             tracing::info!(room = %mark.room, levels = ?mark.levels, "presence: room marked");
             app.presence.trace.add(json!({ "e": "saved", "mark": mark_json(&mark) }));
             save_marks(&app).await;
+        } else {
+            tracing::info!("presence: room mark not saved, too few reports or replaced by a newer one");
         }
     });
 }
@@ -706,6 +708,7 @@ pub fn parse(v: &Value) -> Presence {
                     })
                     .unwrap_or_default(),
                 marking: str_of(p, "marking"),
+                mark_failed: p.get("mark_failed").and_then(Value::as_bool).unwrap_or(false),
                 fits: p.get("fits").and_then(|f| Vec::<RoomFit>::deserialize(f).ok()).unwrap_or_default(),
             })
             .collect();

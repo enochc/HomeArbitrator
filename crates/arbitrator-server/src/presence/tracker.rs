@@ -279,6 +279,8 @@ struct BeaconTracker {
     why: &'static str,
     /// A mark being made with this phone.
     marking: Option<Listening>,
+    /// The last one heard too little to be saved.
+    mark_failed: bool,
 }
 
 impl BeaconTracker {
@@ -760,7 +762,8 @@ impl Presence {
                 "room": room,
                 "last_heard_s": t.last_any.map(|ts| now.saturating_duration_since(ts).as_secs()),
                 "motion": motion_json(t.motion, now),
-                "marking": t.marking.as_ref().filter(|m| !m.done(now)).map(|m| m.room.clone()),
+                "marking": t.marking.as_ref().map(|m| m.room.clone()),
+                "mark_failed": t.mark_failed,
                 "fits": fits
                     .into_iter()
                     .map(|f| json!({ "room": f.room, "off_db": (f.off_db * 10.0).round() / 10.0 }))
@@ -1108,14 +1111,18 @@ impl Presence {
         let room = st.scanners.keys().find(|s| same_room(s, room)).cloned().unwrap_or_else(|| room.trim().to_string());
         let Some(t) = st.beacons.get_mut(&norm_beacon(beacon)).filter(|t| t.last_any.is_some()) else { return false };
         t.marking = Some(Listening::new(room, now));
+        t.mark_failed = false;
         true
     }
 
     /// Keep the mark made with `beacon`, once it has listened long enough.
     pub fn finish_mark_at(&self, beacon: &str, now: Instant) -> Option<RoomMark> {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let mark = st.beacons.get_mut(&norm_beacon(beacon))?.marking.take_if(|m| m.done(now))?.finish()?;
-        st.marks.add(mark.clone()).then_some(mark)
+        let st = &mut *st;
+        let t = st.beacons.get_mut(&norm_beacon(beacon))?;
+        let mark = t.marking.take_if(|m| m.done(now))?.finish().filter(|m| st.marks.add(m.clone()));
+        t.mark_failed = mark.is_none();
+        mark
     }
 
     /// Forget what was saved for `room`. False when nothing was.
@@ -2183,6 +2190,7 @@ mod tests {
         p.record_at("p", "MasterBedroom", -60.0, 2.0, at(2));
         p.record_at("p", "View Room", -70.0, 0.0, at(3));
         p.record_at("p", "View Room", -74.0, 0.0, at(9));
+        p.record_at("p", "View Room", -72.0, 0.0, at(10));
         assert_eq!(p.finish_mark_at("p", at(10)), None, "still listening");
         let want = mark("MasterBedroom", &[("MasterBedroom", -58.0), ("View Room", -72.0)]);
         assert_eq!(p.finish_mark_at("p", at(16)), Some(want.clone()));
@@ -2191,6 +2199,13 @@ mod tests {
         let v = p.people_at(at(17));
         assert_eq!(v["marks"], json!([{ "room": "MasterBedroom", "saved": 1 }]));
         assert_eq!(v["people"][0]["fits"][0]["room"], "MasterBedroom");
+
+        // Hardly heard: not saved, and the page is told.
+        assert!(p.start_mark_at("p", "View Room", at(20)));
+        p.record_at("p", "View Room", -83.0, 0.0, at(21));
+        assert_eq!(p.finish_mark_at("p", at(36)), None);
+        assert_eq!(p.people_at(at(36))["people"][0]["mark_failed"], true);
+        assert_eq!(p.marks().len(), 1);
         assert!(p.forget_marks("master bedroom"));
         assert!(p.marks().is_empty());
     }

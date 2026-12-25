@@ -5,6 +5,22 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-25: Clearer signals for telling rooms apart
+
+Server and Android app. Deploy the server before the app. Marks saved before
+this are out of date: forget them on Room tracking ("Choose rooms") and mark
+the rooms again.
+
+- On the first walk test the scanners hardly heard the phone. In 43 seconds in
+  the Master Bedroom all four together reported it 8 times, its own scanner
+  once, at -83 dBm. In the Family Room its scanner read -84 on average and the
+  View Room's -88. No way of comparing such readings got more than about 70% of
+  the walk right, even when fitted to that same walk.
+- The beacon is now sent at high power instead of medium.
+- A mark with fewer than 4 scanner reports isn't saved, and the page says so.
+- Marking a room still changes nothing about where presence thinks you are. It
+  is the answer to compare with when trying a room-picking rule on a recording.
+
 ## 2026-12-25: "Not the same" clears the question
 
 Server and app. Deploy the server before the app.

@@ -363,7 +363,9 @@ async fn a_room_mark_is_saved_without_the_phone() {
     let report = || post("/v1/presence/report", serde_json::json!({ "room": "Office", "beacon": "1111-2222", "rssi": -55.0 }));
     report().await.unwrap();
     assert_eq!(mark().await.unwrap().status(), StatusCode::NO_CONTENT);
-    report().await.unwrap();
+    for _ in 0..4 {
+        report().await.unwrap();
+    }
     let p: arbitrator_api::Presence = body(r.clone().oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap()).await;
     assert_eq!(p.people[0].marking.as_deref(), Some("Office"));
 

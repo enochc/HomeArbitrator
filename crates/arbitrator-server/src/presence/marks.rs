@@ -26,6 +26,9 @@ const SILENT_DBM: f64 = -96.0;
 /// differ from one end of a room to the other.
 const PER_ROOM: usize = 5;
 const MAX_ROOMS: usize = 32;
+/// Fewer scanner reports than this in [LISTEN_FOR] say more about luck than
+/// about the room.
+const MIN_REPORTS: u32 = 4;
 
 /// Readings by [room_key] of the scanner's room.
 type Levels = HashMap<String, f64>;
@@ -176,11 +179,15 @@ impl Listening {
         now.saturating_duration_since(self.since) >= LISTEN_FOR
     }
 
-    /// The averages, to a tenth of a dB. `None` when no scanner heard the phone.
+    /// The averages, to a tenth of a dB. `None` when the scanners hardly heard
+    /// the phone ([MIN_REPORTS]).
     pub fn finish(self) -> Option<RoomMark> {
+        if self.heard.values().map(|(_, n)| n).sum::<u32>() < MIN_REPORTS {
+            return None;
+        }
         let levels: BTreeMap<String, f64> =
             self.heard.into_iter().map(|(s, (sum, n))| (s, (sum / n as f64 * 10.0).round() / 10.0)).collect();
-        (!levels.is_empty()).then_some(RoomMark { room: self.room, levels })
+        Some(RoomMark { room: self.room, levels })
     }
 }
 
@@ -240,6 +247,9 @@ mod tests {
         let mut l = Listening::new("A".into(), t0);
         l.hear("A", -50.0, t0);
         l.hear("A", -56.0, t0 + Duration::from_secs(5));
+        assert_eq!(l.clone().finish(), None, "too little to go by");
+        l.hear("A", -53.0, t0 + Duration::from_secs(6));
+        l.hear("A", -53.0, t0 + Duration::from_secs(7));
         l.hear("A", -90.0, t0 + LISTEN_FOR);
         assert!(l.done(t0 + LISTEN_FOR));
         assert_eq!(l.finish(), Some(mark("A", &[("A", -53.0)])));

@@ -575,7 +575,7 @@ component DebugPanel inherits ScrollView {
                         text: root.choosing ? @tr("Rooms to show here. Forget a room's marks after moving its scanner.")
                             : root.mark-state == "listening" ? @tr("Listening in {}. Stay there for 15 seconds.", root.mark-room)
                             : root.mark-state == "saved" ? @tr("{} saved. Mark it again from another spot to make it surer.", root.mark-room)
-                            : root.mark-state == "unheard" ? @tr("No scanner heard your phone in {}. Try again.", root.mark-room)
+                            : root.mark-state == "unheard" ? @tr("{} not saved: the scanners hardly heard your phone. Tap it again.", root.mark-room)
                             : !root.mark-ready ? @tr("To save a room, set your name in Settings and have a scanner hear your phone.")
                             : @tr("Tap a room as you walk into it, then stay for 15 seconds.");
                         color: root.choosing ? Theme.text
