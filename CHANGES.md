@@ -5,7 +5,7 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
-## 2026-12-25: NanoC6 blue LED can be turned off
+## 2026-12-25: A room's settings show its scanner, and switch its blue light
 
 Scanner firmware, server and app. No change to how it scans, or to the
 database schema.
@@ -20,7 +20,6 @@ database schema.
   name in the `rules` table.
 - That answer no longer lists every scanner's reading, which no scanner used,
   so there is less traffic than before.
-
 - `./nanoc6-config.sh <address> led=off` stops the blue LED blinking on that
   board, `led=on` brings it back. It is saved on the board and stays on by
   default. Boards need this firmware flashed over USB once; their saved
@@ -28,6 +27,43 @@ database schema.
 - The board also says in each report that it has an LED setting, and follows a
   `led` value in the server's answer. That wins over the board's own setting.
   It stays dark after a restart until the server has answered once.
+
+## 2026-12-25: Rooms recognised by what every scanner hears
+
+Server, app and database (migration 0010). Deploy the server before the app.
+
+- The loudest scanner isn't always the one in your room. Tap a room on the Room
+  tracking page as you walk in and stay 15 seconds: the average each scanner
+  hears of your phone is saved as a mark for that room. Up to 5 per room, the
+  oldest makes way, so mark a big room from a few spots.
+- Between marked rooms, the one whose marks are closest to the readings now
+  wins (`presence/marks.rs`). While the loudest scanner is in a room without
+  marks, the loudest wins as before, so nothing changes until rooms are marked.
+  A phone that is louder or quieter for every scanner alike still fits.
+- The walking, stairs, 2 second and 5 second rules are the same. Two rooms whose
+  marks are alike need a smaller lead, since they can't get far apart.
+- A mark says which room, never whose phone or when (`room_marks`,
+  `room_mark_levels`).
+- Room tracking lists every room on a floor. It used to list only scanners that
+  had heard a phone since the server started, so the Master Bedroom was missing
+  after a restart. "Choose rooms" leaves rooms out (kept on the device) and
+  forgets a room's marks. "Closest match now" shows how far off each room is.
+- `POST /v1/presence/mark` takes a `beacon`; new `POST /v1/presence/unmark`.
+  `GET /v1/presence` adds `marks`, and `marking` and `fits` for each phone.
+- The recording has the marks, and `replay -- walk.log --no-marks` shows the
+  same walk without them.
+
+## 2026-12-25: It knows its name
+
+Server only.
+
+- "Do you have a name", "what's your name" and "who are you" are answered "My
+  name is Home Arbitrator." The voice model said "smart home assistant". The
+  ways to ask and the reply are in `voice/lang/en.json` (`ask_name`,
+  `own_name`).
+- Putting the name in the model's instructions worked too, but tried on the same
+  model (Qwen2.5-1.5B Q4_0) it made other answers worse: "I'm cold" turned on a
+  light, and "what's my name" got "Your name is Home".
 
 ## 2026-12-25: A main light switch in every room
 

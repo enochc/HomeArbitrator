@@ -146,6 +146,13 @@ export struct RoomScannerItem {
     light-on: bool,
 }
 
+// A room on the Room tracking page (view.rs TrackingRoom).
+export struct TrackingRoomItem {
+    room: string,
+    saved: int,
+    shown: bool,
+}
+
 // Someone moved rooms; `to` is empty when they left home.
 export struct ChangeItem {
     ago-s: int,

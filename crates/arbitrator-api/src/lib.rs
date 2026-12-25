@@ -371,6 +371,17 @@ pub struct Presence {
     /// Recent room changes, newest first.
     #[serde(default)]
     pub changes: Vec<RoomChange>,
+    /// Rooms with saved signal marks (see [PresenceMark]), by name.
+    #[serde(default)]
+    pub marks: Vec<MarkedRoom>,
+}
+
+/// A room presence recognises by its saved marks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MarkedRoom {
+    pub room: String,
+    /// How many marks are saved.
+    pub saved: u32,
 }
 
 /// `POST /v1/presence/room`: "this person is in this room", when the
@@ -381,9 +392,21 @@ pub struct PresenceRoom {
     pub room: String,
 }
 
-/// `POST /v1/presence/mark`: "I just walked into this room", for the log only.
+/// `POST /v1/presence/mark`: "I just walked into this room". With a `beacon`,
+/// what the scanners hear of that phone in the next 15 seconds is saved, and
+/// the room is recognised by it from then on. Without one it is for the log
+/// only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PresenceMark {
+    pub room: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beacon: Option<String>,
+}
+
+/// `POST /v1/presence/unmark`: forget a room's saved marks, such as after its
+/// scanner was moved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PresenceUnmark {
     pub room: String,
 }
 
@@ -468,6 +491,19 @@ pub struct PersonPresence {
     /// What each scanner last heard, strongest first.
     #[serde(default)]
     pub scanners: Vec<ScannerReading>,
+    /// The room a mark is being saved for with this phone right now.
+    #[serde(default)]
+    pub marking: Option<String>,
+    /// How well each marked room fits what the scanners hear now, best first.
+    #[serde(default)]
+    pub fits: Vec<RoomFit>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoomFit {
+    pub room: String,
+    /// How far off the room's closest mark is, in dB. 0 is a perfect match.
+    pub off_db: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

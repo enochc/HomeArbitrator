@@ -65,7 +65,8 @@ pub enum Command {
     /// Put a person in a room by hand, then refresh presence.
     SetPresenceRoom { beacon: String, room: String },
     /// Walk test: note in the server's log that this phone just entered `room`.
-    MarkPresence { room: String },
+    MarkPresence { room: String, beacon: Option<String> },
+    UnmarkPresence { room: String },
     /// Switch a room scanner's light, then refresh presence.
     SetScannerLed { room: String, on: bool },
     /// Drop a stale phone from the People list.
@@ -318,8 +319,12 @@ impl Worker {
                             Some(c) => c.set_scanner_led(&room, on).map(|_| emit_presence(c, &emit, false)),
                             None => Err(no_server()),
                         },
-                        Command::MarkPresence { room } => match &client {
-                            Some(c) => c.mark_presence(&room),
+                        Command::MarkPresence { room, beacon } => match &client {
+                            Some(c) => c.mark_presence(&room, beacon.as_deref()).map(|_| emit_presence(c, &emit, false)),
+                            None => Err(no_server()),
+                        },
+                        Command::UnmarkPresence { room } => match &client {
+                            Some(c) => c.unmark_presence(&room).map(|_| emit_presence(c, &emit, false)),
                             None => Err(no_server()),
                         },
                         Command::ForgetPerson { beacon } => match &client {

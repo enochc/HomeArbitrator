@@ -191,8 +191,7 @@ mod tests {
                 room: Some("Loft".into()),
                 ..Default::default()
             }],
-            scanners: vec![],
-            changes: vec![],
+            ..Default::default()
         };
         assert_eq!(room_for(&p, " enoch "), Some("Loft".into()));
         assert_eq!(room_for(&p, "Sam"), None);

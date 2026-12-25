@@ -355,6 +355,42 @@ async fn a_watch_answers_when_the_room_changes() {
 }
 
 #[tokio::test]
+async fn a_room_mark_is_saved_without_the_phone() {
+    let (r, app, _, token) = setup();
+    let post = |path: &str, v: serde_json::Value| r.clone().oneshot(json_req("POST", path, &token, v));
+    let mark = || post("/v1/presence/mark", serde_json::json!({ "room": "Office", "beacon": "1111-2222" }));
+    assert_eq!(mark().await.unwrap().status(), StatusCode::NOT_FOUND, "no scanner has heard it");
+    let report = || post("/v1/presence/report", serde_json::json!({ "room": "Office", "beacon": "1111-2222", "rssi": -55.0 }));
+    report().await.unwrap();
+    assert_eq!(mark().await.unwrap().status(), StatusCode::NO_CONTENT);
+    report().await.unwrap();
+    let p: arbitrator_api::Presence = body(r.clone().oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap()).await;
+    assert_eq!(p.people[0].marking.as_deref(), Some("Office"));
+
+    assert!(app.db(|c| arbitrator_core::room_marks::list(c)).await.unwrap().is_empty(), "still listening");
+
+    // The engine runs on the real clock, so this waits it out.
+    tokio::time::sleep(arbitrator_server::presence::marks::LISTEN_FOR + std::time::Duration::from_millis(500)).await;
+    let want = arbitrator_core::room_marks::RoomMark { room: "Office".into(), levels: [("Office".to_string(), -55.0)].into() };
+    assert_eq!(app.db(|c| arbitrator_core::room_marks::list(c)).await.unwrap(), [want]);
+}
+
+#[tokio::test]
+async fn saved_marks_are_used_after_a_restart_and_can_be_forgotten() {
+    let conn = db::open_in_memory().unwrap();
+    let token = clients::add_client(&conn, "test", 0).unwrap();
+    let mark = arbitrator_core::room_marks::RoomMark { room: "Loft".into(), levels: [("Loft".to_string(), -60.0)].into() };
+    arbitrator_core::room_marks::replace(&conn, &[mark]).unwrap();
+    let app = App::new(conn, vec![], 30, Default::default()).unwrap();
+    let r = router(app.clone());
+    let p: arbitrator_api::Presence = body(r.clone().oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap()).await;
+    assert_eq!(p.marks, [arbitrator_api::MarkedRoom { room: "Loft".into(), saved: 1 }]);
+    let res = r.oneshot(json_req("POST", "/v1/presence/unmark", &token, serde_json::json!({ "room": "loft" }))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(app.db(|c| arbitrator_core::room_marks::list(c)).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn saved_names_come_back_after_a_restart() {
     let conn = db::open_in_memory().unwrap();
     let token = clients::add_client(&conn, "test", 0).unwrap();
@@ -377,6 +413,7 @@ async fn presence_rejects_bad_reports() {
         ("/v1/presence/register", serde_json::json!({ "beacon": " ", "person": "Enoch" })),
         ("/v1/presence/forget", serde_json::json!({ "beacon": "  " })),
         ("/v1/presence/mark", serde_json::json!({ "room": " " })),
+        ("/v1/presence/unmark", serde_json::json!({ "room": " " })),
         ("/v1/presence/name", serde_json::json!({ "beacon": "1-2", "name": "x".repeat(41) })),
         ("/v1/presence/motion", serde_json::json!({ "beacon": "1-2", "moving": true, "climb_m": 500.0 })),
         ("/v1/presence/room", serde_json::json!({ "beacon": "1-2", "room": " " })),

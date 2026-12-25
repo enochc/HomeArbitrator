@@ -191,6 +191,21 @@
     "what floor am i",
     "which floor am i"
   ],
+  "ask_name": [
+    "what is your name",
+    "what's your name",
+    "do you have a name",
+    "have you got a name",
+    "tell me your name",
+    "say your name",
+    "who are you",
+    "what are you called",
+    "what do i call you",
+    "what should i call you",
+    "what can i call you",
+    "who am i talking to",
+    "who am i speaking to"
+  ],
   "ask_time": [
     "what time is it",
     "what's the time",
@@ -314,6 +329,7 @@
     "llm_timeout": "The language model took too long to answer. Try again in a moment.",
     "llm_error": "The language model returned an error ({status}). Try again in a moment.",
     "llm_unreadable": "The language model's answer didn't make sense to me. Try saying it another way.",
+    "own_name": "My name is Home Arbitrator.",
     "own_room": "You're in the {room}.",
     "own_room_floor": "You're in the {room}, on the {floor}.",
     "own_room_reported": "Your phone says you're in the {room}.",

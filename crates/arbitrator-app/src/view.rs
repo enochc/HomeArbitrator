@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use arbitrator_api::{
-    ActionRequest, AutomationAction, AutomationCondition, AutomationSpec, AutomationTrigger, Device, Duplicate, Entity,
+    room_key, ActionRequest, AutomationAction, AutomationCondition, AutomationSpec, AutomationTrigger, Device, Duplicate, Entity,
     HaPerson, Home, PersonPresence, Presence, RoomRule, ScannerStatus,
 };
 use serde_json::Value;
@@ -1103,6 +1103,45 @@ pub fn scanner_order<'a, T>(home: Option<&Home>, rows: &'a [T], room: impl Fn(&T
     out
 }
 
+/// A room on the Room tracking page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackingRoom {
+    pub room: String,
+    /// Marks saved for it.
+    pub saved: u32,
+    /// Has a mark button; the person can leave rooms out.
+    pub shown: bool,
+}
+
+/// Every room that can be marked, by floor: those with a scanner or marks, and
+/// the home's own rooms on a floor. A scanner is only known once it has heard
+/// a phone since the server started, so the scanners alone would miss some.
+pub fn tracking_rooms(home: Option<&Home>, presence: Option<&Presence>, hidden: &[String]) -> Vec<TrackingRoom> {
+    let same = |a: &str, b: &str| {
+        let id = |n: &str| home.and_then(|h| match_room(h, n));
+        room_key(a) == room_key(b) || id(a).is_some_and(|a| id(b) == Some(a))
+    };
+    let mut rooms: Vec<TrackingRoom> = Vec::new();
+    let marks = presence.map(|p| p.marks.as_slice()).unwrap_or_default();
+    let scanners = presence.into_iter().flat_map(|p| &p.scanners).map(|s| (s.room.as_str(), 0));
+    let marked = marks.iter().map(|m| (m.room.as_str(), m.saved));
+    let own = home.into_iter().flat_map(|h| &h.rooms).filter(|r| r.floor_id.is_some()).map(|r| (r.name.as_str(), 0));
+    for (name, saved) in scanners.chain(marked).chain(own) {
+        match rooms.iter_mut().find(|r| same(&r.room, name)) {
+            Some(r) => r.saved += saved,
+            None => rooms.push(TrackingRoom { room: name.into(), saved, shown: !hidden.iter().any(|h| same(h, name)) }),
+        }
+    }
+    scanner_order(home, &rooms, |r| &r.room).into_iter().cloned().collect()
+}
+
+/// `person`'s phone, the one heard last when an old install is still listed.
+pub fn phone_of<'a>(presence: &'a Presence, person: &str) -> Option<&'a PersonPresence> {
+    let person = person.trim();
+    let named = |p: &&PersonPresence| !p.beacon.is_empty() && p.name.as_deref().is_some_and(|n| n.trim().eq_ignore_ascii_case(person));
+    presence.people.iter().filter(named).filter(|p| p.last_heard_s.is_some()).min_by_key(|p| p.last_heard_s)
+}
+
 /// The `(house_id, room_id)` for the room `person` is currently placed in,
 /// verified to be renderable by [`floors`].
 pub fn person_room(home: &Home, presence: &Presence, person: &str) -> Option<(i64, i64)> {
@@ -1981,6 +2020,22 @@ mod tests {
 
         let off = automation_template("room_light_off", &h, &["Enoch".into()], &[], "Enoch");
         assert!(off.conditions.iter().any(|c| matches!(c, AutomationCondition::RoomEmpty { .. })));
+    }
+
+    #[test]
+    fn tracking_offers_rooms_whose_scanner_is_quiet() {
+        let home = crate::sample::home();
+        let mut p = crate::sample::presence();
+        p.scanners.retain(|s| s.room != "Bedroom");
+        p.marks = vec![arbitrator_api::MarkedRoom { room: "Kitchen".into(), saved: 2 }];
+        let rooms = tracking_rooms(Some(&home), Some(&p), &["office".into()]);
+        let of = |n: &str| rooms.iter().filter(|r| r.room == n).collect::<Vec<_>>();
+        assert_eq!(of("Bedroom"), [&TrackingRoom { room: "Bedroom".into(), saved: 0, shown: true }]);
+        assert_eq!(of("Kitchen"), [&TrackingRoom { room: "Kitchen".into(), saved: 2, shown: true }]);
+        assert!(!of("Office")[0].shown);
+
+        assert_eq!(phone_of(&p, " alex ").unwrap().beacon, "1a2b-3c4d", "not the old install");
+        assert!(phone_of(&p, "").is_none());
     }
 
     #[test]

@@ -356,6 +356,7 @@ mod tests {
                 reading("Family Room", -67.2, 2, true),
                 reading("Kitchen", -80.0, 90, false),
             ],
+            ..Default::default()
         };
         let m = person_signal_metrics(&close);
         assert!(m.flapping_risk);
@@ -388,6 +389,7 @@ mod tests {
                 room: Some("Office".into()),
                 last_heard_s: Some(2),
                 scanners: vec![reading("Office", -68.0, 2, true), reading("Loft", -74.0, 4, true)],
+                ..Default::default()
             }],
             scanners: vec![ScannerStatus {
                 room: "Office".into(),
@@ -399,6 +401,7 @@ mod tests {
                 led: None,
             }],
             changes: vec![],
+            ..Default::default()
         };
         tel.record_ok(&snap1, 40, t0 + Duration::from_secs(1));
         assert_eq!(tel.polls, 1);
@@ -412,6 +415,7 @@ mod tests {
                 room: Some("Loft".into()),
                 last_heard_s: Some(1),
                 scanners: vec![reading("Loft", -62.0, 1, true), reading("Office", -70.5, 3, true)],
+                ..Default::default()
             }],
             scanners: vec![ScannerStatus {
                 room: "Office".into(),
@@ -423,6 +427,7 @@ mod tests {
                 led: None,
             }],
             changes: vec![],
+            ..Default::default()
         };
         tel.record_ok(&snap2, 60, t0 + Duration::from_secs(3));
         assert_eq!(tel.polls, 2);

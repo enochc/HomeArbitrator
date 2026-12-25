@@ -42,6 +42,8 @@ pub struct Lexicon {
     pub request_starts: Vec<String>,
     pub own_room: Vec<String>,
     /// Questions the clock answers: the time, the date, the year.
+    /// How a sentence that asks who is answering ends.
+    pub ask_name: Vec<String>,
     pub ask_time: Vec<String>,
     pub ask_date: Vec<String>,
     pub ask_year: Vec<String>,

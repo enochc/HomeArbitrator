@@ -19,9 +19,11 @@
 //!   for a while, Home Assistant's `person.*` states are checked every 30 s,
 //!   and anyone it says left home is cleared.
 //!
-//! Only phone names are saved (the `phones` table). Rooms and last heard
-//! times are memory only, and reset on restart.
+//! Only phone names (the `phones` table) and what the scanners hear in a
+//! marked room (`room_marks`, with no phone or time) are saved. Rooms and last
+//! heard times are memory only, and reset on restart.
 
+pub mod marks;
 pub mod options;
 pub mod trace;
 pub mod tracker;
@@ -31,8 +33,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arbitrator_api::{codes, PersonPresence, Presence, PresenceForget, PresenceMark, PresenceName, PresenceRoom, RoomChange, ScannerLed, ScannerReading, ScannerStatus};
-use arbitrator_core::{home, phones};
+use arbitrator_api::{codes, PersonPresence, Presence, MarkedRoom, PresenceForget, PresenceMark, PresenceName, PresenceRoom, PresenceUnmark, RoomChange, RoomFit, ScannerLed, ScannerReading, ScannerStatus};
+use arbitrator_core::{home, phones, room_marks};
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
     http::StatusCode,
@@ -212,9 +214,13 @@ pub async fn post_room(State(app): State<Arc<App>>, body: Result<Json<PresenceRo
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `POST /v1/presence/mark {room}`: someone walked into `room` just now. It
-/// changes nothing; it puts the last and next 10 minutes in the log (see
-/// [trace]), to see how long presence took to notice. Answers `204`.
+/// `POST /v1/presence/mark {room, beacon}`: someone walked into `room` just
+/// now. What the scanners hear of `beacon` in the next [marks::LISTEN_FOR] is
+/// saved, to recognise the room by. It moves nobody.
+///
+/// It also puts the last and next 10 minutes in the log (see [trace]), to see
+/// how long presence took to notice; without a `beacon` that is all it does.
+/// Answers `204`, or `404` for a phone no scanner has heard.
 pub async fn post_mark(State(app): State<Arc<App>>, body: Result<Json<PresenceMark>, JsonRejection>) -> Response {
     let Json(req) = match body {
         Ok(b) => b,
@@ -224,7 +230,57 @@ pub async fn post_mark(State(app): State<Arc<App>>, body: Result<Json<PresenceMa
     if room.is_empty() || room.len() > 60 {
         return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
     }
-    app.presence.trace.mark(json!(app.presence.tracker.floors()), room);
+    let tracker = &app.presence.tracker;
+    app.presence.trace.mark(json!(tracker.floors()), room);
+    app.presence.trace.add(json!({ "e": "marks", "marks": tracker.marks().iter().map(mark_json).collect::<Vec<_>>() }));
+    if let Some(beacon) = req.beacon.filter(|b| !b.trim().is_empty()) {
+        if !tracker.start_mark_at(&beacon, room, Instant::now()) {
+            return error(StatusCode::NOT_FOUND, codes::NOT_FOUND);
+        }
+        finish_mark_later(app.clone(), beacon);
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+fn mark_json(m: &room_marks::RoomMark) -> Value {
+    json!({ "room": m.room, "levels": m.levels })
+}
+
+/// Save the mark being made with `beacon` once it has listened long enough. A
+/// newer mark with the same phone replaces it, and then this finds nothing.
+fn finish_mark_later(app: Arc<App>, beacon: String) {
+    tokio::spawn(async move {
+        tokio::time::sleep(marks::LISTEN_FOR + Duration::from_millis(50)).await;
+        if let Some(mark) = app.presence.tracker.finish_mark_at(&beacon, Instant::now()) {
+            tracing::info!(room = %mark.room, levels = ?mark.levels, "presence: room marked");
+            app.presence.trace.add(json!({ "e": "saved", "mark": mark_json(&mark) }));
+            save_marks(&app).await;
+        }
+    });
+}
+
+async fn save_marks(app: &Arc<App>) {
+    // Read once the database is ours, so the newest set is saved last.
+    let a = app.clone();
+    if let Err(e) = app.db(move |c| room_marks::replace(c, &a.presence.tracker.marks())).await {
+        tracing::warn!("presence: could not save room marks: {e:#}");
+    }
+}
+
+/// `POST /v1/presence/unmark {room}`: forget what was saved for `room`, such
+/// as after its scanner was moved. Answers `204`.
+pub async fn post_unmark(State(app): State<Arc<App>>, body: Result<Json<PresenceUnmark>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if req.room.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST);
+    }
+    if app.presence.tracker.forget_marks(&req.room) {
+        tracing::info!(room = %req.room.trim(), "presence: marks forgotten");
+        save_marks(&app).await;
+    }
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -641,6 +697,8 @@ pub fn parse(v: &Value) -> Presence {
                             .collect()
                     })
                     .unwrap_or_default(),
+                marking: str_of(p, "marking"),
+                fits: p.get("fits").and_then(|f| Vec::<RoomFit>::deserialize(f).ok()).unwrap_or_default(),
             })
             .collect();
         let list = |key: &str| v.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -668,7 +726,8 @@ pub fn parse(v: &Value) -> Presence {
                 to: str_of(c, "to"),
             })
             .collect();
-        return Presence { people, scanners, changes };
+        let marks = v.get("marks").and_then(|m| Vec::<MarkedRoom>::deserialize(m).ok()).unwrap_or_default();
+        return Presence { people, scanners, changes, marks };
     }
     let mut people: Vec<PersonPresence> = v
         .get("occupants")

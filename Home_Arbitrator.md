@@ -122,7 +122,7 @@ The main routes; the README covers most of them in more detail:
 | `GET`, `PUT /v1/facts` | House facts |
 | `GET /v1/presence` | Who is in which room, the scanners and recent moves |
 | `GET /v1/presence/watch` | Held open until one phone's room changes |
-| `POST /v1/presence/report`, `/register`, `/motion`, `/away`, `/room`, `/name`, `/forget`, `/scanner` | Scanner sightings, and what phones and people report |
+| `POST /v1/presence/report`, `/register`, `/motion`, `/away`, `/room`, `/mark`, `/unmark`, `/name`, `/forget`, `/scanner` | Scanner sightings, and what phones and people report |
 | `POST /v1/alexa` | A private Alexa skill, "Alexa, tell Arbi to ...". Off unless set up; see [docs/alexa/README.md](docs/alexa/README.md) |
 | `PUT /v1/rooms/{id}/rules/{rule}` | Switch a ready-made rule on or off in one room (`lights_follow`: from sunset to sunrise, lights on when someone comes in, off when the last person leaves; `lights_follow` on a device puts it in or takes it out) |
 | `GET`, `POST /v1/automations`, `PUT`, `DELETE /v1/automations/{id}`, `POST /v1/automations/{id}/state`, `/run` | Structured When / If / Then automations compiled to Home Assistant (`arbitrator_*`), plus listing/removing legacy `homevoice_*` automations and toggling/running other HA automations |
@@ -138,6 +138,7 @@ BLE scanners (NanoC6 boards and Pi Zeros) hear each phone's beacon and post sigh
 - **A still phone keeps its room.** The phone reports when it starts and stops moving, so a noisy signal can't move it.
 - **A room is kept for at least 5 seconds.** Walking past or between two scanners can't flip rooms and their lights; a room still louder after that is taken right then.
 - **Floors need stairs.** The phone's barometer reports the climb; a walk without stairs stays on its floor, and one flight only reaches the next floor.
+- **Marked rooms go by the whole picture.** Tap a room on the Room tracking page while walking in, and what every scanner hears there is saved (up to five times per room). From then on the marked room whose saved readings are closest wins, not the loudest scanner. Rooms nobody marked still go by the loudest. A mark holds no person, phone or time.
 - **The phone hears at once.** While its owner walks, the phone holds one request open (`GET /v1/presence/watch`) that answers when the room changes. No always-on connection and no Google push service: the room can't change while the phone is still, so nothing is open then.
 - **Faster beacon while walking.** Ten a second instead of one, because the scanners listen only a quarter of the time and otherwise took 5 to 15 seconds to notice a move.
 - **People can correct it.** "I'm here" in the app overrides the scanners, and phones can be renamed or removed.

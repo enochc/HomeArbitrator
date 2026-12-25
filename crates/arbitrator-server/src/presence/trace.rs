@@ -7,12 +7,14 @@
 //! Each line is `presence_trace {json}`: `t` (ms since 1970) and `e`, one of
 //!
 //! - `floors`: the floors as presence knows them
+//! - `marks`: every saved room mark
 //! - `report`: a scanner heard a phone
 //! - `motion`: a phone said it is walking or still
 //! - `room`: the room changed
 //! - `ha`: Home Assistant was told, and how long that took
 //! - `light`: a light or switch changed
 //! - `mark`: someone said where they were
+//! - `saved`: what the scanners heard there, saved as a room mark
 //!
 //! `cargo run -p arbitrator-server --example replay` reads them back.
 

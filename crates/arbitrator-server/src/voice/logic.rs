@@ -436,6 +436,15 @@ pub fn asks_own_room(text: &str) -> bool {
     Lexicon::says(&normalize(text), &lex().own_room)
 }
 
+/// The answer to "what's your name". Without it the model makes one up, and
+/// telling it in its instructions made it worse at other things: "I'm cold"
+/// turned on a light. "Who are you talking to" is another question, so the
+/// sentence has to end there.
+pub fn own_name_answer(text: &str) -> Option<String> {
+    let (l, t) = (lex(), normalize(text));
+    l.ask_name.iter().any(|q| t.ends_with(&normalize(q))).then(|| l.say("own_name", &[]))
+}
+
 /// The answer to [asks_own_room], with the floor when the room has one.
 pub fn own_room_answer(speaker_room: Option<&str>, rooms: &[(String, Vec<String>, Option<String>)]) -> String {
     let l = lex();
@@ -938,6 +947,12 @@ mod tests {
         assert!(asks_own_room("where am I"));
         assert!(asks_own_room("which floor am I on"));
         assert!(!asks_own_room("where is the remote"));
+        for q in ["Do you have a name?", "what's your name", "Hi, who are you?"] {
+            assert_eq!(own_name_answer(q).as_deref(), Some("My name is Home Arbitrator."), "{q}");
+        }
+        for q in ["who are you talking to", "what's my name", "do you have a name for the fan"] {
+            assert_eq!(own_name_answer(q), None, "{q}");
+        }
         let rooms = vec![
             ("Family Room".to_string(), vec!["Living Room".to_string()], Some("Main Floor".to_string())),
             ("Loft".to_string(), vec![], None),

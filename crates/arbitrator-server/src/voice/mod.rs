@@ -3,9 +3,10 @@
 //! The same pipeline MeatHandler ran, now built from Arbitrator's database, so
 //! the model sees the names, aliases and rooms people set in the app:
 //!
-//! 1. Memory ("remember that ..."), clock, sun and weather questions are
-//!    answered directly. The sun comes from `sun.sun` in the database (pushed
-//!    by Home Assistant), the forecast from Home Assistant's REST API.
+//! 1. Memory ("remember that ..."), clock, name ("what's your name"), sun and
+//!    weather questions are answered directly. The sun comes from `sun.sun` in
+//!    the database (pushed by Home Assistant), the forecast from Home
+//!    Assistant's REST API.
 //! 2. "What room am I in" is answered from the room the phone sent.
 //!    Questions about a device's state ("is the porch light on") or a room's
 //!    ("are the lights on") are answered from the database (state.rs).
@@ -422,6 +423,9 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
     }
     if let Some(say) = house::clock_answer(heard, house::now()) {
         return direct_reply(heard, "clock", true, say, started);
+    }
+    if let Some(say) = logic::own_name_answer(heard) {
+        return direct_reply(heard, "name", true, say, started);
     }
     let snap = match snapshot(&app.lock_db()) {
         Ok(s) => s,
