@@ -19,8 +19,10 @@ boot, and it runs from any USB port.
 - Remembers at most 16 phones; the one heard longest ago makes room. Memory never grows.
 - Keeps its room, MeatHandler address, token, RSSI offset and Wi-Fi in flash. Change any of
   them over Wi-Fi with `nanoc6-config.sh`; no cable or reflash. `nanoc6.env` only sets the defaults.
-- The blue LED blinks on each report it sends. Turn it off per board with `led=off`, for
-  example in a bedroom.
+- The blue LED blinks on each report it sends. Turn it off per scanner in the Arbitrator app
+  (Settings, Room scanners), for example in a bedroom. The choice comes back in the server's
+  answer to each report. `led=off` below sets the board's own default, used when nothing was
+  chosen in the app. After a restart the LED stays dark until the server has answered once.
 - Reboots itself if the radio hears nothing at all for 5 minutes, or if the BLE stack stops.
 - Logs a one-line summary each minute on the USB serial port, including its room and IP.
 
@@ -139,7 +141,7 @@ of it on a running board:
 | `meathandler_url` | next report (plain `http://host:port`, no path) |
 | `token` | next report, and from then on it is the token the board accepts for changes |
 | `rssi_offset` | next report (dB, -40 to 40) |
-| `led` | next report (`on` or `off`; the board reports the same either way) |
+| `led` | next report (`on` or `off`), unless the app's setting says otherwise |
 | `wifi_ssid`, `wifi_password` | the board restarts. If it can't join after about a minute it goes back to the built-in network until its next restart, so a typo can't strand it |
 
 Changes are all or nothing: one bad value refuses the whole request. `GET /`

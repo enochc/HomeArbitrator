@@ -179,6 +179,20 @@ mod settings_tests {
     }
 
     #[test]
+    fn the_servers_led_choice_wins_and_a_fresh_board_stays_dark() {
+        assert_eq!(led_in_reply(br#"{"beacon":"1-2","changed":false,"led":false,"ok":true}"#), ServerLed::Set(false));
+        assert_eq!(led_in_reply(br#"{"led": true}"#), ServerLed::Set(true));
+        assert_eq!(led_in_reply(br#"{"led":null}"#), ServerLed::NoChoice);
+        assert_eq!(led_in_reply(br#"{"person":"\"led\":true"}"#), ServerLed::NoChoice);
+        assert_eq!(led_in_reply(b""), ServerLed::NoChoice);
+        assert!(!led_on(ServerLed::Unheard, Some(true)));
+        assert!(led_on(ServerLed::NoChoice, None));
+        assert!(!led_on(ServerLed::NoChoice, Some(false)));
+        assert!(!led_on(ServerLed::Set(false), Some(true)));
+        assert!(led_on(ServerLed::Set(true), Some(false)));
+    }
+
+    #[test]
     fn a_bad_line_changes_nothing() {
         let mut s = Settings::default();
         apply_body(&mut s, "room=Office").unwrap();

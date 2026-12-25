@@ -52,7 +52,7 @@ use esp_radio::{
 };
 use log::{info, warn};
 use room::RoomName;
-use settings::Settings;
+use settings::{ServerLed, Settings};
 use reqwless::{
     client::HttpClient,
     headers::ContentType,
@@ -152,8 +152,9 @@ fn current_token(s: &Settings) -> &str {
     s.token.as_deref().unwrap_or(MH_VOICE_TOKEN)
 }
 
-/// The blue LED blinks unless it was turned off over the network.
-fn led_enabled(s: &Settings) -> bool {
+/// The board's own LED setting. The server's choice, made in the app, wins
+/// over it (see [`settings::led_on`]).
+fn own_led(s: &Settings) -> bool {
     s.led.unwrap_or(true)
 }
 
@@ -268,7 +269,7 @@ async fn main(spawner: Spawner) -> ! {
     wdt.feed();
     info!("Reset reason: {:?}", esp_hal::system::reset_reason());
 
-    // The NanoC6's blue LED (GPIO7) blinks on each report, unless `led=off`.
+    // The NanoC6's blue LED (GPIO7) blinks on each report, unless turned off.
     let led = Output::new(peripherals.GPIO7, Level::Low, OutputConfig::default());
 
     // Settings saved in flash win; the build's values are the defaults.
@@ -353,6 +354,7 @@ async fn report_loop(
     let mut post_ms_max = 0u32;
     let mut last_summary = Instant::now();
     let mut last_err_log: Option<Instant> = None;
+    let mut server_led = ServerLed::Unheard;
 
     loop {
         Timer::after(Duration::from_secs(1)).await;
@@ -377,7 +379,7 @@ async fn report_loop(
             let _ = write!(a, "Bearer {}", current_token(&s));
             a
         };
-        let target = Target { url: &url, auth: &auth, offset: s.rssi_offset.unwrap_or_else(built_in_offset) };
+        let target = Target { url: &url, auth: &auth, offset: s.rssi_offset.unwrap_or_else(built_in_offset), led: own_led(&s) };
 
         let Some(room) = current_room() else {
             // Nothing to report as until a room is set; drop the readings.
@@ -392,7 +394,7 @@ async fn report_loop(
         };
 
         for &(id, rssi) in &due[..n] {
-            if led_enabled(&s) {
+            if settings::led_on(server_led, s.led) {
                 led.set_high();
             }
             let started = Instant::now();
@@ -406,7 +408,8 @@ async fn report_loop(
             post_ms_max = post_ms_max.max(took);
             led.set_low();
             match result {
-                Ok(()) => {
+                Ok(led_choice) => {
+                    server_led = led_choice.unwrap_or(server_led);
                     sent += 1;
                     SENT_TOTAL.fetch_add(1, Ordering::Relaxed);
                     LAST_OK_SECS.store(now.as_secs().max(1) as u32, Ordering::Relaxed);
@@ -494,6 +497,8 @@ struct Target<'a> {
     url: &'a str,
     auth: &'a str,
     offset: f32,
+    /// The board's own LED setting, so the app knows there is one to show.
+    led: bool,
 }
 
 /// One report, the same JSON the Pi scanner sends:
@@ -505,12 +510,12 @@ async fn post_presence(
     room: &str,
     id: BeaconId,
     rssi: f32,
-) -> Result<(), PostError> {
-    let mut body: heapless::String<192> = heapless::String::new();
+) -> Result<Option<ServerLed>, PostError> {
+    let mut body: heapless::String<224> = heapless::String::new();
     (|| -> core::fmt::Result {
         body.write_str("{\"room\":\"")?;
         beacon::write_json_str(&mut body, room)?;
-        write!(body, "\",\"beacon\":\"{id}\",\"rssi\":{rssi:.1},\"offset\":{}}}", target.offset)
+        write!(body, "\",\"beacon\":\"{id}\",\"rssi\":{rssi:.1},\"offset\":{},\"led\":{}}}", target.offset, target.led)
     })()
     .map_err(|_| PostError::Body)?;
 
@@ -523,11 +528,23 @@ async fn post_presence(
         .content_type(ContentType::ApplicationJson)
         .body(body.as_bytes());
     let response = request.send(&mut rx).await.map_err(PostError::Http)?;
-    if response.status.is_successful() {
-        Ok(())
-    } else {
-        Err(PostError::Status(response.status.0))
+    if !response.status.is_successful() {
+        return Err(PostError::Status(response.status.0));
     }
+    // Only the start of the answer: the LED choice is within it, and the rest
+    // grows with the number of rooms.
+    let mut start = [0u8; 256];
+    let mut n = 0;
+    let mut reader = response.body().reader();
+    while n < start.len() {
+        match embedded_io_async::Read::read(&mut reader, &mut start[n..]).await {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            // The report itself was accepted.
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(Some(settings::led_in_reply(&start[..n])))
 }
 
 /// Records every advertisement report into [`TRACKER`].
@@ -757,7 +774,7 @@ fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [
         write!(s, ",\"rssi_offset\":{}", st.rssi_offset.unwrap_or_else(built_in_offset))?;
         s.write_char(',')?;
         str_field(&mut s, "wifi_ssid", Some(st.wifi_ssid.as_deref().unwrap_or(WIFI_SSID)))?;
-        write!(s, ",\"led\":\"{}\"", settings::on_off(led_enabled(&st)))?;
+        write!(s, ",\"led\":\"{}\"", settings::on_off(own_led(&st)))?;
         s.write_str(",\"saved\":[")?;
         let mut first = true;
         for (name, on) in [

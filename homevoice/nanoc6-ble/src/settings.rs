@@ -191,6 +191,41 @@ pub fn apply(s: &mut Settings, key: &str, raw: &str) -> Result<(), Invalid> {
     Ok(())
 }
 
+/// What the server last said about the LED, in its answer to a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerLed {
+    /// No answer since this board started.
+    Unheard,
+    /// It answered, and nobody chose: the board's own setting counts.
+    NoChoice,
+    Set(bool),
+}
+
+/// Whether to light the LED. It stays dark until the server has answered
+/// once, so a board that restarts at night doesn't blink before it knows.
+pub fn led_on(server: ServerLed, saved: Option<bool>) -> bool {
+    match server {
+        ServerLed::Unheard => false,
+        ServerLed::NoChoice => saved.unwrap_or(true),
+        ServerLed::Set(on) => on,
+    }
+}
+
+/// The LED choice in the start of a report's JSON answer. Quotes inside names
+/// are escaped there, so only the real field matches.
+pub fn led_in_reply(body: &[u8]) -> ServerLed {
+    const KEY: &[u8] = b"\"led\":";
+    let Some(at) = body.windows(KEY.len()).position(|w| w == KEY) else { return ServerLed::NoChoice };
+    let value = body[at + KEY.len()..].trim_ascii_start();
+    if value.starts_with(b"true") {
+        ServerLed::Set(true)
+    } else if value.starts_with(b"false") {
+        ServerLed::Set(false)
+    } else {
+        ServerLed::NoChoice
+    }
+}
+
 /// How an on/off setting is written, in requests, answers and the record.
 pub fn on_off(v: bool) -> &'static str {
     if v { "on" } else { "off" }

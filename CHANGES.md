@@ -13,6 +13,9 @@ Scanner firmware only: no change to the server, the app or how it scans.
   board, `led=on` brings it back. It is saved on the board and stays on by
   default. Boards need this firmware flashed over USB once; their saved
   settings survive that.
+- The board also says in each report that it has an LED setting, and follows a
+  `led` value in the server's answer. That wins over the board's own setting.
+  It stays dark after a restart until the server has answered once.
 
 ## 2026-12-24: "Are the lights on" is answered from the database
 
