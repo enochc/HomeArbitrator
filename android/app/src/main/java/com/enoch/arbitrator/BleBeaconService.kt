@@ -232,6 +232,12 @@ class BleBeaconService : Service() {
     /** Advertise mode the current broadcast was started with. */
     private var advertisingMode = AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
     private var walking = false
+    /** Still for [SETTLED_AFTER_MS] without a break. */
+    private var settled = false
+    private val settle = Runnable {
+        settled = true
+        matchMode()
+    }
     private var wasOnHomeWifi = false
     private var awayJob: Job? = null
     private var onWifi = false
@@ -285,6 +291,7 @@ class BleBeaconService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         btReceiverRegistered = true
+        main.postDelayed(settle, SETTLED_AFTER_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -432,21 +439,25 @@ class BleBeaconService : Service() {
     /**
      * How often to broadcast. The scanners share their radio with Wi-Fi and
      * listen a quarter of the time, so at one a second (low power) they catch
-     * a phone only every several seconds. That is enough while it is still,
-     * when its room takes longer to change; while walking, ten a second (low latency)
-     * lets them hear every second. Balanced is four a second. TX power is the
+     * a phone only every several seconds, and miss it for half a minute at a
+     * time. That is enough once it has been still for a while. Before that it
+     * may only have missed the steps, so it keeps to four a second (balanced);
+     * while walking, ten a second (low latency) lets them hear every second. TX power is the
      * same in all of them, so signal strengths stay comparable. It is high, as
      * a scanner in the same room can otherwise hear the phone at -80 to -90 dBm,
      * where packets get lost. Changing it makes saved room marks out of date.
      */
     private fun wantMode(): Int = when {
         walking -> AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
-        AppSettings.load(this).bleFast -> AdvertiseSettings.ADVERTISE_MODE_BALANCED
+        !settled || AppSettings.load(this).bleFast -> AdvertiseSettings.ADVERTISE_MODE_BALANCED
         else -> AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
     }
 
     private fun onWalking(now: Boolean) {
         walking = now
+        settled = false
+        main.removeCallbacks(settle)
+        if (!now) main.postDelayed(settle, SETTLED_AFTER_MS)
         matchMode()
         rooms.walking(now)
     }
@@ -610,6 +621,8 @@ class BleBeaconService : Service() {
         private const val CHANNEL_ID = "presence"
         private const val NOTIFICATION_ID = 4201
         private const val TAG = "ArbitratorBLE"
+        /** The server believes "still" after as long (STILL_SURE). */
+        private const val SETTLED_AFTER_MS = 5 * 60_000L
     }
 }
 

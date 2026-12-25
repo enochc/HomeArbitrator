@@ -144,6 +144,10 @@ const STILL_SURE: Duration = Duration::from_secs(5 * 60);
 /// A climb counts as stairs once it has stayed that far for this long. A phone
 /// that is squeezed or pocketed reports metres up and down within a second.
 pub const FLIGHT_FOR: Duration = Duration::from_secs(2);
+/// A climb of this much, reported within [ON_STAIRS_FOR], means the phone is on
+/// the stairs: every signal shifts there, so the room waits for the floor.
+const ON_STAIRS_M: f64 = 0.9;
+const ON_STAIRS_FOR: Duration = Duration::from_secs(5);
 /// Rooms whose floor is remembered (room names plus their aliases).
 const MAX_FLOOR_ROOMS: usize = 128;
 
@@ -1000,6 +1004,17 @@ impl Presence {
             return (st.current.clone(), st.current != prev, fresh);
         };
 
+        // Halfway up or down a flight, the room next door can sound best for a
+        // moment. The phone reports every half metre, so this ends by itself.
+        let on_stairs = !took_stairs
+            && walking
+            && climbed.is_some_and(|d| d.abs() >= ON_STAIRS_M)
+            && st.motion.is_some_and(|m| now.saturating_duration_since(m.at) <= ON_STAIRS_FOR);
+        if on_stairs && st.current.is_some() {
+            st.pending = None;
+            return (st.current.clone(), st.current != prev, fresh);
+        }
+
         // A phone that has been still for long keeps its room. So does one whose
         // own room can't hear it right now, as a nightstand can be a bad spot.
         // Only the override gets past that.
@@ -1711,6 +1726,32 @@ mod tests {
         p.set_motion_at(b, Some(false), Some(-5.6), at(450));
         assert_eq!(climbed(600, 5.6).as_deref(), Some("Office"));
         assert_eq!(p.record_at(b, "Master Bedroom", -80.0, 0.0, at(603)).room.as_deref(), Some("Master Bedroom"));
+    }
+
+    /// Recorded going down from the View Room: halfway, the readings looked most
+    /// like the Master Bedroom's.
+    #[test]
+    fn the_room_next_door_is_not_taken_on_the_stairs() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        p.set_floors(parse_room_floors("View Room=2,Master Bedroom=2,Family Room=1").unwrap());
+        let b = "1111-2222";
+        p.record_at(b, "View Room", -75.0, 0.0, t0);
+        p.set_motion_at(b, Some(true), Some(0.0), at(1));
+        for (s, m) in [(2, -1.0), (5, -1.5)] {
+            p.set_motion_at(b, Some(true), Some(m), at(s));
+            for s in s..s + 3 {
+                p.record_at(b, "View Room", -90.0, 0.0, at(s));
+                assert_eq!(p.record_at(b, "Master Bedroom", -80.0, 0.0, at(s)).room.as_deref(), Some("View Room"), "{s} s");
+            }
+        }
+        // Not stairs after all: the climb stays there, and the room may change.
+        for s in 8..16 {
+            p.record_at(b, "View Room", -90.0, 0.0, at(s));
+            p.record_at(b, "Master Bedroom", -80.0, 0.0, at(s));
+        }
+        assert_eq!(p.room_for_at(Some(b), at(16)).as_deref(), Some("Master Bedroom"));
     }
 
     /// Climbs as recorded from a phone in someone's hand on one floor.

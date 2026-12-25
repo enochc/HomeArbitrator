@@ -5,6 +5,17 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-25: Room changes after the second walk
+
+Server and Android app, in either order. Saved marks stay valid.
+
+- With the phone in a pocket every room was right, most within 5 s. In the hand
+  the Master Bedroom took 58 s and the View Room after it 30 s: the phone said
+  "still", so it sent its beacon once a second and the scanners missed most of
+  it. It now sends four a second until it has been still for 5 minutes.
+- On the stairs the room no longer changes to another one on the same floor.
+  Going down from the View Room, it was the Master Bedroom for 5 s.
+
 ## 2026-12-25: Clearer signals for telling rooms apart
 
 Server and Android app. Deploy the server before the app. Marks saved before
