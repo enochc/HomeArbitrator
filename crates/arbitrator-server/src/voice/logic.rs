@@ -7,6 +7,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+use arbitrator_api::{Room, RoomLight};
 use arbitrator_core::Action;
 use serde_json::{json, Value};
 
@@ -241,10 +242,18 @@ pub enum RoomCommand {
     NoRoom { kind: String },
 }
 
-/// A room of the home: its name and aliases.
+/// A room of the home: its name and aliases, and the lights picked for it
+/// (`Room::lights`).
 pub struct RoomName<'a> {
     pub name: &'a str,
     pub aliases: &'a [String],
+    pub lights: &'a [RoomLight],
+}
+
+impl<'a> From<&'a Room> for RoomName<'a> {
+    fn from(r: &'a Room) -> Self {
+        RoomName { name: &r.name, aliases: &r.aliases, lights: &r.lights }
+    }
 }
 
 impl RoomName<'_> {
@@ -256,7 +265,16 @@ impl RoomName<'_> {
 /// Whether an entity is a device of this kind: its own kind, or a switch on a
 /// device of that kind (a plug-in lamp). Of a fan with a light, "the light"
 /// is the light entity and "the fan" the fan entity.
-pub fn is_kind(e: &Entity, kind: &str) -> bool {
+///
+/// A room's lights are the ones picked for it, the same as in the app. With
+/// none picked, "the light" still means what is there.
+pub fn is_kind(e: &Entity, kind: &str, rooms: &[RoomName]) -> bool {
+    if kind == "light" {
+        let room = e.room.as_deref().and_then(|name| rooms.iter().find(|r| r.name == name));
+        if let Some(r) = room.filter(|r| !r.lights.is_empty()) {
+            return r.lights.iter().any(|l| l.entity_id == e.id);
+        }
+    }
     e.domain() == kind || (e.domain() == "switch" && e.kind == kind)
 }
 
@@ -380,7 +398,7 @@ pub fn room_command(text: &str, speaker_room: Option<&str>, rooms: &[RoomName], 
         let s = normalize(s);
         rooms.iter().find(|r| r.names().any(|n| normalize(n) == s))
     });
-    let of_kind: Vec<&Entity> = able.iter().copied().filter(|e| is_kind(e, &kind)).collect();
+    let of_kind: Vec<&Entity> = able.iter().copied().filter(|e| is_kind(e, &kind, rooms)).collect();
     let only = |of_kind: &[&Entity]| match of_kind {
         [one] => Some(RoomCommand::Act {
             action: action.into(),
@@ -429,6 +447,15 @@ pub fn own_room_answer(speaker_room: Option<&str>, rooms: &[(String, Vec<String>
         Some((name, _, None)) => l.say("own_room", &[("room", name)]),
         None => l.say("own_room_reported", &[("room", said.trim())]),
     }
+}
+
+/// What to say when everything was already on or off. None for other actions.
+pub fn already(action: &str, room: &str, kind: &str, names: &[String]) -> Option<String> {
+    let is = action.strip_prefix("turn_")?;
+    Some(match names {
+        [one] => lex().say(&format!("one_already_{is}"), &[("name", one)]),
+        many => lex().say(&format!("group_already_{is}"), &[("group", &group(room, kind, many.len()))]),
+    })
 }
 
 /// What to say after a local command. `done` are the names that worked.
@@ -848,7 +875,7 @@ mod tests {
     #[test]
     fn lights_without_a_name_follow_the_room() {
         let (h, r) = family();
-        let rooms: Vec<RoomName> = r.iter().map(|(n, a)| RoomName { name: n, aliases: a }).collect();
+        let rooms: Vec<RoomName> = r.iter().map(|(n, a)| RoomName { name: n, aliases: a, lights: &[] }).collect();
         // The speaker's room fills in: every light there, plug-in lamps too, not the speaker plug.
         let (_, _, room, got) = act(room_command("Turn off the light", Some("Family Room"), &rooms, &h));
         assert_eq!(room, "Family Room");
@@ -883,7 +910,7 @@ mod tests {
     #[test]
     fn brightness_color_and_temperature_without_the_model() {
         let (h, r) = family();
-        let rooms: Vec<RoomName> = r.iter().map(|(n, a)| RoomName { name: n, aliases: a }).collect();
+        let rooms: Vec<RoomName> = r.iter().map(|(n, a)| RoomName { name: n, aliases: a, lights: &[] }).collect();
         // By name.
         let (a, v, room, ids) = act(room_command("dim the couch lamp to 40%", None, &rooms, &h));
         assert_eq!((a.as_str(), v, room.as_str(), ids.as_slice()), ("set_brightness", Some(40.0), "", &["light.lamp".to_string()][..]));

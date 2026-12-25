@@ -6,7 +6,7 @@
 //! person asks, with an ETag so an unchanged home costs a `304`. Room presence
 //! comes along with each of those loads (one small request). Nothing polls.
 //!
-//! Device actions run beside that thread, one at a time per device
+//! Actions run beside that thread, one at a time per device or room
 //! ([`Actions`]), so a device that is slow to answer holds up only itself.
 
 use std::collections::{HashMap, VecDeque};
@@ -25,6 +25,14 @@ use crate::client::{Client, HomeReply};
 use crate::secrets::Login;
 use crate::voice::{self, Exchange};
 
+/// What an action is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Target {
+    Device(i64),
+    /// All of a room's lights, as one.
+    Room(i64),
+}
+
 pub enum Command {
     /// Use this server from now on and load the home.
     SetLogin(Login),
@@ -35,8 +43,9 @@ pub enum Command {
     Presence,
     /// Have the server re-read its sources (finds new devices), then load.
     RefreshSources,
-    /// Do something to a device. Runs beside everything else ([`Actions`]).
-    Action { device: i64, req: ActionRequest },
+    /// Do something to a device, or to a room's lights. Runs beside
+    /// everything else ([`Actions`]).
+    Action { target: Target, req: ActionRequest },
     /// Change a device (hide, show, preferred route), then reload.
     Patch { device: i64, patch: DevicePatch },
     /// Fold `from` into `into`, then reload.
@@ -80,7 +89,7 @@ pub enum Command {
     SetAutomationEnabled { id: String, enabled: bool },
     /// Switch a ready-made rule on or off in one room.
     SetRoomRule { room: i64, rule: String, enabled: bool },
-    /// Put a light in or take it out of the "Lights follow people" rule.
+    /// Put a light in or take it out of its room's lights.
     SetLightFollows { device: i64, follows: bool },
     /// Trigger an automation immediately in Home Assistant.
     RunAutomation { id: String },
@@ -89,8 +98,8 @@ pub enum Command {
 #[derive(Debug)]
 pub enum Event {
     Busy(bool),
-    /// An action on this device is running (or no longer is).
-    DeviceBusy(i64, bool),
+    /// An action on this is running (or no longer is).
+    Acting(Target, bool),
     /// A changed home, and how many actions had finished when it was asked
     /// for: a device whose action finished later is newer than in here.
     Home(Box<Home>, u64),
@@ -98,9 +107,9 @@ pub enum Event {
     Duplicates(Vec<Duplicate>),
     /// The home was already current.
     Unchanged,
-    /// A device as it is after an action, and that action's number, counting
-    /// finished ones.
-    Device(Box<Device>, u64),
+    /// The devices an action was for as they are after it, and that action's
+    /// number, counting finished ones.
+    Devices(Vec<Device>, u64),
     /// Who is in which room, or the machine code and detail saying why that is
     /// unknown, paired with round-trip latency in ms.
     /// Never shown in the error banner: the rest of the app works without it.
@@ -124,14 +133,14 @@ pub enum Event {
     AutomationSaved,
 }
 
-/// Runs device actions off the network thread: in order for one device,
-/// side by side for different ones. A thread lives only while its device has
+/// Runs actions off the network thread: in order for one device or room,
+/// side by side for different ones. A thread lives only while its target has
 /// something to do.
 struct Actions {
     emit: Arc<dyn Fn(Event) + Send + Sync>,
     client: Mutex<Option<Client>>,
-    /// What each device still has to do. A device is here while its thread runs.
-    queues: Mutex<HashMap<i64, VecDeque<ActionRequest>>>,
+    /// What each target still has to do. It is here while its thread runs.
+    queues: Mutex<HashMap<Target, VecDeque<ActionRequest>>>,
     /// Actions finished so far, so a home can be told older or newer than one.
     finished: AtomicU64,
 }
@@ -141,46 +150,56 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Actions {
-    fn run(self: &Arc<Self>, device: i64, req: ActionRequest) {
+    fn run(self: &Arc<Self>, target: Target, req: ActionRequest) {
         {
             let mut queues = lock(&self.queues);
-            if let Some(q) = queues.get_mut(&device) {
+            if let Some(q) = queues.get_mut(&target) {
                 q.push_back(req);
                 return;
             }
-            queues.insert(device, VecDeque::from([req]));
+            queues.insert(target, VecDeque::from([req]));
         }
         let actions = Arc::clone(self);
         let spawned = thread::Builder::new().name("arbitrator-act".into()).spawn(move || {
-            (actions.emit)(Event::DeviceBusy(device, true));
-            while let Some(req) = actions.next(device) {
+            (actions.emit)(Event::Acting(target, true));
+            while let Some(req) = actions.next(target) {
                 let client = lock(&actions.client).clone();
-                let result = client.ok_or_else(no_server).and_then(|c| c.action(device, &req));
-                let number = actions.finished.fetch_add(1, Ordering::AcqRel) + 1;
-                (actions.emit)(match result {
-                    Ok(d) => Event::Device(Box::new(d), number),
-                    Err(e) => {
-                        log::warn!("action failed: {} ({})", e.code, e.detail);
-                        Event::Error { code: e.code, detail: e.detail }
-                    }
+                let result = client.ok_or_else(no_server).and_then(|c| match target {
+                    Target::Device(id) => c.action(id, &req).map(|d| (vec![d], Vec::new())),
+                    Target::Room(id) => c.room_lights(id, &req).map(|r| (r.devices, r.failed)),
                 });
+                let number = actions.finished.fetch_add(1, Ordering::AcqRel) + 1;
+                let error = match result {
+                    Ok((devices, failed)) => {
+                        let names: Vec<&str> =
+                            devices.iter().filter(|d| failed.contains(&d.id)).map(|d| d.name.as_str()).collect();
+                        let error = (!failed.is_empty()).then(|| ("some_lights".to_string(), names.join(", ")));
+                        (actions.emit)(Event::Devices(devices, number));
+                        error
+                    }
+                    Err(e) => Some((e.code, e.detail)),
+                };
+                if let Some((code, detail)) = error {
+                    log::warn!("action failed: {code} ({detail})");
+                    (actions.emit)(Event::Error { code, detail });
+                }
             }
-            (actions.emit)(Event::DeviceBusy(device, false));
+            (actions.emit)(Event::Acting(target, false));
         });
         if let Err(e) = spawned {
-            lock(&self.queues).remove(&device);
+            lock(&self.queues).remove(&target);
             (self.emit)(Event::Error { code: "network".into(), detail: e.to_string() });
-            (self.emit)(Event::DeviceBusy(device, false));
+            (self.emit)(Event::Acting(target, false));
         }
     }
 
-    /// The device's next request, or `None` once it has nothing left (which
+    /// The target's next request, or `None` once it has nothing left (which
     /// also ends its turn, so the next action starts a new thread).
-    fn next(&self, device: i64) -> Option<ActionRequest> {
+    fn next(&self, target: Target) -> Option<ActionRequest> {
         let mut queues = lock(&self.queues);
-        let next = queues.get_mut(&device).and_then(VecDeque::pop_front);
+        let next = queues.get_mut(&target).and_then(VecDeque::pop_front);
         if next.is_none() {
-            queues.remove(&device);
+            queues.remove(&target);
         }
         next
     }
@@ -243,7 +262,7 @@ impl Worker {
                     emit(Event::Busy(true));
                     let result = match cmd {
                         Command::Presence | Command::Gate(_) => unreachable!("handled above"),
-                        Command::Action { .. } => unreachable!("sent to the device's own thread"),
+                        Command::Action { .. } => unreachable!("sent to its own thread"),
                         Command::Voice { .. } | Command::VoiceRefreshRetry { .. } => unreachable!("sent to the voice thread"),
                         Command::SetLogin(login) => {
                             etag = None;
@@ -363,7 +382,11 @@ impl Worker {
                         Command::SetLightFollows { device, follows } => match &client {
                             Some(c) => c
                                 .patch_device(device, &DevicePatch { lights_follow: Some(Some(follows)), ..Default::default() })
-                                .map(|_| emit_automations(c, &emit)),
+                                .and_then(|_| {
+                                    // Its room's lights changed with it.
+                                    emit_automations(c, &emit);
+                                    load(Some(c), &mut etag, &emit, &done.finished)
+                                }),
                             None => Err(no_server()),
                         },
                         Command::RunAutomation { id } => match &client {
@@ -386,8 +409,8 @@ impl Worker {
     }
 
     pub fn send(&self, cmd: Command) {
-        if let Command::Action { device, req } = cmd {
-            self.actions.run(device, req);
+        if let Command::Action { target, req } = cmd {
+            self.actions.run(target, req);
             return;
         }
         match cmd {
@@ -616,8 +639,8 @@ mod tests {
         let actions = Arc::new(Actions {
             emit: Arc::new(move |e| {
                 let _ = tx.send(match e {
-                    Event::DeviceBusy(d, on) => format!("{d} {}", if on { "busy" } else { "free" }),
-                    Event::Device(d, _) => format!("{} {}", d.id, d.name),
+                    Event::Acting(Target::Device(d), on) => format!("{d} {}", if on { "busy" } else { "free" }),
+                    Event::Devices(d, _) => format!("{} {}", d[0].id, d[0].name),
                     e => format!("{e:?}"),
                 });
             }),
@@ -625,7 +648,7 @@ mod tests {
             queues: Mutex::default(),
             finished: AtomicU64::new(0),
         });
-        let act = |device, action: &str| actions.run(device, ActionRequest { action: action.into(), ..Default::default() });
+        let act = |device, action: &str| actions.run(Target::Device(device), ActionRequest { action: action.into(), ..Default::default() });
         act(1, "turn_on");
         act(1, "turn_off");
         act(2, "turn_on");
@@ -637,6 +660,41 @@ mod tests {
         assert!(at("2 free") < at("1 turn_on"), "{events:?}");
         assert_eq!(actions.finished.load(Ordering::Acquire), 3);
         assert!(lock(&actions.queues).is_empty());
+    }
+
+    #[test]
+    fn a_rooms_lights_go_in_one_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(lines.read_line(&mut head).unwrap() > 0);
+            }
+            let devices = crate::sample::home().devices.into_iter().filter(|d| [3, 12].contains(&d.id)).collect();
+            let body = serde_json::to_string(&arbitrator_api::RoomLightsReply { devices, failed: vec![12] }).unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            head.lines().next().unwrap().to_string()
+        });
+        let (tx, rx) = channel();
+        let actions = Arc::new(Actions {
+            emit: Arc::new(move |e| {
+                let _ = tx.send(e);
+            }),
+            client: Mutex::new(Client::new(&url, "tok").ok()),
+            queues: Mutex::default(),
+            finished: AtomicU64::new(0),
+        });
+        actions.run(Target::Room(2), ActionRequest { action: "turn_off".into(), ..Default::default() });
+        let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(next(), Event::Acting(Target::Room(2), true)));
+        assert!(matches!(next(), Event::Devices(d, 1) if d.len() == 2));
+        // The one that failed, by name.
+        assert!(matches!(next(), Event::Error { code, detail } if code == "some_lights" && detail == "Office"));
+        assert!(matches!(next(), Event::Acting(Target::Room(2), false)));
+        assert!(server.join().unwrap().starts_with("POST /v1/rooms/2/lights "));
     }
 
     #[test]
@@ -681,10 +739,10 @@ mod tests {
         let worker = Worker::spawn(move |e| {
             let _ = tx.send(e);
         });
-        worker.send(Command::Action { device: 7, req: ActionRequest::default() });
+        worker.send(Command::Action { target: Target::Device(7), req: ActionRequest::default() });
         let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(matches!(next(), Event::DeviceBusy(7, true)));
+        assert!(matches!(next(), Event::Acting(Target::Device(7), true)));
         assert!(matches!(next(), Event::Error { code, .. } if code == "no_server"));
-        assert!(matches!(next(), Event::DeviceBusy(7, false)));
+        assert!(matches!(next(), Event::Acting(Target::Device(7), false)));
     }
 }

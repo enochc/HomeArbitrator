@@ -11,7 +11,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use arbitrator_api::{codes, room_key, room_rules, Device, Entity, Home, RoomRule, RoomRulePatch, RuleLight};
+use arbitrator_api::{codes, room_key, room_rules, Device, Entity, Home, RoomLight, RoomRule, RoomRulePatch, RuleLight};
 use arbitrator_core::{home, house};
 use axum::{
     extract::{rejection::JsonRejection, Path, State},
@@ -65,7 +65,7 @@ const LIGHT_ANSWERS: &str = "00:01:00";
 const LIGHT_TRIES: u32 = 3;
 
 /// Which devices a person put in or took out (`home::lights_follow`).
-type Choices = HashMap<i64, bool>;
+pub(crate) type Choices = HashMap<i64, bool>;
 
 /// What to switch for a device the light rule could control: its light, or
 /// the switch of a plug. The preferred route comes first. `None` for the rest.
@@ -100,6 +100,12 @@ fn candidates<'a>(home: &'a Home, choices: &Choices, room: i64) -> Vec<(&'a Devi
 
 fn lights_in<'a>(home: &'a Home, choices: &Choices, room: i64) -> Vec<&'a Entity> {
     candidates(home, choices, room).into_iter().filter(|(.., on)| *on).map(|(_, e, _)| e).collect()
+}
+
+/// The same, as clients get them (`Room::lights`).
+pub(crate) fn room_lights(home: &Home, choices: &Choices, room: i64) -> Vec<RoomLight> {
+    let lights = candidates(home, choices, room).into_iter().filter(|(.., on)| *on);
+    lights.map(|(d, e, _)| RoomLight { device_id: d.id, entity_id: e.id.clone() }).collect()
 }
 
 fn load(c: &rusqlite::Connection) -> rusqlite::Result<(Home, Choices)> {

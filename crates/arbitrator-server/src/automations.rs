@@ -1323,6 +1323,7 @@ mod tests {
             floor_id: None,
             floor: None,
             aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            lights: vec![],
         };
         let mut h = test_home();
         h.rooms = vec![room(1, "Attic", &["Loft", "Den"]), room(2, "Den", &[])];

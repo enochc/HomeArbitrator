@@ -60,7 +60,7 @@ use self::{
     lexicon::lex,
     logic::{Entity, Intent, Outcome, RoomCommand, RoomName},
 };
-use crate::{error, internal, App};
+use crate::{error, internal, room_lights::load_home, App};
 
 /// Domains the model may act on. Sensors, the sun and the weather are in the
 /// database for questions, not for commands.
@@ -204,7 +204,7 @@ fn voice_entities(home: &Home) -> (Vec<Entity>, HashMap<String, String>) {
 }
 
 fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
-    let home = home::load_home(conn, false)?;
+    let home = load_home(conn, false)?;
     let (entities, sources) = voice_entities(&home);
     let facts = db_house::get_facts(conn)?.join("\n");
     let rules = read_rules(conn)?;
@@ -479,8 +479,7 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
     // settled here. Said if the model can't settle it either.
     let mut unsettled: Option<String> = None;
     if matched.is_none() {
-        let rooms: Vec<RoomName> =
-            snap.home.rooms.iter().map(|r| RoomName { name: &r.name, aliases: &r.aliases }).collect();
+        let rooms: Vec<RoomName> = snap.home.rooms.iter().map(Into::into).collect();
         match logic::room_command(heard, room, &rooms, entities) {
             RoomCommand::NotOne => {}
             RoomCommand::Act { action, value, room, kind, ids } => {
@@ -673,20 +672,14 @@ fn execute_all(app: &App, rt: &Handle, intents: &[Intent], snap: &Snapshot) -> V
     let mut todo = Vec::new();
     for (n, i) in intents.iter().enumerate() {
         match resolve(app, i, snap) {
-            Ok((connector, action)) => todo.push((n, connector.id(), action)),
+            Ok((connector, action)) => todo.push((n, (connector.id(), action))),
             Err(say) => results[n] = Err(say),
         }
     }
-    for c in &app.connectors {
-        let mine = todo.iter().filter(|(_, source, _)| *source == c.id());
-        let (places, actions): (Vec<usize>, Vec<Action>) = mine.map(|(n, _, a)| (*n, a.clone())).unzip();
-        if actions.is_empty() {
-            continue;
-        }
-        let answers = rt.block_on(c.execute_all(&actions));
-        for ((n, action), answer) in places.into_iter().zip(&actions).zip(answers) {
-            results[n] = answer.map(|_| ()).map_err(|e| no_response(snap, c.id(), action, &e));
-        }
+    let (places, actions): (Vec<usize>, Vec<(&str, Action)>) = todo.into_iter().unzip();
+    let answers = rt.block_on(app.execute_all(&actions));
+    for ((n, (source, action)), answer) in places.into_iter().zip(&actions).zip(answers) {
+        results[n] = answer.map(|_| ()).map_err(|e| no_response(snap, source, action, &e));
     }
     results
 }
@@ -705,19 +698,30 @@ fn room_reply(
     ids: &[String],
     started: Instant,
 ) -> Value {
-    let intents: Vec<Intent> = ids
+    // Some lights' remotes only toggle, so "off" would turn one on that is
+    // off. A light named by itself always gets its command (the matcher).
+    let wanted = action.strip_prefix("turn_").filter(|_| kind == "light");
+    let (already, todo): (Vec<String>, Vec<String>) = ids.iter().cloned().partition(|id| {
+        let e = snap.home.devices.iter().flat_map(|d| &d.entities).find(|e| &e.id == id);
+        e.zip(wanted).is_some_and(|(e, value)| app.is_already(e, value))
+    });
+    let names: Vec<String> = already.iter().map(|id| entity_name(snap, id)).collect();
+    let nothing = logic::already(action, room, kind, &names).filter(|_| todo.is_empty());
+    let ids = if todo.is_empty() { &already } else { &todo };
+    let intents: Vec<Intent> = todo
         .iter()
         .map(|id| Intent { action: action.into(), entity_id: id.clone(), value, say: String::new() })
         .collect();
     let mut done = Vec::new();
     let mut failed = Vec::new();
-    for (id, result) in ids.iter().zip(execute_all(app, rt, &intents, snap)) {
+    for (id, result) in todo.iter().zip(execute_all(app, rt, &intents, snap)) {
         match result {
             Ok(()) => done.push(entity_name(snap, id)),
             Err(say) => failed.push(say),
         }
     }
     let say = match (done.is_empty(), failed.as_slice()) {
+        (true, []) => nothing.unwrap_or_default(),
         (false, []) => logic::room_confirmation(action, value, room, kind, &done),
         (true, [one]) => one.clone(),
         (true, _) => {
@@ -1101,7 +1105,7 @@ mod tests {
         let home = Home {
             houses: vec![],
             floors: vec![],
-            rooms: vec![Room { id: 1, name: "Bedroom".into(), house_id: 1, floor_id: None, floor: None, aliases: vec![] }],
+            rooms: vec![Room { id: 1, name: "Bedroom".into(), house_id: 1, floor_id: None, floor: None, aliases: vec![], lights: vec![] }],
             devices: vec![
                 Device {
                     id: 1,

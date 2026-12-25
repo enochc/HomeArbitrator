@@ -159,6 +159,96 @@ impl Tile {
     }
 }
 
+/// A room's lights as one: its main switch. Which lights those are is the
+/// server's `Room::lights`, the same ones "turn off the lights" switches.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RoomLight {
+    /// How many there are, leaving out any that don't respond.
+    pub lights: usize,
+    pub on: usize,
+    /// Brightness in percent, averaged over those on that dim.
+    pub level: Option<i32>,
+    pub can_dim: bool,
+    /// None of them responds.
+    pub unavailable: bool,
+}
+
+/// The lights of a room that count, each with its device.
+fn lights_of(home: &Home, room: i64) -> impl Iterator<Item = (&Device, &Entity)> {
+    home.rooms.iter().filter(move |r| r.id == room).flat_map(|r| &r.lights).filter_map(|l| {
+        let d = home.devices.iter().find(|d| d.id == l.device_id)?;
+        Some((d, d.entities.iter().find(|e| e.id == l.entity_id)?))
+    })
+}
+
+fn is_on(e: &Entity) -> bool {
+    e.state.as_ref().is_some_and(|s| s.value == "on")
+}
+
+fn dims(e: &Entity) -> bool {
+    e.actions.iter().any(|a| a == "set_brightness")
+}
+
+/// The room whose main switch works this device's light.
+pub fn room_of_light(home: &Home, device: i64) -> Option<i64> {
+    home.rooms.iter().find(|r| r.lights.iter().any(|l| l.device_id == device)).map(|r| r.id)
+}
+
+/// What a request for all of a room's lights asks of one of them, or `None`
+/// when it leaves that one alone. Dimming takes the ones that are on, and all
+/// of them when none is: turning one down never turns another on. The server
+/// decides the same way.
+pub fn light_request(home: &Home, room: i64, device: i64, req: &ActionRequest) -> Option<ActionRequest> {
+    let (_, e) = lights_of(home, room).find(|(d, _)| d.id == device)?;
+    if req.action == "set_brightness" {
+        let any_on = lights_of(home, room).any(|(_, e)| dims(e) && is_on(e));
+        if !dims(e) || (any_on && !is_on(e)) {
+            return None;
+        }
+    }
+    Some(ActionRequest { entity_id: Some(e.id.clone()), ..req.clone() })
+}
+
+/// The room's main switch, or `None` for a room without lights (or a server
+/// that doesn't say which they are). `asked` is what a device was last asked,
+/// shown as done until the server answers.
+pub fn room_light(home: &Home, room: i64, asked: impl Fn(i64) -> Option<ActionRequest>) -> Option<RoomLight> {
+    let mut out = RoomLight::default();
+    let mut any = false;
+    let mut levels = Vec::new();
+    for (d, e) in lights_of(home, room) {
+        any = true;
+        out.can_dim |= dims(e);
+        if e.state.as_ref().is_some_and(|s| s.value == "unavailable") {
+            continue;
+        }
+        let mut on = is_on(e);
+        let mut level = num(e, "brightness").map(|b| (b / 255.0 * 100.0).round() as i32);
+        let mine = |r: &ActionRequest| match &r.entity_id {
+            Some(id) => *id == e.id,
+            None => main_entity(d).is_some_and(|m| m.id == e.id),
+        };
+        if let Some(req) = asked(d.id).filter(mine) {
+            match req.action.as_str() {
+                "turn_on" => on = true,
+                "turn_off" => on = false,
+                "set_brightness" => (on, level) = (true, req.value.map(|v| v.round() as i32)),
+                _ => {}
+            }
+        }
+        out.lights += 1;
+        if on {
+            out.on += 1;
+            levels.extend(level.filter(|_| dims(e)));
+        }
+    }
+    out.unavailable = out.lights == 0;
+    if !levels.is_empty() {
+        out.level = Some((levels.iter().sum::<i32>() as f64 / levels.len() as f64).round() as i32);
+    }
+    any.then_some(out)
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PartLight {
     pub entity_id: String,
@@ -176,12 +266,12 @@ pub struct PartLight {
 /// for the tile's light row.
 fn part_light_view(d: &Device) -> Option<PartLight> {
     part_light(d).map(|l| {
-        let on = l.state.as_ref().is_some_and(|s| s.value == "on");
+        let on = is_on(l);
         PartLight {
             entity_id: l.id.clone(),
             on,
             level: num(l, "brightness").filter(|_| on).map(|b| (b / 255.0 * 100.0).round() as i32),
-            can_dim: l.actions.iter().any(|a| a == "set_brightness"),
+            can_dim: dims(l),
             hold: button_for(d, "start_dimming").zip(button_for(d, "stop_dimming")),
             white: button_for(d, "cycle_white"),
         }
@@ -1744,6 +1834,40 @@ mod tests {
         // Before the home has loaded there are no floors to go by.
         let got: Vec<&str> = scanner_order(None, &["Office", "loft", "Family Room"], |r| r).into_iter().copied().collect();
         assert_eq!(got, ["Family Room", "loft", "Office"]);
+    }
+
+    #[test]
+    fn a_rooms_lights_work_as_one() {
+        let mut home = crate::sample::home();
+        let req = |action: &str, value: Option<f64>| ActionRequest { action: action.into(), value, ..Default::default() };
+        let light = |home: &Home, room, asked: Option<&ActionRequest>| {
+            room_light(home, room, |d| light_request(home, room, d, asked?)).unwrap()
+        };
+        // The Bedroom: a fan's light at 40% and a lamp that is off.
+        let bedroom = light(&home, 3, None);
+        assert_eq!((bedroom.lights, bedroom.on, bedroom.level, bedroom.can_dim), (2, 1, Some(40), true));
+        let on = light(&home, 3, Some(&req("turn_on", None)));
+        assert_eq!((on.on, on.level), (2, Some(40)), "the lamp's brightness isn't known yet");
+        assert_eq!(light(&home, 3, Some(&req("turn_off", None))).on, 0);
+        // Dimming leaves the lamp off, until nothing is on.
+        let dim = req("set_brightness", Some(20.0));
+        assert_eq!(light_request(&home, 3, 8, &dim), None);
+        assert_eq!(light_request(&home, 3, 13, &dim).unwrap().entity_id.as_deref(), Some("light.loft_fan_light"));
+        assert_eq!((light(&home, 3, Some(&dim)).on, light(&home, 3, Some(&dim)).level), (1, Some(20)));
+        let state = |home: &mut Home, id: &str, value: &str| {
+            let mut all = home.devices.iter_mut().flat_map(|d| &mut d.entities);
+            all.find(|e| e.id == id).unwrap().state.as_mut().unwrap().value = value.into();
+        };
+        state(&mut home, "light.loft_fan_light", "off");
+        assert_eq!(light(&home, 3, None).level, None);
+        assert_eq!(light(&home, 3, Some(&dim)).on, 2);
+        // One that doesn't respond isn't counted; with none left it says so.
+        state(&mut home, "light.loft_fan_light", "unavailable");
+        assert_eq!((light(&home, 3, None).lights, light(&home, 3, None).unavailable), (1, false));
+        state(&mut home, "light.bedside", "unavailable");
+        assert!(light(&home, 3, None).unavailable);
+        assert_eq!(room_light(&home, 4, |_| None), None, "a room without lights");
+        assert_eq!((room_of_light(&home, 13), room_of_light(&home, 2)), (Some(3), None));
     }
 
     #[test]

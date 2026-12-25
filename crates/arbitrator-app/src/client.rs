@@ -7,7 +7,7 @@ use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
     ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Device,
     DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceMark, PresenceName,
-    PresenceRoom, Room, RoomPatch, RoomRulePatch,
+    PresenceRoom, Room, RoomLightsReply, RoomPatch, RoomRulePatch,
 };
 
 /// Why a request failed. `code` values are the server's machine codes
@@ -104,6 +104,11 @@ impl Client {
     /// `PATCH /v1/rooms/{id}`: rename a room or put it on a floor.
     pub fn patch_room(&self, room: i64, patch: &RoomPatch) -> Result<Room, ClientError> {
         read_json(self.send("PATCH", &format!("/v1/rooms/{room}"), patch)?)
+    }
+
+    /// `POST /v1/rooms/{id}/lights`: switch or dim a room's lights together.
+    pub fn room_lights(&self, room: i64, req: &ActionRequest) -> Result<RoomLightsReply, ClientError> {
+        read_json(self.send("POST", &format!("/v1/rooms/{room}/lights"), req)?)
     }
 
     /// `POST /v1/rooms/{into}/merge`: fold room `from` into room `into`.

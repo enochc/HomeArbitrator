@@ -12,6 +12,7 @@ pub mod config;
 pub mod layout;
 pub mod presence;
 pub mod push;
+pub mod room_lights;
 pub mod voice;
 
 use std::sync::{Arc, Mutex};
@@ -21,8 +22,8 @@ use arbitrator_api::{
     RefreshReport, RoomPatch,
     SourceReport,
 };
-use arbitrator_connectors::Connector;
-use arbitrator_core::{clients, edit, home, house, sync};
+use arbitrator_connectors::{Connector, ConnectorError};
+use arbitrator_core::{clients, edit, home, house, sync, Action, Outcome};
 use axum::{
     extract::{rejection::JsonRejection, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
@@ -96,6 +97,32 @@ impl App {
         Ok(out?)
     }
 
+    /// Whether an entity is saved as `value` ("on", "off") by a source that
+    /// reports every change. Without push, a saved state may be long out of
+    /// date.
+    pub(crate) fn is_already(&self, e: &arbitrator_api::Entity, value: &str) -> bool {
+        e.state.as_ref().is_some_and(|s| s.value == value)
+            && self.connectors.iter().any(|c| c.id() == e.source && c.push().is_some())
+    }
+
+    /// Carry out several actions together, each named with its source's id. A
+    /// source gets all of its own at once, so they act at the same time. One
+    /// result per action, in order.
+    pub(crate) async fn execute_all(&self, actions: &[(&str, Action)]) -> Vec<Result<Outcome, ConnectorError>> {
+        let mut results: Vec<_> =
+            actions.iter().map(|(source, _)| Err(ConnectorError::Unreachable(format!("no connector {source}")))).collect();
+        for c in &self.connectors {
+            let mine = actions.iter().enumerate().filter(|(_, (source, _))| *source == c.id());
+            let (places, mine): (Vec<usize>, Vec<Action>) = mine.map(|(n, (_, a))| (n, a.clone())).unzip();
+            if !mine.is_empty() {
+                for (n, answer) in places.into_iter().zip(c.execute_all(&mine).await) {
+                    results[n] = answer;
+                }
+            }
+        }
+        results
+    }
+
     /// Re-run discovery on every source. `None` if a refresh is already running.
     pub async fn refresh(&self) -> Option<RefreshReport> {
         let _guard = self.refreshing.try_lock().ok()?;
@@ -164,6 +191,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/duplicates/dismiss", post(post_dismiss))
         .route("/v1/rooms/{id}", patch(patch_room))
         .route("/v1/rooms/{id}/merge", post(post_room_merge))
+        .route("/v1/rooms/{id}/lights", post(room_lights::post_room_lights))
         .route("/v1/floors", post(post_floor))
         .route("/v1/floors/{id}", patch(patch_floor))
         .route("/v1/houses/{id}", patch(patch_house))
@@ -233,7 +261,7 @@ struct HomeQuery {
 
 async fn get_home(State(app): State<Arc<App>>, Query(q): Query<HomeQuery>, headers: HeaderMap) -> Response {
     let include_hidden = q.include_hidden;
-    let home = match app.db(move |c| home::load_home(c, include_hidden)).await {
+    let home = match app.db(move |c| room_lights::load_home(c, include_hidden)).await {
         Ok(h) => h,
         Err(e) => {
             tracing::error!("load home: {e:#}");
@@ -367,7 +395,9 @@ fn shows(state: &arbitrator_api::State, req: &ActionRequest) -> bool {
         "turn_off" => state.value == "off",
         "set_brightness" => {
             let level = state.attributes.get("brightness").and_then(serde_json::Value::as_f64).map(|b| b / 255.0 * 100.0);
-            level.zip(req.value).is_some_and(|(is, asked)| (is - asked).abs() < 1.0)
+            // A light at 0 percent is off, and reports no level.
+            (req.value == Some(0.0) && state.value == "off")
+                || level.zip(req.value).is_some_and(|(is, asked)| (is - asked).abs() < 1.0)
         }
         _ => false,
     }
@@ -405,11 +435,7 @@ async fn post_action(
     let action = arbitrator_core::Action { external_id: entity.id.clone(), action: req.action.clone(), value: req.value, saturation: req.saturation, option: req.option.clone() };
     if let Err(e) = connector.execute(&action).await {
         tracing::warn!(device = id, entity = %entity.id, action = %req.action, "action failed: {e}");
-        let status = match e {
-            arbitrator_connectors::ConnectorError::Unsupported => StatusCode::UNPROCESSABLE_ENTITY,
-            _ => StatusCode::BAD_GATEWAY,
-        };
-        return error(status, e.code());
+        return action_error(&e);
     }
     tracing::info!(device = id, entity = %entity.id, action = %req.action, value = ?req.value, "action");
     match req.action.as_str() {
@@ -424,26 +450,72 @@ async fn post_action(
     if entity.domain == "button" {
         return Json(device).into_response();
     }
-    let before = entity.state.clone();
-    let eid = entity.id.clone();
+    let asked = vec![Asked { settles: true, ..Asked::of(id, entity) }];
+    match settle(&app, &req, asked, vec![id]).await {
+        Ok(mut found) => match found.pop() {
+            Some(d) => Json(d).into_response(),
+            None => error(StatusCode::NOT_FOUND, codes::NOT_FOUND),
+        },
+        Err(e) => internal(e),
+    }
+}
+
+/// The answer for an action its source refused or never got.
+fn action_error(e: &ConnectorError) -> Response {
+    let status = match e {
+        ConnectorError::Unsupported => StatusCode::UNPROCESSABLE_ENTITY,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    error(status, e.code())
+}
+
+/// An entity that was sent an action, and its state at that moment.
+struct Asked {
+    device: i64,
+    entity: String,
+    before: Option<arbitrator_api::State>,
+    /// Whether to wait for it at all.
+    settles: bool,
+    /// When it has had its [`ACTION_REST`].
+    rested: Option<tokio::time::Instant>,
+}
+
+impl Asked {
+    /// One that doesn't answer has nothing to wait for: sources drop the
+    /// command, and everything else would be held up by it.
+    fn of(device: i64, e: &arbitrator_api::Entity) -> Self {
+        let settles = e.state.as_ref().is_none_or(|s| s.value != "unavailable");
+        Asked { device, entity: e.id.clone(), before: e.state.clone(), settles, rested: None }
+    }
+}
+
+/// Wait until the saved state of everything in `asked` shows what was asked
+/// for, and answer with `devices` as they are then. When a state can't tell,
+/// that is [`ACTION_REST`] after its first change, and without any change
+/// after [`ACTION_SETTLE`].
+async fn settle(app: &App, req: &ActionRequest, mut asked: Vec<Asked>, devices: Vec<i64>) -> anyhow::Result<Vec<Device>> {
     let deadline = tokio::time::Instant::now() + ACTION_SETTLE;
-    let mut until = deadline;
+    let devices = Arc::new(devices);
     loop {
         // Listens from here on, so a change saved during the read counts.
         let saved = app.state_saved.notified();
-        let device = match app.db(move |c| home::load_device(c, id)).await {
-            Ok(Some(d)) => d,
-            Ok(None) => return error(StatusCode::NOT_FOUND, codes::NOT_FOUND),
-            Err(e) => return internal(e),
-        };
-        let state = device.entities.iter().find(|e| e.id == eid).and_then(|e| e.state.as_ref());
+        let ids = devices.clone();
+        let found = app
+            .db(move |c| ids.iter().filter_map(|id| home::load_device(c, *id).transpose()).collect::<rusqlite::Result<Vec<_>>>())
+            .await?;
         let now = tokio::time::Instant::now();
-        if state.is_some_and(|s| shows(s, &req)) || now >= until {
-            return Json(device).into_response();
+        asked.retain_mut(|a| {
+            let device = found.iter().find(|d| d.id == a.device);
+            let state = device.and_then(|d| d.entities.iter().find(|e| e.id == a.entity)).and_then(|e| e.state.as_ref());
+            if a.rested.is_none() && state != a.before.as_ref() {
+                a.rested = Some(now + ACTION_REST);
+            }
+            a.settles && device.is_some() && !state.is_some_and(|s| shows(s, req)) && a.rested.is_none_or(|t| now < t)
+        });
+        if asked.is_empty() || now >= deadline {
+            return Ok(found);
         }
-        if until == deadline && state != before.as_ref() {
-            until = deadline.min(now + ACTION_REST);
-        }
+        let until = asked.iter().filter_map(|a| a.rested).min().map_or(deadline, |t| t.min(deadline));
         let _ = tokio::time::timeout_at(until, saved).await;
     }
 }

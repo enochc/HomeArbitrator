@@ -83,6 +83,22 @@ export struct ControlItem {
     part: bool,
 }
 
+// A room's lights as one: its main switch (view.rs RoomLight).
+export struct RoomLightItem {
+    // False for a room without lights.
+    shown: bool,
+    // How many respond, and how many of those are on.
+    lights: int,
+    on: int,
+    level: int,
+    has-level: bool,
+    can-dim: bool,
+    // None of them responds.
+    gone: bool,
+    // An action on them together is on its way.
+    busy: bool,
+}
+
 export struct RoomItem {
     id: int,
     name: string,
@@ -93,6 +109,7 @@ export struct RoomItem {
     people-n: int,
     // The person using the app is here.
     me: bool,
+    light: RoomLightItem,
 }
 
 // What one scanner last heard from a phone.
@@ -222,6 +239,16 @@ export global Labels {
         if me { return people == "" ? @tr("You're here") : @tr("You and {} are here", people); }
         if people == "" { return ""; }
         return n == 1 ? @tr("{} is here", people) : @tr("{} are here", people);
+    }
+
+    // How a room's lights are: "On", "2 of 3 on · 60%", "Off".
+    public pure function lights(l: RoomLightItem) -> string {
+        if l.gone { return @tr("Not responding"); }
+        if l.on == 0 { return @tr("Off"); }
+        if l.on < l.lights {
+            return l.has-level ? @tr("{} of {} on · {}%", l.on, l.lights, l.level) : @tr("{} of {} on", l.on, l.lights);
+        }
+        return l.has-level ? @tr("On · {}%", l.level) : @tr("On");
     }
 
     // "12 s ago", "4 min ago", "3 h ago".
@@ -401,6 +428,7 @@ export global Labels {
         if code == "server_outdated" { return @tr("The server is older than this app and needs an update."); }
         if code == "not_found" { return @tr("That device is gone. Refresh to update the list."); }
         if code == "automations_off" { return @tr("Home Assistant isn't configured on the server for automations."); }
+        if code == "some_lights" { return @tr("Some of the lights didn't respond."); }
         if code == "no_lights" { return @tr("That room has no lights to control. Move one there first."); }
         if code == "empty_name" { return @tr("Enter a name first."); }
         if code == "bad_height" { return @tr("A floor height has to be between 1 and 10 metres."); }
@@ -1505,13 +1533,144 @@ export component DeviceControls inherits VerticalLayout {
     }
 }
 
+// The bulb of a room's main light: lit while any of its lights is on.
+component RoomBulb inherits Rectangle {
+    in property <RoomLightItem> light;
+    in property <length> size: 40px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: light.on > 0 ? Theme.active : Theme.surface-hover;
+    animate background { duration: 130ms; easing: ease-out; }
+    VectorIcon {
+        commands: Icons.light;
+        tint: light.on > 0 ? #1b1407 : Theme.text-secondary;
+        icon-size: root.size * 0.55;
+    }
+}
+
+component RoomDimmer inherits DimmerSlider {
+    in property <RoomLightItem> light;
+    in property <string> room;
+    callback action(string, float);
+    label: @tr("{} brightness", root.room);
+    minimum: 1;
+    maximum: 100;
+    value: light.has-level ? light.level : 0;
+    dimmed: light.on == 0;
+    enabled: !light.gone && !light.busy;
+    released(v) => { root.action("set_brightness", Math.round(v)); }
+}
+
+// A room's lights as one, the first thing in the room. The whole top of it is
+// the switch, like the one on the wall.
+component RoomLightCard inherits Rectangle {
+    in property <RoomLightItem> light;
+    in property <string> room;
+    // (action, value)
+    callback action(string, float);
+
+    property <bool> on: light.on > 0;
+    property <bool> can-press: !light.gone && !light.busy;
+    // Room for the slider beside the name.
+    property <bool> wide: self.width >= 520px;
+    function flip() {
+        if root.can-press { root.action(root.on ? "turn_off" : "turn_on", 0); }
+    }
+
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: root.on ? Theme.active.with-alpha(0.7) : Theme.border;
+    background: root.on ? Theme.active.with-alpha(0.18) : Theme.surface-alt;
+    opacity: light.gone ? 0.55 : 1;
+    animate background, border-color { duration: 130ms; easing: ease-out; }
+    // Its own size, not from what is in it: that depends on the width.
+    min-width: 0px;
+    height: !root.wide && light.can-dim ? 114px : 72px;
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        Rectangle {
+            height: 72px;
+            touch := TouchArea {
+                enabled: root.can-press;
+                mouse-cursor: self.enabled ? pointer : default;
+                clicked => { root.flip(); }
+            }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    RoomBulb { light: light; size: 44px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: root.wide ? 0 : 1;
+                    Text {
+                        text: @tr("Lights");
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: Labels.lights(light);
+                        color: root.on ? Theme.active : Theme.muted;
+                        font-size: 14px;
+                        font-weight: 500;
+                        min-width: root.wide ? 120px : 0px;
+                        overflow: elide;
+                    }
+                }
+                if root.wide && light.can-dim: VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    RoomDimmer {
+                        light: light;
+                        room: root.room;
+                        action(name, value) => { root.action(name, value); }
+                    }
+                }
+                if root.wide && !light.can-dim: Rectangle { horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    ToggleSwitch {
+                        label: @tr("{} lights", root.room);
+                        checked: root.on;
+                        controlled: true;
+                        enabled: root.can-press;
+                        toggled => { root.flip(); }
+                    }
+                }
+            }
+        }
+        if !root.wide && light.can-dim: VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 14px;
+            RoomDimmer {
+                light: light;
+                room: root.room;
+                action(name, value) => { root.action(name, value); }
+            }
+        }
+    }
+}
+
 // A room's devices: tiles as tall as what they hold, side by side when there
 // is room, then its sensors, then whatever comes after (@children).
 export component DeviceGrid inherits Rectangle {
     in property <[DeviceItem]> devices;
     // The room shown: another one starts at the top again.
     in property <int> room;
+    in property <string> room-name;
+    in property <RoomLightItem> light;
     callback action(int, string, string, float);
+    callback lights(string, float);
     callback menu(int);
     changed room => { view.content-y = 0; }
 
@@ -1534,7 +1693,13 @@ export component DeviceGrid inherits Rectangle {
         VerticalLayout {
             padding: Theme.gap;
             padding-top: 4px;
+            spacing: 10px;
             alignment: start;
+            if root.light.shown: RoomLightCard {
+                light: root.light;
+                room: root.room-name;
+                action(name, value) => { root.lights(name, value); }
+            }
             HorizontalLayout {
                 spacing: Theme.gap;
                 alignment: start;
@@ -1569,6 +1734,8 @@ export component RoomLine inherits Rectangle {
     // For the sidebar of a wide window.
     in property <bool> tight;
     callback clicked();
+    // The room's main light switch, right in the list.
+    callback light-clicked();
     accessible-role: button;
     accessible-label: Labels.room(room.id, room.name);
     accessible-action-default => { root.clicked(); }
@@ -1580,6 +1747,11 @@ export component RoomLine inherits Rectangle {
         : transparent;
     animate background { duration: 100ms; }
 
+    // Below the rest, so the bulb gets its own taps.
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
     HorizontalLayout {
         padding-left: root.tight ? 12px : 16px;
         padding-right: root.tight ? 10px : 12px;
@@ -1622,6 +1794,30 @@ export component RoomLine inherits Rectangle {
             vertical-alignment: center;
             horizontal-stretch: 0;
         }
+        if !root.tight && room.light.shown: VerticalLayout {
+            alignment: center;
+            bulb := RoomBulb {
+                light: room.light;
+                size: 38px;
+                opacity: room.light.gone || room.light.busy ? 0.45 : 1;
+                animate opacity { duration: 120ms; delay: 150ms; }
+                accessible-role: switch;
+                accessible-label: @tr("{} lights", room.name);
+                accessible-checkable: true;
+                accessible-checked: room.light.on > 0;
+                accessible-enabled: bulb-touch.enabled;
+                accessible-action-default => { if bulb-touch.enabled { root.light-clicked(); } }
+                bulb-touch := TouchArea {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 48px;
+                    height: root.height;
+                    enabled: !room.light.gone && !room.light.busy;
+                    mouse-cursor: self.enabled ? pointer : default;
+                    clicked => { root.light-clicked(); }
+                }
+            }
+        }
         if !root.tight: VerticalLayout {
             alignment: center;
             VectorIcon {
@@ -1630,10 +1826,6 @@ export component RoomLine inherits Rectangle {
                 icon-size: 20px;
             }
         }
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 

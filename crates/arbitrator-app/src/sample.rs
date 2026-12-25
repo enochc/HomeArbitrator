@@ -1,7 +1,7 @@
 //! A small made-up home for tests and the screenshot example. Not real entity
 //! IDs from any house.
 
-use arbitrator_api::{Controls, Device, Entity, Floor, Home, House, PersonPresence, Presence, Room, RoomChange, ScannerReading, ScannerStatus, State};
+use arbitrator_api::{Controls, Device, Entity, Floor, Home, House, PersonPresence, Presence, Room, RoomChange, RoomLight, ScannerReading, ScannerStatus, State};
 use serde_json::{json, Map, Value};
 
 fn routed(mut e: Entity, via: &[&str]) -> Entity {
@@ -54,7 +54,14 @@ fn room(id: i64, name: &str, floor: Option<(i64, &str)>) -> Room {
         floor_id: floor.map(|f| f.0),
         floor: floor.map(|f| f.1.to_string()),
         aliases: vec![],
+        lights: vec![],
     }
+}
+
+/// `room` with these as its lights: (device id, entity id).
+fn lit(mut room: Room, lights: &[(i64, &str)]) -> Room {
+    room.lights = lights.iter().map(|(d, e)| RoomLight { device_id: *d, entity_id: e.to_string() }).collect();
+    room
 }
 
 const LIGHT: &[&str] = &["turn_on", "turn_off", "toggle", "set_brightness", "set_color", "set_color_temp"];
@@ -73,9 +80,9 @@ pub fn home() -> Home {
             Floor { id: 2, house_id: 1, name: "Upstairs".into(), level: Some(1), height_m: None },
         ],
         rooms: vec![
-            room(2, "Living Room", main),
-            room(1, "Kitchen", main),
-            room(3, "Bedroom", up),
+            lit(room(2, "Living Room", main), &[(3, "light.lamp"), (12, "light.office_office")]),
+            lit(room(1, "Kitchen", main), &[(1, "light.ceiling")]),
+            lit(room(3, "Bedroom", up), &[(13, "light.loft_fan_light"), (8, "light.bedside")]),
             room(4, "Garage", None),
         ],
         devices: vec![

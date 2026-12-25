@@ -4,7 +4,7 @@ import { ExchangeItem, VoicePanel } from "voice.slint";
 import { Icons, VectorIcon } from "icons.slint";
 import { AskLine, BottomNav, MorePage, Page, PageHeader, RoomsList, Sidebar } from "nav.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChoiceItem, RoomItem, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
+import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
 
 export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, ScannerItem, ScannerStatusItem }
 
@@ -1306,6 +1306,8 @@ export component AppWindow inherits Window {
     in property <int> room-id;
     in property <string> room-title;
     in property <[DeviceItem]> devices;
+    // Its lights as one.
+    in property <RoomLightItem> room-light;
     in property <bool> busy;
     in property <bool> loaded;
     in property <string> error-code;
@@ -1544,6 +1546,8 @@ export component AppWindow inherits Window {
     callback select-room(int);
     callback go-home();
     callback device-action(int, string, string, float);
+    // (room, action, value): all of a room's lights together.
+    callback room-lights(int, string, float);
     // (device, entity, action, value, option): a device menu control.
     callback device-control(int, string, string, float, string);
     callback save-settings(string, string);
@@ -1816,6 +1820,7 @@ export component AppWindow inherits Window {
                             vertical-stretch: 1;
                             floors: root.floors;
                             chosen(id) => { root.select-room(id); }
+                            lights(id, name, value) => { root.room-lights(id, name, value); }
                             // Without a name there is no telling whose room to open.
                             if root.person-name == "" && root.people.length > 0: AskLine {
                                 text: @tr("Want this to open on the room you're in? Add your name.");
@@ -1843,7 +1848,10 @@ export component AppWindow inherits Window {
                         DeviceGrid {
                             vertical-stretch: 1;
                             room: root.room-id;
+                            room-name: root.room-title;
+                            light: root.room-light;
                             devices: root.devices;
+                            lights(name, value) => { root.room-lights(root.room-id, name, value); }
                             action(id, entity, name, value) => { root.device-action(id, entity, name, value); }
                             menu(id) => { root.open-menu(id); }
                             if root.dup-shown: VerticalLayout {
@@ -2387,9 +2395,10 @@ export component AppWindow inherits Window {
                             }
                         }
                         Text {
-                            text: @tr("Lights in the rule:");
+                            text: @tr("The room's lights. This rule, the switch at the top of the room and \"turn off the lights\" by voice all use these:");
                             color: Theme.muted;
                             font-size: 13px;
+                            wrap: word-wrap;
                         }
                         for l in root.room-menu-lights: HorizontalLayout {
                             padding-left: 12px;

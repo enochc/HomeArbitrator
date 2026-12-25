@@ -73,7 +73,8 @@ fn group_answer(t: &str, speaker_room: Option<&str>, home: &Home, entities: &[lo
         e.state.as_ref().map(|s| s.value.as_str()).filter(|v| !matches!(*v, "unavailable" | "unknown"))
     };
     let (mut on, mut off, mut silent) = (vec![], vec![], vec![]);
-    for e in entities.iter().filter(|e| logic::is_kind(e, kind)) {
+    let rooms: Vec<logic::RoomName> = home.rooms.iter().map(Into::into).collect();
+    for e in entities.iter().filter(|e| logic::is_kind(e, kind, &rooms)) {
         if room.is_some_and(|r| e.room.as_deref() != Some(r.name.as_str())) {
             continue;
         }
@@ -332,8 +333,8 @@ mod tests {
             houses: vec![],
             floors: vec![],
             rooms: vec![
-                Room { id: 5, name: "loft".into(), house_id: 1, floor_id: None, floor: None, aliases: vec![] },
-                Room { id: 7, name: "Master Bedroom".into(), house_id: 1, floor_id: None, floor: None, aliases: vec![] },
+                Room { id: 5, name: "loft".into(), house_id: 1, floor_id: None, floor: None, aliases: vec![], lights: vec![] },
+                Room { id: 7, name: "Master Bedroom".into(), house_id: 1, floor_id: None, floor: None, aliases: vec![], lights: vec![] },
             ],
             devices: vec![
                 device(6, "Loft Nest Loft", Some(5), "climate", vec![entity("climate.loft", "heat_cool",
@@ -361,8 +362,8 @@ mod tests {
     /// A house with lights in two rooms, one of them named like its room.
     fn lit(states: [&str; 5]) -> (Home, Vec<logic::Entity>) {
         let mut h = home();
-        h.rooms[0] = Room { id: 5, name: "Office".into(), house_id: 1, floor_id: None, floor: None, aliases: vec!["Study".into()] };
-        h.rooms.push(Room { id: 8, name: "Den".into(), house_id: 1, floor_id: None, floor: None, aliases: vec![] });
+        h.rooms[0] = Room { id: 5, name: "Office".into(), house_id: 1, floor_id: None, floor: None, aliases: vec!["Study".into()], lights: vec![] };
+        h.rooms.push(Room { id: 8, name: "Den".into(), house_id: 1, floor_id: None, floor: None, aliases: vec![], lights: vec![] });
         let light = |i: usize, name: &str, room| device(i as i64, name, Some(room), "light", vec![entity(&format!("light.l{i}"), states[i], json!({}))]);
         h.devices = vec![
             light(0, "Office", 5),
