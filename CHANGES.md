@@ -25,7 +25,8 @@ the rooms again.
   believed, and only stairs or a very clear lead (12 dB, as before) change it.
 - Stairs count without steps. The phone reads its air pressure all the time and
   tells the server about a climb it sees, steps or not. The server changes the
-  room at once, about two thirds of the way along the flight, without waiting
+  room near the end of the flight (two thirds of the climb, once it has lasted
+  2 s, as pressure can jump by metres for a second), without waiting
   for a scanner. When one room on the new floor has a scanner it is that one;
   otherwise it is the one heard best.
 - Marking a room still changes nothing about where presence thinks you are. It

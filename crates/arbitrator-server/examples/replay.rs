@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use arbitrator_api::room_key;
 use arbitrator_core::room_marks::RoomMark;
-use arbitrator_server::presence::tracker::{Floors, Presence, MIN_STAY};
+use arbitrator_server::presence::tracker::{Floors, Presence, FLIGHT_FOR, MIN_STAY};
 use serde_json::Value;
 
 /// A mark is made around the time of walking in: a change this long before
@@ -47,7 +47,7 @@ fn main() -> anyhow::Result<()> {
     let mut recheck: Vec<(u64, String)> = Vec::new();
     for e in &events {
         let t = at(e);
-        // The server looks again when the shortest stay is over.
+        // The server looks again when the shortest stay is over, and when a climb has lasted.
         while let Some(i) = recheck.iter().position(|(due, _)| *due <= t) {
             let (due, b) = recheck.remove(i);
             if let Some(room) = p.recheck_at(&b, clock(due)).filter(|u| u.changed).and_then(|u| u.room) {
@@ -75,7 +75,10 @@ fn main() -> anyhow::Result<()> {
                 p.set_motion_at(&b, e["moving"].as_bool(), e["climb_m"].as_f64(), clock(t));
                 if let Some(room) = p.recheck_at(&b, clock(t)).filter(|u| u.changed).and_then(|u| u.room) {
                     now.push((t, room));
-                    recheck.push((t + MIN_STAY.as_millis() as u64 + 50, b));
+                    recheck.push((t + MIN_STAY.as_millis() as u64 + 50, b.clone()));
+                }
+                if !e["climb_m"].is_null() {
+                    recheck.push((t + FLIGHT_FOR.as_millis() as u64 + 50, b));
                 }
             }
             "room" => {

@@ -35,7 +35,7 @@
 //! Each floor's height to the next comes from the database (measured with a
 //! phone's barometer, or typed in); a floor without one counts as [STOREY_M].
 //! Stairs still count when the "still" report is what tells of them, and they
-//! change the room at once: to the only one with a scanner on the new floor even
+//! change the room once the climb has lasted [FLIGHT_FOR]: to the only one with a scanner on the new floor even
 //! before that scanner hears the phone, else to the one heard best.
 //!
 //! After a restart a saved phone's motion is unknown until it next reports.
@@ -141,6 +141,9 @@ const STILL_FOR: Duration = Duration::from_secs(15);
 /// After saying "still" this long without a break, the phone really is: its room
 /// then only changes by stairs or [OVERRIDE_DB].
 const STILL_SURE: Duration = Duration::from_secs(5 * 60);
+/// A climb counts as stairs once it has stayed that far for this long. A phone
+/// that is squeezed or pocketed reports metres up and down within a second.
+pub const FLIGHT_FOR: Duration = Duration::from_secs(2);
 /// Rooms whose floor is remembered (room names plus their aliases).
 const MAX_FLOOR_ROOMS: usize = 128;
 
@@ -280,6 +283,9 @@ struct BeaconTracker {
     /// The phone's climb when it entered its current room (0 at walk start), so
     /// stairs are measured from the floor it is on now.
     climb_at_room: f64,
+    /// The climb since `climb_at_room` is a flight up (or down), since when
+    /// (see [FLIGHT_FOR]).
+    flight: Option<(bool, Instant)>,
     /// A room far louder than the current one, and since when (see [OVERRIDE_DB]).
     overriding: Option<(String, Instant)>,
     /// The room last handed out as a change. `current` can move ahead of it
@@ -947,7 +953,10 @@ impl Presence {
         let cur_level = cur_floor.and_then(|f| f.level);
         // A climb this big is a flight of stairs from the current floor.
         let a_flight = |d: f64| d.abs() >= storeys.one_flight(cur_level, d > 0.0);
-        let took_stairs = cur_floor.is_some() && st.climbed().is_some_and(a_flight);
+        let flight = st.climbed().filter(|d| cur_floor.is_some() && a_flight(*d)).map(|d| d > 0.0);
+        let reported = st.motion.map_or(now, |m| m.at);
+        st.flight = flight.map(|up| st.flight.filter(|(was_up, _)| *was_up == up).unwrap_or((up, reported)));
+        let took_stairs = st.flight.is_some_and(|(_, since)| now.saturating_duration_since(since) >= FLIGHT_FOR);
         // Metres climbed since entering the current room. Stairs count even
         // once the phone is still: its last report may be the one with them.
         let climbed = st.climbed().filter(|_| cur_floor.is_some() && (moving || took_stairs));
@@ -955,7 +964,7 @@ impl Presence {
         let still = st.motion.is_some() && !moving && !took_stairs;
         let reachable = |room: &str| match (climbed, cur_floor, floor_of(room)) {
             (_, Some(cf), Some(rf)) if still => rf.id == cf.id,
-            (Some(d), Some(cf), Some(rf)) if !a_flight(d) => rf.id == cf.id,
+            (Some(_), Some(cf), Some(rf)) if !took_stairs => rf.id == cf.id,
             (Some(d), Some(cf), Some(rf)) => {
                 rf.id != cf.id
                     && match (cf.level, rf.level) {
@@ -1692,15 +1701,34 @@ mod tests {
         p.set_motion_at(b, Some(false), None, t0);
         let climbed = |s, m| {
             p.set_motion_at(b, Some(true), Some(m), at(s));
-            p.recheck_at(b, at(s)).unwrap().room
+            p.recheck_at(b, at(s));
+            p.recheck_at(b, at(s) + FLIGHT_FOR).unwrap().room
         };
         assert_eq!(climbed(400, -1.5).as_deref(), Some("View Room"));
-        assert_eq!(climbed(402, -2.0).as_deref(), Some("Family Room"));
+        assert_eq!(climbed(403, -2.0).as_deref(), Some("Family Room"));
         assert_eq!(climbed(420, -4.8).as_deref(), Some("Office"));
         // Two rooms upstairs: that takes a scanner to tell.
         p.set_motion_at(b, Some(false), Some(-5.6), at(450));
         assert_eq!(climbed(600, 5.6).as_deref(), Some("Office"));
-        assert_eq!(p.record_at(b, "Master Bedroom", -80.0, 0.0, at(601)).room.as_deref(), Some("Master Bedroom"));
+        assert_eq!(p.record_at(b, "Master Bedroom", -80.0, 0.0, at(603)).room.as_deref(), Some("Master Bedroom"));
+    }
+
+    /// Climbs as recorded from a phone in someone's hand on one floor.
+    #[test]
+    fn a_jumpy_barometer_is_not_stairs() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        p.set_floors(parse_room_floors("Family Room=1,Office=0").unwrap());
+        let b = "1111-2222";
+        p.record_at(b, "Family Room", -85.0, 0.0, t0);
+        p.record_at(b, "Office", -92.0, 0.0, t0);
+        for (ms, m) in [(700, -0.5), (1500, -1.85), (1600, -3.19), (2000, -1.79), (2100, -0.66), (2500, -3.97), (2800, -0.99), (2900, 1.82), (3100, 2.95), (3300, 2.02), (3900, 1.02), (12_700, -2.5), (12_800, -0.96)] {
+            let at = t0 + Duration::from_millis(ms);
+            p.set_motion_at(b, Some(true), Some(m), at);
+            for later in [0, 90] {
+                assert_eq!(p.recheck_at(b, at + Duration::from_millis(later)).unwrap().room.as_deref(), Some("Family Room"), "{ms} ms");
+            }
+        }
     }
 
     #[test]
@@ -1854,8 +1882,8 @@ mod tests {
         p.set_motion_at(b, Some(true), Some(0.0), t0);
         // Up the stairs: the basement Office can't be it, even if it is loudest.
         p.set_motion_at(b, Some(true), Some(3.0), t0 + Duration::from_secs(4));
-        p.record_at(b, "Office", -45.0, 0.0, t0 + Duration::from_secs(5));
-        let u = p.record_at(b, "Loft", -60.0, 0.0, t0 + Duration::from_secs(5));
+        p.record_at(b, "Office", -45.0, 0.0, t0 + Duration::from_secs(6));
+        let u = p.record_at(b, "Loft", -60.0, 0.0, t0 + Duration::from_secs(6));
         assert_eq!(u.room.as_deref(), Some("Loft"));
     }
 
@@ -1916,7 +1944,7 @@ mod tests {
         p.set_motion_at(b, Some(true), Some(0.0), t0);
         // 4.2 m: short of the 4.6 m two 2.8 m storeys would need.
         p.set_motion_at(b, Some(true), Some(4.2), t0 + Duration::from_secs(20));
-        let u = p.record_at(b, "Loft", -60.0, 0.0, t0 + Duration::from_secs(21));
+        let u = p.record_at(b, "Loft", -60.0, 0.0, t0 + Duration::from_secs(22));
         assert_eq!(u.room.as_deref(), Some("Loft"));
     }
 
@@ -1930,11 +1958,11 @@ mod tests {
         p.record_at(b, "Office", -60.0, 0.0, t0);
         p.set_motion_at(b, Some(true), Some(0.0), at(1));
         p.set_motion_at(b, Some(true), Some(2.5), at(10));
-        assert_ne!(p.record_at(b, "Loft", -55.0, 0.0, at(11)).room.as_deref(), Some("Loft"));
-        assert_eq!(p.record_at(b, "Family Room", -75.0, 0.0, at(11)).room.as_deref(), Some("Family Room"));
+        assert_ne!(p.record_at(b, "Loft", -55.0, 0.0, at(12)).room.as_deref(), Some("Loft"));
+        assert_eq!(p.record_at(b, "Family Room", -75.0, 0.0, at(12)).room.as_deref(), Some("Family Room"));
         // From the main floor, the measured 2.5 m flight up counts at 1.6 m.
         p.set_motion_at(b, Some(true), Some(2.5 + 1.65), at(30));
-        assert_eq!(p.record_at(b, "Loft", -70.0, 0.0, at(31)).room.as_deref(), Some("Loft"));
+        assert_eq!(p.record_at(b, "Loft", -70.0, 0.0, at(32)).room.as_deref(), Some("Loft"));
     }
 
     #[test]
@@ -2120,11 +2148,11 @@ mod tests {
         }
         // A second flight does.
         p.set_motion_at(b, Some(true), Some(5.0), at(20));
-        assert_eq!(p.record_at(b, "Loft", -70.0, 0.0, at(21)).room.as_deref(), Some("Loft"));
+        assert_eq!(p.record_at(b, "Loft", -70.0, 0.0, at(22)).room.as_deref(), Some("Loft"));
         // And back down, a floor at a time.
         p.set_motion_at(b, Some(true), Some(3.0), at(30));
-        p.record_at(b, "Office", -60.0, 0.0, at(31));
-        assert_eq!(p.record_at(b, "Family Room", -80.0, 0.0, at(31)).room.as_deref(), Some("Family Room"));
+        p.record_at(b, "Office", -60.0, 0.0, at(32));
+        assert_eq!(p.record_at(b, "Family Room", -80.0, 0.0, at(32)).room.as_deref(), Some("Family Room"));
     }
 
     #[test]
@@ -2136,7 +2164,7 @@ mod tests {
         p.record_at(b, "Office", -60.0, 0.0, t0);
         p.set_motion_at(b, Some(true), Some(0.0), t0);
         p.set_motion_at(b, Some(true), Some(5.2), t0 + Duration::from_secs(20));
-        let u = p.record_at(b, "Loft", -60.0, 0.0, t0 + Duration::from_secs(21));
+        let u = p.record_at(b, "Loft", -60.0, 0.0, t0 + Duration::from_secs(22));
         assert_eq!(u.room.as_deref(), Some("Loft"));
     }
 
@@ -2175,7 +2203,7 @@ mod tests {
         // Upstairs before any scanner there heard the phone, a pause, and on.
         p.set_motion_at(b, Some(false), Some(2.7), at(30));
         p.set_motion_at(b, Some(true), Some(0.0), at(31));
-        assert_eq!(p.record_at(b, "Kitchen", -75.0, 0.0, at(32)).room.as_deref(), Some("Kitchen"));
+        assert_eq!(p.record_at(b, "Kitchen", -75.0, 0.0, at(33)).room.as_deref(), Some("Kitchen"));
     }
 
     #[test]

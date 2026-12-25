@@ -398,6 +398,13 @@ pub async fn post_report(State(app): State<Arc<App>>, body: Result<Json<ScannerR
     Json(resp).into_response()
 }
 
+/// Announce the room if it is another one now, without a new report.
+fn look_again(app: &Arc<App>, beacon: &str) {
+    if let Some(upd) = app.presence.tracker.recheck_at(beacon, Instant::now()).filter(|u| u.changed) {
+        room_changed(app, upd);
+    }
+}
+
 fn room_changed(app: &Arc<App>, upd: Update) {
     tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, why = %app.presence.tracker.why(&upd.beacon), "presence: room changed");
     trace_room(app, &upd);
@@ -504,11 +511,15 @@ pub async fn post_motion(State(app): State<Arc<App>>, body: Result<Json<PhoneMot
         // A walk starts from the floors as they are in the database now.
         load_floors(&app).await;
     }
-    // Stairs change the room now, not when a scanner next hears the phone.
+    // Stairs change the room as soon as they are sure, not when a scanner next
+    // hears the phone.
     if req.climb_m.is_some() {
-        if let Some(upd) = app.presence.tracker.recheck_at(&beacon, now).filter(|u| u.changed) {
-            room_changed(&app, upd);
-        }
+        look_again(&app, &beacon);
+        let app = app.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(tracker::FLIGHT_FOR + Duration::from_millis(50)).await;
+            look_again(&app, &beacon);
+        });
     }
     StatusCode::NO_CONTENT.into_response()
 }
