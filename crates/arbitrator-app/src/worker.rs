@@ -57,8 +57,10 @@ pub enum Command {
     Patch { device: i64, patch: DevicePatch },
     /// Fold `from` into `into`, then reload.
     Merge { into: i64, from: i64 },
-    /// Say two devices are different, then reload.
+    /// Say two devices are different.
     Dismiss { a: i64, b: i64 },
+    /// Forget every such answer, for the whole home.
+    ForgetDismissed,
     /// Rename a room or move it to a floor, then reload.
     PatchRoom { room: i64, patch: RoomPatch },
     /// Fold room `from` into room `into`, then reload.
@@ -113,8 +115,12 @@ pub enum Event {
     /// A changed home, and how many actions had finished when it was asked
     /// for: a device whose action finished later is newer than in here.
     Home(Box<Home>, u64),
-    /// The duplicates the server suggests for the last changed home.
+    /// The duplicates the server suggests.
     Duplicates(Vec<Duplicate>),
+    /// The server remembers that these two are different.
+    Dismissed(i64, i64),
+    /// Every such answer is forgotten; these are to be asked about again.
+    DismissedForgotten(Vec<Duplicate>),
     /// The home was already current.
     Unchanged,
     /// The devices an action was for as they are after it, and that action's
@@ -328,7 +334,11 @@ impl Worker {
                             None => Err(no_server()),
                         },
                         Command::Dismiss { a, b } => match &client {
-                            Some(c) => c.dismiss(a, b).and_then(|_| load(Some(c), &live, &emit, &done.finished)),
+                            Some(c) => c.dismiss(a, b).map(|_| emit(Event::Dismissed(a, b))),
+                            None => Err(no_server()),
+                        },
+                        Command::ForgetDismissed => match &client {
+                            Some(c) => c.forget_dismissed().map(|d| emit(Event::DismissedForgotten(d))),
                             None => Err(no_server()),
                         },
                         Command::PatchRoom { room, patch } => match &client {
@@ -821,6 +831,53 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, Event::Home(_, 4))), "{events:?}");
         assert!(events.iter().any(|e| matches!(e, Event::Presence { result: Ok(_), .. })));
         assert_eq!(finished.load(Ordering::Acquire), 5, "the home is fetched once");
+    }
+
+    #[test]
+    fn not_the_same_clears_the_question_without_a_changed_home() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                thread::spawn(move || {
+                    let mut out = stream.try_clone().unwrap();
+                    let mut lines = BufReader::new(stream);
+                    loop {
+                        let mut first = String::new();
+                        if lines.read_line(&mut first).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let mut len = 0;
+                        loop {
+                            let mut line = String::new();
+                            lines.read_line(&mut line).unwrap();
+                            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                                len = v.trim().parse().unwrap();
+                            }
+                            if line == "\r\n" {
+                                break;
+                            }
+                        }
+                        lines.read_exact(&mut vec![0; len]).unwrap();
+                        // The home never changes.
+                        let head = if first.starts_with("POST /v1/duplicates/dismiss ") {
+                            "204 No Content\r\n"
+                        } else {
+                            "304 Not Modified\r\nContent-Length: 0\r\n"
+                        };
+                        write!(out, "HTTP/1.1 {head}\r\n").unwrap();
+                    }
+                });
+            }
+        });
+        let (tx, rx) = channel();
+        let worker = Worker::spawn(move |e| {
+            let _ = tx.send(e);
+        });
+        worker.send(Command::SetLogin(Login { url, token: "tok".into() }));
+        worker.send(Command::Dismiss { a: 3, b: 12 });
+        let cleared = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(10)).ok()).any(|e| matches!(e, Event::Dismissed(3, 12)));
+        assert!(cleared);
     }
 
     #[test]

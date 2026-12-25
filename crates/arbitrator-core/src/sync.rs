@@ -762,14 +762,30 @@ mod edit_tests {
     }
 
     #[test]
-    fn dismissed_duplicates_stay_dismissed() {
-        use crate::edit::{dismiss_duplicate, find_duplicates};
+    fn a_lamp_and_a_plug_at_the_same_brightness_are_not_duplicates() {
+        use crate::edit::find_duplicates;
+        let mut c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        let mut d = two_routes("Smart plug", 255);
+        d.entities[1].via = vec!["tuya".into()];
+        d.entities[1].state.as_mut().unwrap().attributes.remove("color_temp_kelvin");
+        apply_discovery(&mut c, "ha_main", &d, 1).unwrap();
+        assert!(find_duplicates(&c).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dismissed_duplicates_stay_dismissed_until_forgotten() {
+        use crate::edit::{dismiss_duplicate, find_duplicates, forget_dismissed};
         let mut c = open_in_memory().unwrap();
         ensure_source(&c, "ha_main", "home_assistant").unwrap();
         apply_discovery(&mut c, "ha_main", &two_routes("Office", 207), 1).unwrap();
         let d = find_duplicates(&c).unwrap().remove(0);
         dismiss_duplicate(&c, d.b, d.a).unwrap();
         assert!(find_duplicates(&c).unwrap().is_empty());
+        apply_discovery(&mut c, "ha_main", &two_routes("Office", 100), 2).unwrap();
+        assert!(find_duplicates(&c).unwrap().is_empty(), "a sync doesn't ask again");
+        forget_dismissed(&c).unwrap();
+        assert_eq!(find_duplicates(&c).unwrap(), [d]);
     }
 
     #[test]

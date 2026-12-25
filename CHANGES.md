@@ -5,6 +5,25 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-25: "Not the same" clears the question
+
+Server and app. Deploy the server before the app.
+
+- "Not the same" seemed to do nothing. The server did save the answer, but the
+  app then reloaded the home, was told nothing had changed, and only asked for
+  the look-alikes again when something had. The app now drops the question as
+  soon as the server has the answer.
+- The answer is the whole home's: it is kept on the server, nobody else is
+  asked, and other open apps drop the question right away (`duplicates` in
+  `GET /v1/changes`).
+- Settings has "Ask about look-alikes again", which forgets those answers for
+  everyone (`DELETE /v1/duplicates/dismissed`). Names and combined devices stay.
+- A lamp and a plug at the same brightness no longer look like one device. Two
+  devices with different names need at least two equal levels, such as
+  brightness and color temperature. The same name, and a fan with its light,
+  are still suggested as before. "Combine with" in a device's menu still
+  combines any other pair.
+
 ## 2026-12-25: A room's floor settings behind one button
 
 App only: no change to the server or the API.

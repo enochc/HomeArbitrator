@@ -279,6 +279,20 @@ fn the_floors_wait_behind_a_button_in_the_room_settings() {
 }
 
 #[test]
+fn an_answered_look_alike_leaves_the_screen() {
+    let (ui, mut screen) = phone();
+    let pair = |a, b| arbitrator_api::Duplicate { a, b, reason: "same_state".into() };
+    screen.duplicates = vec![pair(3, 12)];
+    screen.render(&ui);
+    assert!(ui.get_dup_shown());
+    assert_eq!(ui.get_look_alikes().row_count(), 1);
+    screen.dismissed(12, 3);
+    screen.render(&ui);
+    assert!(!ui.get_dup_shown());
+    assert_eq!(ui.get_look_alikes().row_count(), 0);
+}
+
+#[test]
 fn an_older_home_does_not_undo_a_tap() {
     let (ui, mut screen) = phone();
     let before = screen.home.clone().unwrap();

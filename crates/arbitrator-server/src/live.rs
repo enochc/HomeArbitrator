@@ -21,8 +21,8 @@ use std::{
     time::Duration,
 };
 
-use arbitrator_api::{Changes, Device, Home};
-use arbitrator_core::home;
+use arbitrator_api::{Changes, Device, Duplicate, Home};
+use arbitrator_core::{edit, home};
 use axum::{
     extract::{Query, State},
     response::{IntoResponse, Response},
@@ -55,6 +55,8 @@ struct Seen {
     home: u64,
     /// Who is in which room.
     people: u64,
+    /// Which look-alikes someone said are not the same.
+    duplicates: u64,
     /// What `home` stood for, to tell an edit that changed nothing.
     shape: Option<[u8; 32]>,
 }
@@ -80,6 +82,7 @@ struct Since {
     now: u64,
     home: bool,
     people: bool,
+    duplicates: bool,
     prompt: bool,
     devices: Vec<i64>,
 }
@@ -126,6 +129,16 @@ impl Live {
         self.wake();
     }
 
+    /// Someone said two devices are not the same, or had that forgotten.
+    pub fn note_duplicates(&self) {
+        {
+            let mut s = self.seen();
+            s.now += 1;
+            s.duplicates = s.now;
+        }
+        self.wake();
+    }
+
     /// The home may have been edited: note it if anything but states changed.
     fn note_home(&self, home: Home) {
         let shape = shape(home);
@@ -161,6 +174,7 @@ impl Live {
             now: s.now,
             home: s.home > at,
             people: s.people > at,
+            duplicates: s.duplicates > at,
             prompt: s.devices.values().any(|d| d.1 > at),
             devices: s.devices.iter().filter(|(_, d)| d.0 > at).map(|(id, _)| *id).collect(),
         }
@@ -250,11 +264,15 @@ pub async fn get_changes(State(app): State<Arc<App>>, Query(q): Query<ChangesQue
             if !has.is_some_and(|(theirs, ours)| theirs == ours) {
                 return answer(Changes { cursor: live.cursor(look.now), reload: true, ..Default::default() });
             }
-            // Who is where isn't part of the home.
+            // Who is where isn't part of the home, nor are the look-alikes.
             let people = (look.people && known.is_some()).then(|| presence::now(&app));
+            let duplicates = match duplicates(&app, look.duplicates && known.is_some()).await {
+                Ok(d) => d,
+                Err(e) => return internal(e),
+            };
             known = Some(look.now);
-            if people.is_some() {
-                return answer(Changes { cursor: live.cursor(look.now), presence: people, ..Default::default() });
+            if people.is_some() || duplicates.is_some() {
+                return answer(Changes { cursor: live.cursor(look.now), presence: people, duplicates, ..Default::default() });
             }
             continue;
         }
@@ -262,7 +280,7 @@ pub async fn get_changes(State(app): State<Arc<App>>, Query(q): Query<ChangesQue
         let now = Instant::now();
         let over = stopping || now >= deadline;
         let sensors = !look.devices.is_empty() && !look.prompt;
-        if look.people || look.prompt || (sensors && (over || now >= started + SENSORS)) {
+        if look.people || look.duplicates || look.prompt || (sensors && (over || now >= started + SENSORS)) {
             if !over {
                 tokio::time::sleep(GATHER).await;
             }
@@ -281,10 +299,14 @@ pub async fn get_changes(State(app): State<Arc<App>>, Query(q): Query<ChangesQue
             // Nobody sees a hidden device's state.
             devices.retain(|d| !d.hidden);
             devices.sort_by_key(|d| d.id);
+            let duplicates = match duplicates(&app, look.duplicates).await {
+                Ok(d) => d,
+                Err(e) => return internal(e),
+            };
             known = Some(look.now);
-            if look.people || !devices.is_empty() {
+            if look.people || duplicates.is_some() || !devices.is_empty() {
                 let people = look.people.then(|| presence::now(&app));
-                return answer(Changes { cursor: live.cursor(look.now), devices, presence: people, ..Default::default() });
+                return answer(Changes { cursor: live.cursor(look.now), devices, presence: people, duplicates, ..Default::default() });
             }
             continue;
         }
@@ -294,6 +316,14 @@ pub async fn get_changes(State(app): State<Arc<App>>, Query(q): Query<ChangesQue
         let until = if sensors { deadline.min(started + SENSORS) } else { deadline };
         let _ = timeout_at(until, wake.changed()).await;
     }
+}
+
+/// The look-alikes to ask about, if `wanted`.
+async fn duplicates(app: &App, wanted: bool) -> anyhow::Result<Option<Vec<Duplicate>>> {
+    if !wanted {
+        return Ok(None);
+    }
+    app.db(|c| edit::find_duplicates(c)).await.map(Some)
 }
 
 fn answer(c: Changes) -> Response {

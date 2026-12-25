@@ -309,11 +309,11 @@ fn main() {
     ui.set_voice_names(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from("System default"), "Samantha (en-US)".into()])));
     ui.set_gate_known(true);
     ui.set_model_answers_all(true);
-    shot(&window, &ui, 1000, 1100, &dir.join("settings.png"));
+    shot(&window, &ui, 1000, 1250, &dir.join("settings.png"));
     ui.set_model_downloading(true);
     ui.set_model_done_mb(61);
     ui.set_is_android(true);
-    shot(&window, &ui, 400, 1300, &dir.join("settings-phone.png"));
+    shot(&window, &ui, 360, 1750, &dir.join("settings-phone.png"));
     ui.set_model_downloading(false);
     ui.set_model_ready(true);
 

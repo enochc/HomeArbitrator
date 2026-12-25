@@ -1138,6 +1138,10 @@ component Settings inherits ScrollView {
     // First run: only what it takes to connect.
     in property <bool> setup;
     callback save(string, string);
+    // How many questions came back after a reset; -1 before one.
+    in-out property <int> answers-reset;
+    callback reset-answers();
+    init => { root.answers-reset = -1; }
 
     // Shared with the phone: who you are and how replies sound.
     in-out property <string> person-name;
@@ -1390,6 +1394,25 @@ component Settings inherits ScrollView {
                 token <=> root.token;
                 busy: root.busy;
                 save(u, t) => { root.save(u, t); }
+            }
+
+            if !root.setup: SettingsCard {
+                title: @tr("Remembered answers");
+                SettingRow {
+                    title: @tr("Ask about look-alikes again");
+                    note: root.answers-reset < 0 ? @tr("Forgets every \"Not the same\" answer, for everyone in your home. Names and combined devices stay as they are.")
+                        : root.answers-reset == 0 ? @tr("Done. No devices look alike right now.")
+                        : @tr("Done. The questions are back in their rooms and under Devices.");
+                    VerticalLayout {
+                        alignment: center;
+                        ActionButton {
+                            text: @tr("Reset");
+                            compact: true;
+                            enabled: !root.busy;
+                            clicked => { root.reset-answers(); }
+                        }
+                    }
+                }
             }
 
             SettingsCard {
@@ -1743,6 +1766,9 @@ export component AppWindow inherits Window {
     callback forget-person(string);
     callback rename-person(string, string);
     callback dismiss(int, int);
+    // Forget those answers. How many questions came back; -1 before a reset.
+    callback reset-answers();
+    in-out property <int> answers-reset: -1;
     callback live-changed();
     callback poll-presence-now();
     callback clear-debug-log();
@@ -2176,6 +2202,8 @@ export component AppWindow inherits Window {
                             token <=> root.token;
                             busy: root.busy;
                             save(u, t) => { root.save-settings(u, t); }
+                            answers-reset <=> root.answers-reset;
+                            reset-answers => { root.reset-answers(); }
                             person-name <=> root.person-name;
                             speak-replies <=> root.speak-replies;
                             listen-on-open <=> root.listen-on-open;

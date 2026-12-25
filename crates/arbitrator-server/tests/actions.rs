@@ -447,6 +447,37 @@ async fn an_open_app_hears_of_a_wall_switch_at_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_answer_about_look_alikes_reaches_every_open_app() {
+    let s = setup().await;
+    let (_, _, id) = kitchen(&s).await;
+    // Two devices of one name look alike.
+    let stove = format!("/v1/devices/{}", id("Stove"));
+    call(&s.0, &s.2, "PATCH", &stove, json!({ "name": "Sink" })).await;
+    let found = call(&s.0, &s.2, "GET", "/v1/duplicates", Value::Null).await;
+    let pair = &found.as_array().unwrap()[0];
+    // Let the rename be noted before the other app starts to listen.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (cursor, etag) = in_sync(&s).await;
+    let body = json!({ "a": pair["a"], "b": pair["b"] }).to_string();
+    let dismiss = Request::post("/v1/duplicates/dismiss")
+        .header(header::AUTHORIZATION, format!("Bearer {}", s.2))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let ask = format!("cursor={cursor}&home={etag}&wait_s=20");
+    let ((c, took), done) = tokio::join!(changes(&s, &ask), s.0.clone().oneshot(dismiss));
+    assert_eq!(done.unwrap().status(), StatusCode::NO_CONTENT);
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert_eq!((&c["duplicates"], &c["reload"]), (&json!([]), &Value::Null), "{c}");
+
+    // Forgotten, for everyone: asked again.
+    let next = c["cursor"].as_str().unwrap();
+    assert_eq!(call(&s.0, &s.2, "DELETE", "/v1/duplicates/dismissed", Value::Null).await, found);
+    let (c, _) = changes(&s, &format!("cursor={next}&home={etag}&wait_s=0")).await;
+    assert_eq!(c["duplicates"], found);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_open_app_reloads_after_an_edit_it_did_not_make() {
     let s = setup().await;
     let (cursor, old) = in_sync(&s).await;

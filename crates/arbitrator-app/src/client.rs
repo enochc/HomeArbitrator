@@ -160,6 +160,12 @@ impl Client {
         Ok(())
     }
 
+    /// `DELETE /v1/duplicates/dismissed`: forget every "not the same" answer.
+    /// The look-alikes to ask about again.
+    pub fn forget_dismissed(&self) -> Result<Vec<Duplicate>, ClientError> {
+        read_json(self.request("DELETE", "/v1/duplicates/dismissed").call().map_err(error)?)
+    }
+
     /// `GET /v1/presence`: who the room scanners place in which room.
     pub fn presence(&self) -> Result<Presence, ClientError> {
         read_json(self.request("GET", "/v1/presence").call().map_err(error)?)

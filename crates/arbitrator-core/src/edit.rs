@@ -376,6 +376,13 @@ pub fn dismiss_duplicate(conn: &Connection, a: i64, b: i64) -> Result<(), EditEr
     Ok(())
 }
 
+/// Forget every "not the same" answer, so look-alikes are suggested again.
+/// Merged devices stay merged.
+pub fn forget_dismissed(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM not_duplicates", [])?;
+    Ok(())
+}
+
 /// Attributes that move with what a device is doing. Two routes to one bulb
 /// can describe its abilities differently (supported modes, kelvin range),
 /// but report the same brightness and color.
@@ -390,8 +397,10 @@ const LEVELS: [&str; 8] = [
     "volume_level",
 ];
 
-/// At least one level is reported by both, and every level both report is
-/// the same. A level only one route reports says nothing either way.
+/// At least two levels are reported by both, and every level both report is
+/// the same. One alone matches by chance: a lamp and a plug are often both at
+/// full brightness, or set to one level together with their room. A level only
+/// one route reports says nothing either way.
 fn same_levels(x: &arbitrator_api::State, y: &arbitrator_api::State) -> bool {
     let mut shared = 0;
     for k in LEVELS {
@@ -401,7 +410,7 @@ fn same_levels(x: &arbitrator_api::State, y: &arbitrator_api::State) -> bool {
             _ => {}
         }
     }
-    shared > 0
+    shared > 1
 }
 
 /// A ceiling fan and its light listed as two devices ("Loft Fan" and "Loft
@@ -445,8 +454,8 @@ fn same_name(a: &str, b: &str) -> bool {
 
 /// Device pairs that look like one thing reached two ways: same room and
 /// kind, and either the same name or, for devices reached through different
-/// integrations, an identical state with attributes (brightness, color
-/// temperature...) that would rarely match by chance.
+/// integrations, an identical state with at least two equal levels
+/// (brightness, color temperature...), which rarely match by chance.
 /// Also a fan and a light that look like parts of one fixture (`parts`).
 /// Pairs someone dismissed are left out. Visible devices only.
 pub fn find_duplicates(conn: &Connection) -> rusqlite::Result<Vec<Duplicate>> {

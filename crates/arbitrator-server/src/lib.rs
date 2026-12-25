@@ -199,6 +199,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/devices/{id}/merge", post(post_merge))
         .route("/v1/duplicates", get(get_duplicates))
         .route("/v1/duplicates/dismiss", post(post_dismiss))
+        .route("/v1/duplicates/dismissed", axum::routing::delete(delete_dismissed))
         .route("/v1/rooms/{id}", patch(patch_room))
         .route("/v1/rooms/{id}/merge", post(post_room_merge))
         .route("/v1/rooms/{id}/lights", post(room_lights::post_room_lights))
@@ -611,8 +612,29 @@ async fn post_dismiss(State(app): State<Arc<App>>, body: Result<Json<DevicePair>
         Err(e) => return bad_body(e),
     };
     match app.db(move |c| Ok(edit::dismiss_duplicate(c, p.a, p.b))).await {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(())) => {
+            app.live.note_duplicates();
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(Err(e)) => edit_error(e),
+        Err(e) => internal(e),
+    }
+}
+
+/// `DELETE /v1/duplicates/dismissed`: forget every "not the same" answer.
+/// Answers with the pairs to ask about again.
+async fn delete_dismissed(State(app): State<Arc<App>>) -> Response {
+    let found = app
+        .db(|c| {
+            edit::forget_dismissed(c)?;
+            edit::find_duplicates(c)
+        })
+        .await;
+    match found {
+        Ok(d) => {
+            app.live.note_duplicates();
+            Json(d).into_response()
+        }
         Err(e) => internal(e),
     }
 }

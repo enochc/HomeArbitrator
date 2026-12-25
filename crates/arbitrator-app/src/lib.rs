@@ -1042,6 +1042,11 @@ impl Screen {
         }
     }
 
+    /// These two are not the same device: stop asking.
+    pub fn dismissed(&mut self, a: i64, b: i64) {
+        self.duplicates.retain(|d| (d.a, d.b) != (a, b) && (d.a, d.b) != (b, a));
+    }
+
     /// These devices changed on the server: draw what shows them, and nothing
     /// else. What was just asked of one stays on screen until it is done.
     pub fn changed(&mut self, ui: &AppWindow, devices: Vec<Device>) {
@@ -1932,6 +1937,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let worker = worker.clone();
         move |a, b| worker.send(Command::Dismiss { a: a as i64, b: b as i64 })
     });
+    ui.on_reset_answers({
+        let worker = worker.clone();
+        move || worker.send(Command::ForgetDismissed)
+    });
     // Push-to-talk. Listening and the server call run off the UI thread;
     // only their results come back here.
     let start_talk = {
@@ -2587,6 +2596,15 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             }
         }
         Event::Duplicates(duplicates) => {
+            screen.duplicates = duplicates;
+            screen.render(ui);
+        }
+        Event::Dismissed(a, b) => {
+            screen.dismissed(a, b);
+            screen.render(ui);
+        }
+        Event::DismissedForgotten(duplicates) => {
+            ui.set_answers_reset(duplicates.len() as i32);
             screen.duplicates = duplicates;
             screen.render(ui);
         }

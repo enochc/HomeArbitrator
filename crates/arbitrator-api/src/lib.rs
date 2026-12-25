@@ -44,6 +44,10 @@ pub struct Changes {
     /// Who is where, when someone changed rooms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence: Option<Presence>,
+    /// The look-alikes still to ask about, when someone answered one or had
+    /// the answers forgotten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicates: Option<Vec<Duplicate>>,
 }
 
 /// How a room name compares: case, spaces and punctuation ignored, so a
@@ -354,7 +358,7 @@ pub struct ActionRequest {
 
 /// `GET /v1/duplicates`: two devices that look like one thing reached by two
 /// routes. `reason` is `same_state` (same room and kind, identical state and
-/// attributes) or `same_name` (same room, kind and name).
+/// at least two equal levels) or `same_name` (same room, kind and name).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Duplicate {
     pub a: i64,
@@ -363,13 +367,15 @@ pub struct Duplicate {
 }
 
 /// `POST /v1/devices/{id}/merge`: move `from`'s entities into this device and
-/// delete `from`. `POST /v1/duplicates/dismiss` takes the same shape as
-/// [`Duplicate`] without `reason`.
+/// delete `from`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MergeRequest {
     pub from: i64,
 }
 
+/// `POST /v1/duplicates/dismiss`: these are not the same. Remembered for the
+/// whole home, until `DELETE /v1/duplicates/dismissed` forgets every such
+/// answer and lists the look-alikes to ask about again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DevicePair {
     pub a: i64,

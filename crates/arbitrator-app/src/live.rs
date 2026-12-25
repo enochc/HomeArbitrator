@@ -158,6 +158,9 @@ impl Live {
         if let Some(p) = c.presence {
             emit(Event::People(Box::new(p)));
         }
+        if let Some(d) = c.duplicates {
+            emit(Event::Duplicates(d));
+        }
         if !c.devices.is_empty() {
             if s.landed != landed {
                 return Some(Next::AskAgain);
@@ -250,6 +253,16 @@ mod tests {
 
     fn changes(cursor: &str) -> Changes {
         Changes { cursor: cursor.into(), devices: vec![crate::sample::home().devices.remove(0)], ..Default::default() }
+    }
+
+    #[test]
+    fn an_answer_about_look_alikes_in_another_app_arrives() {
+        let live = Live::default();
+        let seen = RefCell::new(None);
+        let emit = |e| *seen.borrow_mut() = Some(e);
+        let c = Changes { cursor: "a".into(), duplicates: Some(vec![]), ..Default::default() };
+        assert_eq!(live.take(c, 0, None, &emit), Some(Next::Ask));
+        assert!(matches!(seen.into_inner(), Some(Event::Duplicates(d)) if d.is_empty()));
     }
 
     #[test]
