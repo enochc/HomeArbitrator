@@ -345,3 +345,33 @@ fn all_rooms_is_one_tap_away() {
     tap(&ui, 60.0, 790.0);
     assert!(ui.get_all_rooms());
 }
+
+#[test]
+fn marking_a_room_says_how_it_went() {
+    let (ui, mut screen) = phone();
+    let marks = |ui: &AppWindow| ui.get_mark_rooms().iter().map(|r| r.room.to_string()).collect::<Vec<_>>();
+    ui.set_person_name("Alex".into());
+    screen.render(&ui);
+    assert!(ui.get_mark_ready());
+    assert!(marks(&ui).contains(&"Office".to_string()));
+    assert!(ui.get_mark_fits().starts_with("Living Room 4 dB"));
+
+    // Being marked, then done.
+    screen.presence.as_mut().unwrap().people[0].marking = Some("Kitchen".into());
+    screen.render_presence(&ui);
+    assert_eq!(ui.get_mark_state(), "listening");
+    screen.presence.as_mut().unwrap().people[0].marking = None;
+    screen.render_presence(&ui);
+    assert_eq!((ui.get_mark_state().as_str(), ui.get_mark_room().as_str()), ("saved", "Kitchen"));
+
+    screen.show_tracking_room(&ui, "Office", false);
+    assert!(!marks(&ui).contains(&"Office".to_string()));
+    assert!(ui.get_tracking_rooms().iter().any(|r| r.room == "Office" && !r.shown));
+    screen.show_tracking_room(&ui, "Office", true);
+    assert!(marks(&ui).contains(&"Office".to_string()));
+
+    // Nobody to save it for.
+    ui.set_person_name("".into());
+    screen.render(&ui);
+    assert!(!ui.get_mark_ready());
+}

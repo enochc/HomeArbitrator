@@ -116,6 +116,10 @@ pub struct Screen {
     /// Live poll telemetry, per-poll deltas, and bounded debug event feed.
     pub telemetry: debug::PresenceTelemetry,
     pub debug_filter: String,
+    /// Rooms without a mark button on the Room tracking page.
+    pub tracking_hidden: Vec<String>,
+    /// The room last seen being marked with your phone, until it is done.
+    pub marking: Option<String>,
     /// Cached room occupancy map so presence ticks skip rebuilding the floor
     /// and room list when nobody changed rooms.
     pub last_by_room: Option<std::collections::HashMap<i64, Vec<String>>>,
@@ -157,6 +161,8 @@ impl Default for Screen {
             presence_note: String::new(),
             telemetry: debug::PresenceTelemetry::new(),
             debug_filter: "all".into(),
+            tracking_hidden: Vec::new(),
+            marking: None,
             last_by_room: None,
             close_settings_on_home: false,
             settled: false,
@@ -326,6 +332,8 @@ impl Screen {
             to: c.to.as_deref().unwrap_or("").into(),
         })));
 
+        self.render_tracking(ui);
+
         ui.set_debug_filter(self.debug_filter.as_str().into());
         ui.set_poll_count(self.telemetry.polls.min(i32::MAX as u64) as i32);
         ui.set_poll_errors(self.telemetry.errors.min(i32::MAX as u64) as i32);
@@ -340,6 +348,47 @@ impl Screen {
             summary: e.summary.as_str().into(),
             detail: e.detail.as_str().into(),
         })));
+    }
+
+    /// The mark buttons on the Room tracking page, and how the last mark went.
+    fn render_tracking(&mut self, ui: &AppWindow) {
+        let p = self.presence.as_ref();
+        let rooms = view::tracking_rooms(self.home.as_ref(), p, &self.tracking_hidden);
+        let phone = p.and_then(|p| view::phone_of(p, &ui.get_person_name()));
+        ui.set_mark_ready(phone.is_some());
+        let marking = phone.and_then(|p| p.marking.clone());
+        if let (Some(done), None) = (&self.marking, &marking) {
+            let saved = rooms.iter().any(|r| r.saved > 0 && arbitrator_api::room_key(&r.room) == arbitrator_api::room_key(done));
+            ui.set_mark_state(if saved { "saved" } else { "unheard" }.into());
+            ui.set_mark_room(done.as_str().into());
+        }
+        if let Some(room) = &marking {
+            ui.set_mark_state("listening".into());
+            ui.set_mark_room(room.as_str().into());
+        }
+        let fits = phone.map(|p| p.fits.as_slice()).unwrap_or_default();
+        let fits: Vec<String> = fits.iter().take(3).map(|f| format!("{} {:.0} dB", f.room, f.off_db)).collect();
+        ui.set_mark_fits(fits.join(" · ").into());
+        self.marking = marking;
+        let rows = rooms.into_iter().map(|r| TrackingRoomItem { room: r.room.into(), saved: r.saved as i32, shown: r.shown });
+        let (shown, all): (Vec<_>, Vec<_>) = rows.map(|r| (r.shown.then(|| r.clone()), r)).unzip();
+        // In place, so a button being tapped outlives the next reading.
+        if let Some(new) = update_rows(&ui.get_mark_rooms(), shown.into_iter().flatten().collect(), |a, b| a.room == b.room) {
+            ui.set_mark_rooms(new);
+        }
+        if let Some(new) = update_rows(&ui.get_tracking_rooms(), all, |a, b| a.room == b.room) {
+            ui.set_tracking_rooms(new);
+        }
+    }
+
+    /// Give a room a mark button on the Room tracking page, or leave it out.
+    pub fn show_tracking_room(&mut self, ui: &AppWindow, room: &str, show: bool) {
+        let key = arbitrator_api::room_key(room);
+        self.tracking_hidden.retain(|h| arbitrator_api::room_key(h) != key);
+        if !show {
+            self.tracking_hidden.push(room.to_string());
+        }
+        self.render_tracking(ui);
     }
 
     /// Push the current state into the window's models.
@@ -1053,6 +1102,13 @@ fn update_rows<T: Clone + PartialEq + 'static>(
     None
 }
 
+fn show_save_error(ui: &AppWindow, saved: Result<(), String>) {
+    if let Err(e) = saved {
+        ui.set_error_detail(e.into());
+        ui.set_error_code("prefs_failed".into());
+    }
+}
+
 fn device_item(t: &view::Tile) -> DeviceItem {
     DeviceItem {
         id: t.id as i32,
@@ -1214,6 +1270,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let _tl_guard = ThreadLocalGuard;
 
     let talk = Rc::new(Talk::new());
+    screen.borrow_mut().tracking_hidden = talk.prefs.borrow().tracking_hidden.clone();
     talk.show_prefs(&ui);
     TALK.with(|t| *t.borrow_mut() = Some(talk.clone()));
     let listener = Rc::new({
@@ -1802,8 +1859,18 @@ pub fn run() -> Result<(), slint::PlatformError> {
         move |beacon, room| worker.send(Command::SetPresenceRoom { beacon: beacon.to_string(), room: room.to_string() })
     });
     ui.on_mark_presence({
+        let (ui_w, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
+        move |room| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let beacon = screen.borrow().presence.as_ref().and_then(|p| view::phone_of(p, &ui.get_person_name())).map(|p| p.beacon.clone());
+            ui.set_mark_state(if beacon.is_some() { "listening" } else { "logged" }.into());
+            ui.set_mark_room(room.clone());
+            worker.send(Command::MarkPresence { room: room.to_string(), beacon });
+        }
+    });
+    ui.on_unmark_presence({
         let worker = worker.clone();
-        move |room| worker.send(Command::MarkPresence { room: room.to_string() })
+        move |room| worker.send(Command::UnmarkPresence { room: room.to_string() })
     });
     ui.on_forget_person({
         let worker = worker.clone();
@@ -1907,6 +1974,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     talk.save_prefs(&ui);
                 }
             });
+        }
+    });
+    ui.on_show_tracking_room({
+        let (ui_w, talk, screen) = (ui.as_weak(), talk.clone(), screen.clone());
+        move |room, show| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            s.show_tracking_room(&ui, &room, show);
+            talk.hide_tracking_rooms(&ui, &s.tracking_hidden);
         }
     });
     ui.on_settings_closed({
@@ -2090,6 +2166,7 @@ impl Talk {
             ble_fast: ui.get_ble_fast(),
             room_alerts: ui.get_room_alerts(),
             home_ssid: ui.get_home_ssid().trim().to_string(),
+            tracking_hidden: self.prefs.borrow().tracking_hidden.clone(),
         };
         let mut p = self.prefs.borrow_mut();
         if *p == next {
@@ -2112,10 +2189,13 @@ impl Talk {
                 }
             });
         }
-        if let Err(e) = save_res {
-            ui.set_error_detail(e.into());
-            ui.set_error_code("prefs_failed".into());
-        }
+        show_save_error(ui, save_res);
+    }
+
+    fn hide_tracking_rooms(&self, ui: &AppWindow, hidden: &[String]) {
+        let mut p = self.prefs.borrow_mut();
+        p.tracking_hidden = hidden.to_vec();
+        show_save_error(ui, p.save());
     }
 
     /// Read `text` aloud with the chosen voice. `force` ignores "Speak

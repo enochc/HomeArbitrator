@@ -6,10 +6,14 @@
 //! Prints what happened then, what the engine does now with the same reports,
 //! and for each mark how long each took to reach that room. Change a limit in
 //! tracker.rs and run it again to see what it does to a real walk.
+//!
+//! The engine starts with every room mark in the recording, also those saved
+//! during it. `replay -- walk.log --no-marks` leaves them out, to compare.
 
 use std::time::{Duration, Instant};
 
 use arbitrator_api::room_key;
+use arbitrator_core::room_marks::RoomMark;
 use arbitrator_server::presence::tracker::{Floors, Presence, MIN_STAY};
 use serde_json::Value;
 
@@ -32,6 +36,10 @@ fn main() -> anyhow::Result<()> {
     // The floors are only written with a mark, but hold for all of it.
     if let Some(f) = events.iter().find(|e| e["e"] == "floors") {
         p.set_floors(serde_json::from_value::<Floors>(f["floors"].clone())?);
+    }
+
+    if !std::env::args().any(|a| a == "--no-marks") {
+        p.set_marks(marks(&events));
     }
 
     let (mut then, mut now) = (Vec::new(), Vec::new());
@@ -100,6 +108,20 @@ fn main() -> anyhow::Result<()> {
         println!("{:8.1}  {room}: {} / {}", secs(t), wait(&then, t, room), wait(&now, t, room));
     }
     Ok(())
+}
+
+/// The marks as last listed, plus those saved after that.
+fn marks(events: &[Value]) -> Vec<RoomMark> {
+    let read = |m: &Value| Some(RoomMark { room: m["room"].as_str()?.into(), levels: serde_json::from_value(m["levels"].clone()).ok()? });
+    let mut out = Vec::new();
+    for e in events {
+        match e["e"].as_str() {
+            Some("marks") => out = e["marks"].as_array().into_iter().flatten().filter_map(read).collect(),
+            Some("saved") => out.extend(read(&e["mark"])),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn at(e: &Value) -> u64 {

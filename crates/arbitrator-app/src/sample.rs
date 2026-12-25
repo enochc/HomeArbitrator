@@ -1,7 +1,7 @@
 //! A small made-up home for tests and the screenshot example. Not real entity
 //! IDs from any house.
 
-use arbitrator_api::{Controls, Device, Entity, Floor, Home, House, PersonPresence, Presence, Room, RoomChange, RoomLight, ScannerReading, ScannerStatus, State};
+use arbitrator_api::{Controls, Device, Entity, Floor, Home, House, MarkedRoom, PersonPresence, Presence, Room, RoomChange, RoomFit, RoomLight, ScannerReading, ScannerStatus, State};
 use serde_json::{json, Map, Value};
 
 fn routed(mut e: Entity, via: &[&str]) -> Entity {
@@ -238,6 +238,8 @@ pub fn presence() -> Presence {
                 room: Some("Living Room".into()),
                 last_heard_s: Some(2),
                 scanners: vec![sc("Living Room", -58.0, 2), sc("Kitchen", -79.0, 4), sc("Bedroom", -91.0, 140)],
+                fits: vec![RoomFit { room: "Living Room".into(), off_db: 4.2 }, RoomFit { room: "Kitchen".into(), off_db: 17.8 }],
+                ..Default::default()
             },
             PersonPresence {
                 beacon: "5e6f-7a8b".into(),
@@ -245,6 +247,7 @@ pub fn presence() -> Presence {
                 room: Some("Bedroom".into()),
                 last_heard_s: Some(3400),
                 scanners: vec![sc("Bedroom", -63.0, 3400)],
+                ..Default::default()
             },
             PersonPresence {
                 beacon: "9c0d-1e2f".into(),
@@ -252,6 +255,7 @@ pub fn presence() -> Presence {
                 room: Some("Office".into()),
                 last_heard_s: Some(9),
                 scanners: vec![sc("Office", -66.0, 9)],
+                ..Default::default()
             },
             // Left over from an earlier install of the app.
             PersonPresence {
@@ -260,6 +264,7 @@ pub fn presence() -> Presence {
                 room: None,
                 last_heard_s: Some(9 * 86_400),
                 scanners: vec![],
+                ..Default::default()
             },
         ],
         scanners: vec![
@@ -273,6 +278,7 @@ pub fn presence() -> Presence {
             RoomChange { ago_s: 3500, beacon: "5e6f-7a8b".into(), name: Some("Sam".into()), from: Some("Living Room".into()), to: Some("Bedroom".into()) },
             RoomChange { ago_s: 7300, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), from: None, to: Some("Kitchen".into()) },
         ],
+        marks: vec![MarkedRoom { room: "Kitchen".into(), saved: 1 }, MarkedRoom { room: "Living Room".into(), saved: 2 }],
     }
 }
 

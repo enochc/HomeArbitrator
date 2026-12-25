@@ -275,9 +275,22 @@ fn main() {
     shot(&window, &ui, 1000, 1200, &dir.join("people-tall.png"));
 
     ui.set_page(Page::Tracking);
+    ui.set_person_name("Alex".into());
+    screen.render(&ui);
     shot(&window, &ui, 1000, 680, &dir.join("debug.png"));
     shot(&window, &ui, 1280, 760, &dir.join("debug-wide.png"));
     shot(&window, &ui, 400, 820, &dir.join("debug-phone.png"));
+    ui.set_mark_state("listening".into());
+    ui.set_mark_room("Bedroom".into());
+    // "Choose rooms".
+    let (position, button) = (LogicalPosition::new(306.0, 279.0), PointerEventButton::Left);
+    shot(&window, &ui, 400, 820, &dir.join("debug-marking-phone.png"));
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    shot(&window, &ui, 400, 820, &dir.join("debug-choose-phone.png"));
+    ui.set_mark_state("".into());
+    ui.set_person_name("".into());
+    screen.render(&ui);
 
     // First run: only the server.
     ui.set_page(Page::Settings);

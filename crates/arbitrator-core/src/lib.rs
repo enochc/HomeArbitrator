@@ -13,6 +13,7 @@ pub mod home;
 pub mod house;
 pub mod model;
 pub mod phones;
+pub mod room_marks;
 pub mod sync;
 
 pub use db::open;

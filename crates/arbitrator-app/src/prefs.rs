@@ -24,6 +24,8 @@ pub struct Prefs {
     pub reply_volume: u8,
     /// The system voice's id; empty means the system default.
     pub voice: String,
+    /// Rooms left out of the Room tracking page's mark buttons.
+    pub tracking_hidden: Vec<String>,
 
     // Phone only. Desktop keeps them so one file works on both.
     /// Send the room presence beacon.
@@ -45,6 +47,7 @@ impl Default for Prefs {
             listen_on_open: cfg!(target_os = "android"),
             reply_volume: 80,
             voice: String::new(),
+            tracking_hidden: Vec::new(),
             ble_beacon: true,
             ble_fast: false,
             room_alerts: false,

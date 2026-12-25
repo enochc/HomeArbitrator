@@ -61,6 +61,7 @@ impl App {
         }
         let phones = arbitrator_core::phones::list(&conn)?;
         let presence = presence::PresenceState::new(voice.presence_entity.clone(), phones);
+        presence.tracker.set_marks(arbitrator_core::room_marks::list(&conn)?);
         Ok(Arc::new(App {
             db: Arc::new(Mutex::new(conn)),
             connectors,
@@ -209,6 +210,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/presence/away", post(presence::post_away))
         .route("/v1/presence/off", post(presence::post_off))
         .route("/v1/presence/mark", post(presence::post_mark))
+        .route("/v1/presence/unmark", post(presence::post_unmark))
         .merge(automations::routes())
         .merge(voice::routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), note_edits))

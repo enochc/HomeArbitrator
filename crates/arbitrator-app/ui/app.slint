@@ -4,9 +4,9 @@ import { ExchangeItem, VoicePanel } from "voice.slint";
 import { Icons, VectorIcon } from "icons.slint";
 import { AskLine, BottomNav, MorePage, Page, PageHeader, RoomsList, Sidebar } from "nav.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch } from "widgets.slint";
+import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, ScannerItem, ScannerStatusItem }
+export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, ScannerItem, ScannerStatusItem, TrackingRoomItem }
 
 // Two devices that look like one (view.rs DupView).
 struct LookAlikeItem {
@@ -363,9 +363,20 @@ component DebugPanel inherits VerticalLayout {
     callback poll-now();
     callback clear-log();
     callback set-filter(string);
+    // Rooms with a mark button, and every room for "Choose rooms".
+    in property <[TrackingRoomItem]> mark-rooms;
+    in property <[TrackingRoomItem]> tracking-rooms;
+    // How the last mark went: "" | "listening" | "saved" | "unheard" | "logged".
+    in property <string> mark-state;
+    in property <string> mark-room;
+    // The best matching rooms now, ready to show.
+    in property <string> mark-fits;
+    // Your phone is known, so a mark can be saved.
+    in property <bool> mark-ready;
     callback mark(string);
-    // The walk test's last mark, so a tap shows.
-    property <string> marked;
+    callback unmark(string);
+    callback show-room(string, bool);
+    property <bool> choosing;
     callback here(string, string);
     callback forget(string);
     callback rename(string, string);
@@ -476,37 +487,103 @@ component DebugPanel inherits VerticalLayout {
         }
     }
 
-    // Walk test: says when someone really walked in, to compare with when
-    // presence noticed.
-    if root.scanners.length > 0: Rectangle {
+    // Marks: say when you walk in, and the room is recognised from then on by
+    // what every scanner hears there. Also logs the walk.
+    if root.tracking-rooms.length > 0: Rectangle {
         background: Theme.surface;
         border-radius: 12px;
         border-width: 1px;
         border-color: Theme.border;
-        height: walk-test.preferred-height;
-        walk-test := VerticalLayout {
+        height: marks.preferred-height;
+        marks := VerticalLayout {
             padding: 10px;
             spacing: 8px;
-            Text {
-                text: root.marked != "" ? @tr("Marked {}. Recording for 10 minutes.", root.marked)
-                    : @tr("Walk test: tap a room as you walk into it.");
-                color: root.marked != "" ? Theme.ok : Theme.text;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    text: root.choosing ? @tr("Rooms to show here. Forget a room's marks after moving its scanner.")
+                        : root.mark-state == "listening" ? @tr("Listening in {}. Stay there for 15 seconds.", root.mark-room)
+                        : root.mark-state == "saved" ? @tr("{} saved. Mark it again from another spot to make it surer.", root.mark-room)
+                        : root.mark-state == "unheard" ? @tr("No scanner heard your phone in {}. Try again.", root.mark-room)
+                        : !root.mark-ready ? @tr("To save a room, set your name in Settings and have a scanner hear your phone.")
+                        : @tr("Tap a room as you walk into it, then stay for 15 seconds.");
+                    color: root.choosing ? Theme.text
+                        : root.mark-state == "listening" ? Theme.accent
+                        : root.mark-state == "saved" ? Theme.ok
+                        : root.mark-state == "unheard" ? Theme.active
+                        : Theme.text;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ActionButton {
+                        text: root.choosing ? @tr("Done") : @tr("Choose rooms");
+                        variant: "ghost";
+                        compact: true;
+                        clicked => { root.choosing = !root.choosing; }
+                    }
+                }
+            }
+            // Two to a row: names have to fit a phone.
+            if !root.choosing: VerticalLayout {
+                spacing: 8px;
+                for row in Math.ceil(root.mark-rooms.length / 2): HorizontalLayout {
+                    spacing: 8px;
+                    for col in 2: Rectangle {
+                        horizontal-stretch: 1;
+                        height: 40px;
+                        if row * 2 + col < root.mark-rooms.length: ActionButton {
+                            property <TrackingRoomItem> item: root.mark-rooms[row * 2 + col];
+                            width: parent.width;
+                            height: parent.height;
+                            text: self.item.saved > 0 ? @tr("{} ({})", self.item.room, self.item.saved) : self.item.room;
+                            clicked => { root.mark(self.item.room); }
+                        }
+                    }
+                }
+            }
+            if !root.choosing && root.mark-fits != "": Text {
+                text: @tr("Closest match now: {}", root.mark-fits);
+                color: Theme.muted;
                 font-size: 13px;
                 wrap: word-wrap;
             }
-            // Two to a row: names have to fit a phone.
-            for row in Math.ceil(root.scanners.length / 2): HorizontalLayout {
-                spacing: 8px;
-                for col in 2: Rectangle {
-                    horizontal-stretch: 1;
-                    height: 40px;
-                    if row * 2 + col < root.scanners.length: ActionButton {
-                        width: parent.width;
-                        height: parent.height;
-                        text: root.scanners[row * 2 + col].room;
-                        clicked => {
-                            root.marked = self.text;
-                            root.mark(self.text);
+            if root.choosing: ScrollView {
+                height: Math.min(root.tracking-rooms.length * 44px, 264px);
+                VerticalLayout {
+                    alignment: start;
+                    for item in root.tracking-rooms: HorizontalLayout {
+                        height: 44px;
+                        spacing: 10px;
+                        padding-right: 12px;
+                        Text {
+                            text: item.room;
+                            color: Theme.text;
+                            font-size: 14px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        if item.saved > 0: VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                text: @tr("Forget {}", item.saved);
+                                variant: "danger";
+                                compact: true;
+                                clicked => { root.unmark(item.room); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            ToggleSwitch {
+                                checked: item.shown;
+                                controlled: true;
+                                label: item.room;
+                                toggled(on) => { root.show-room(item.room, on); }
+                            }
                         }
                     }
                 }
@@ -1597,6 +1674,14 @@ export component AppWindow inherits Window {
     callback poll-presence-now();
     callback clear-debug-log();
     callback mark-presence(string);
+    callback unmark-presence(string);
+    callback show-tracking-room(string, bool);
+    in property <[TrackingRoomItem]> mark-rooms;
+    in property <[TrackingRoomItem]> tracking-rooms;
+    in property <string> mark-state;
+    in property <string> mark-room;
+    in property <string> mark-fits;
+    in property <bool> mark-ready;
     callback set-poll-interval(int);
     callback set-debug-filter(string);
     callback prefs-changed();
@@ -2074,7 +2159,15 @@ export component AppWindow inherits Window {
                             toggle-pause => { root.live-paused = !root.live-paused; }
                             poll-now => { root.poll-presence-now(); }
                             clear-log => { root.clear-debug-log(); }
+                            mark-rooms: root.mark-rooms;
+                            tracking-rooms: root.tracking-rooms;
+                            mark-state: root.mark-state;
+                            mark-room: root.mark-room;
+                            mark-fits: root.mark-fits;
+                            mark-ready: root.mark-ready;
                             mark(room) => { root.mark-presence(room); }
+                            unmark(room) => { root.unmark-presence(room); }
+                            show-room(room, on) => { root.show-tracking-room(room, on); }
                             set-filter(f) => { root.set-debug-filter(f); }
                             here(beacon, room) => { root.set-presence-room(beacon, room); }
                             forget(beacon) => { root.forget-person(beacon); }

@@ -7,7 +7,7 @@ use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
     ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Device,
     DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceMark, PresenceName,
-    PresenceRoom, Room, RoomLightsReply, RoomPatch, RoomRulePatch,
+    PresenceRoom, PresenceUnmark, Room, RoomLightsReply, RoomPatch, RoomRulePatch,
 };
 
 /// Why a request failed. `code` values are the server's machine codes
@@ -153,9 +153,16 @@ impl Client {
         Ok(())
     }
 
-    /// `POST /v1/presence/mark`: "I just walked in here", for the server's log.
-    pub fn mark_presence(&self, room: &str) -> Result<(), ClientError> {
-        self.send("POST", "/v1/presence/mark", &PresenceMark { room: room.into() })?;
+    /// `POST /v1/presence/mark`: "I just walked in here". The server saves what
+    /// the scanners hear of `beacon` there; without one it only logs.
+    pub fn mark_presence(&self, room: &str, beacon: Option<&str>) -> Result<(), ClientError> {
+        self.send("POST", "/v1/presence/mark", &PresenceMark { room: room.into(), beacon: beacon.map(Into::into) })?;
+        Ok(())
+    }
+
+    /// `POST /v1/presence/unmark`: forget a room's saved marks.
+    pub fn unmark_presence(&self, room: &str) -> Result<(), ClientError> {
+        self.send("POST", "/v1/presence/unmark", &PresenceUnmark { room: room.into() })?;
         Ok(())
     }
 
