@@ -5,9 +5,10 @@
 #   ./nanoc6-config.sh <address> key=value [key=value...] # change settings
 #   ./nanoc6-config.sh nanoc6-1a2b meathandler_url=http://<meathandler-host>:<port>
 #   ./nanoc6-config.sh nanoc6-1a2b rssi_offset=4 room="Family Room"
+#   ./nanoc6-config.sh nanoc6-1a2b led=off                # stop the blue LED blinking
 #   ./nanoc6-config.sh nanoc6-1a2b meathandler_url=       # back to the built-in value
 #
-# Keys: room, meathandler_url, token, rssi_offset, wifi_ssid, wifi_password.
+# Keys: room, meathandler_url, token, rssi_offset, wifi_ssid, wifi_password, led.
 # Everything built in from nanoc6.env is the default; a saved value replaces it.
 # Wi-Fi changes restart the board. If it can't join the new network after about
 # a minute, it goes back to the built-in one until its next restart.
@@ -16,7 +17,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 if [ $# -lt 1 ]; then
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 HOST="$1"

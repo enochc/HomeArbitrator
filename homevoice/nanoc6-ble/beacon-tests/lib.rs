@@ -145,11 +145,12 @@ mod settings_tests {
     #[test]
     fn round_trips_every_setting() {
         let mut s = Settings::default();
-        let body = "room=Office\nmeathandler_url=http://mh.example:8000/\ntoken=abc123\nrssi_offset=-4.5\nwifi_ssid=home net\nwifi_password= spaced pw \n";
+        let body = "room=Office\nmeathandler_url=http://mh.example:8000/\ntoken=abc123\nrssi_offset=-4.5\nwifi_ssid=home net\nwifi_password= spaced pw \nled=off\n";
         let changed = apply_body(&mut s, body).unwrap();
         assert_eq!(changed, Changed { wifi: true, other: true });
         assert_eq!(s.meathandler_url.as_deref(), Some("http://mh.example:8000"));
         assert_eq!(s.wifi_password.as_deref(), Some(" spaced pw "));
+        assert_eq!(s.led, Some(false));
         let back = decode(&encode(&s));
         assert_eq!(back, s);
     }
@@ -162,6 +163,19 @@ mod settings_tests {
         assert_eq!(changed, Changed { wifi: false, other: true });
         assert_eq!(s.meathandler_url, None);
         assert_eq!(s.room.as_deref(), Some("Loft"));
+    }
+
+    #[test]
+    fn led_is_on_off_or_built_in() {
+        let mut s = Settings::default();
+        assert_eq!(apply_body(&mut s, "led=off"), Ok(Changed { wifi: false, other: true }));
+        assert_eq!(decode(&encode(&s)).led, Some(false));
+        apply_body(&mut s, "led=on").unwrap();
+        assert_eq!(decode(&encode(&s)).led, Some(true));
+        assert_eq!(apply_body(&mut s, "led=dim"), Err(Invalid::Led));
+        assert_eq!(s.led, Some(true));
+        apply_body(&mut s, "led=").unwrap();
+        assert_eq!(s.led, None);
     }
 
     #[test]

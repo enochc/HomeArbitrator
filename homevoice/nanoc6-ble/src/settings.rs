@@ -22,6 +22,8 @@ pub struct Settings {
     pub rssi_offset: Option<f32>,
     pub wifi_ssid: Option<Ssid>,
     pub wifi_password: Option<Password>,
+    /// Whether the blue LED blinks on each report.
+    pub led: Option<bool>,
 }
 
 /// Record layout at the start of the NVS partition: magic, then one entry per
@@ -38,6 +40,7 @@ const K_TOKEN: u8 = 3;
 const K_OFFSET: u8 = 4;
 const K_SSID: u8 = 5;
 const K_PASSWORD: u8 = 6;
+const K_LED: u8 = 7;
 
 pub fn encode(s: &Settings) -> [u8; RECORD_LEN] {
     let mut rec = [0u8; RECORD_LEN];
@@ -71,6 +74,9 @@ pub fn encode(s: &Settings) -> [u8; RECORD_LEN] {
     if let Some(v) = &s.wifi_password {
         put(K_PASSWORD, v);
     }
+    if let Some(v) = s.led {
+        put(K_LED, on_off(v));
+    }
     rec[at] = END;
     rec
 }
@@ -102,6 +108,7 @@ fn key_name(k: u8) -> &'static str {
         K_OFFSET => "rssi_offset",
         K_SSID => "wifi_ssid",
         K_PASSWORD => "wifi_password",
+        K_LED => "led",
         _ => "",
     }
 }
@@ -116,6 +123,7 @@ pub enum Invalid {
     Offset,
     Ssid,
     Password,
+    Led,
 }
 
 impl Invalid {
@@ -128,6 +136,7 @@ impl Invalid {
             Invalid::Offset => "invalid_rssi_offset",
             Invalid::Ssid => "invalid_wifi_ssid",
             Invalid::Password => "invalid_wifi_password",
+            Invalid::Led => "invalid_led",
         }
     }
 }
@@ -169,9 +178,22 @@ pub fn apply(s: &mut Settings, key: &str, raw: &str) -> Result<(), Invalid> {
                 return Err(Invalid::Password);
             }
         }
+        "led" => {
+            s.led = match v {
+                "" => None,
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => return Err(Invalid::Led),
+            }
+        }
         _ => return Err(Invalid::UnknownKey),
     }
     Ok(())
+}
+
+/// How an on/off setting is written, in requests, answers and the record.
+pub fn on_off(v: bool) -> &'static str {
+    if v { "on" } else { "off" }
 }
 
 /// `http://host[:port]`, no path, no https (the firmware speaks plain HTTP).

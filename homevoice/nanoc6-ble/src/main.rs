@@ -129,6 +129,7 @@ static SETTINGS: Mutex<RefCell<Settings>> = Mutex::new(RefCell::new(Settings {
     rssi_offset: None,
     wifi_ssid: None,
     wifi_password: None,
+    led: None,
 }));
 /// After this many failed Wi-Fi connects with saved Wi-Fi settings, go back to
 /// the built-in network, so a mistyped password can't strand the board.
@@ -149,6 +150,11 @@ fn current_url(s: &Settings) -> &str {
 
 fn current_token(s: &Settings) -> &str {
     s.token.as_deref().unwrap_or(MH_VOICE_TOKEN)
+}
+
+/// The blue LED blinks unless it was turned off over the network.
+fn led_enabled(s: &Settings) -> bool {
+    s.led.unwrap_or(true)
 }
 
 fn built_in_offset() -> f32 {
@@ -262,7 +268,7 @@ async fn main(spawner: Spawner) -> ! {
     wdt.feed();
     info!("Reset reason: {:?}", esp_hal::system::reset_reason());
 
-    // The NanoC6's blue LED (GPIO7) blinks on each report MeatHandler accepts.
+    // The NanoC6's blue LED (GPIO7) blinks on each report, unless `led=off`.
     let led = Output::new(peripherals.GPIO7, Level::Low, OutputConfig::default());
 
     // Settings saved in flash win; the build's values are the defaults.
@@ -386,7 +392,9 @@ async fn report_loop(
         };
 
         for &(id, rssi) in &due[..n] {
-            led.set_high();
+            if led_enabled(&s) {
+                led.set_high();
+            }
             let started = Instant::now();
             let result = match embassy_time::with_timeout(POST_TIMEOUT, post_presence(tcp, dns, &target, &room, id, rssi)).await {
                 Ok(r) => r,
@@ -613,7 +621,7 @@ fn save_settings(flash: &mut FlashStorage<'_>, s: &Settings) -> Result<(), ()> {
 /// Tiny HTTP server for reading and changing settings:
 ///
 /// - `GET /` returns the settings in use (`room`, `meathandler_url`,
-///   `rssi_offset`, `wifi_ssid`; never the token or Wi-Fi password), `saved`
+///   `rssi_offset`, `wifi_ssid`, `led`; never the token or Wi-Fi password), `saved`
 ///   (which of them were changed over the network), `mac`, `version`, and how
 ///   it is doing: `uptime_s`, `heap_free`, `heap_min_free`, `sent` and `failed` reports since boot,
 ///   `last_ok_s` / `last_fail_s` (seconds ago, null for never),
@@ -749,6 +757,7 @@ fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [
         write!(s, ",\"rssi_offset\":{}", st.rssi_offset.unwrap_or_else(built_in_offset))?;
         s.write_char(',')?;
         str_field(&mut s, "wifi_ssid", Some(st.wifi_ssid.as_deref().unwrap_or(WIFI_SSID)))?;
+        write!(s, ",\"led\":\"{}\"", settings::on_off(led_enabled(&st)))?;
         s.write_str(",\"saved\":[")?;
         let mut first = true;
         for (name, on) in [
@@ -758,6 +767,7 @@ fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [
             ("rssi_offset", st.rssi_offset.is_some()),
             ("wifi_ssid", st.wifi_ssid.is_some()),
             ("wifi_password", st.wifi_password.is_some()),
+            ("led", st.led.is_some()),
         ] {
             if on {
                 if !first {

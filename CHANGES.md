@@ -5,6 +5,15 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-25: NanoC6 blue LED can be turned off
+
+Scanner firmware only: no change to the server, the app or how it scans.
+
+- `./nanoc6-config.sh <address> led=off` stops the blue LED blinking on that
+  board, `led=on` brings it back. It is saved on the board and stays on by
+  default. Boards need this firmware flashed over USB once; their saved
+  settings survive that.
+
 ## 2026-12-24: "Are the lights on" is answered from the database
 
 Server only: no change to the app, the API or the database schema.
