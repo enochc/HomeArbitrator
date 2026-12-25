@@ -28,6 +28,24 @@ pub struct Home {
     pub synced_at: Option<i64>,
 }
 
+/// `GET /v1/changes?cursor=...&home=...&wait_s=...`: what changed after
+/// `cursor`. Held open until something does, so an app on screen stays in
+/// sync without asking on a timer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Changes {
+    /// Send this back next time.
+    pub cursor: String,
+    /// Fetch the home: it was edited, or the server can't tell what changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reload: bool,
+    /// The devices that changed, as they are now. Never a hidden one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<Device>,
+    /// Who is where, when someone changed rooms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<Presence>,
+}
+
 /// How a room name compares: case, spaces and punctuation ignored, so a
 /// scanner set to "family room" lands in "Family Room".
 pub fn room_key(name: &str) -> String {

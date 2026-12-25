@@ -387,3 +387,96 @@ async fn voice_switches_the_lights_picked_for_the_room() {
     say("turn off the lights").await;
     assert_eq!(s.1.sent(), [["light.sink", "light.table"]]);
 }
+
+type Setup = (Router, Arc<Fake>, String);
+
+/// `GET /v1/changes`, and how long it was held.
+async fn changes(s: &Setup, query: &str) -> (Value, Duration) {
+    let started = Instant::now();
+    (call(&s.0, &s.2, "GET", &format!("/v1/changes?{query}"), Value::Null).await, started.elapsed())
+}
+
+/// A cursor for now, and the ETag of the home it goes with.
+async fn in_sync(s: &Setup) -> (String, String) {
+    let etag = etag(s).await;
+    let (c, _) = changes(s, &format!("home={etag}&wait_s=0")).await;
+    assert_eq!(c["reload"], Value::Null, "{c}");
+    (c["cursor"].as_str().unwrap().to_string(), etag)
+}
+
+async fn etag(s: &Setup) -> String {
+    let req = Request::get("/v1/home?include_hidden=true").header(header::AUTHORIZATION, format!("Bearer {}", s.2));
+    let res = s.0.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    res.headers()[header::ETAG].to_str().unwrap().trim_matches('"').to_string()
+}
+
+fn reported(s: &Setup, id: &str, value: &'static str) {
+    let before = std::mem::replace(&mut *s.1.reports.lock().unwrap(), vec![(0, value, 50.0)]);
+    s.1.report(id);
+    *s.1.reports.lock().unwrap() = before;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_app_hears_of_a_wall_switch_at_once() {
+    let s = setup().await;
+    let (cursor, _) = in_sync(&s).await;
+    let ask = format!("cursor={cursor}&wait_s=20");
+    let (held, ()) = tokio::join!(changes(&s, &ask), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        reported(&s, "light.table", "on");
+        reported(&s, "light.sink", "on");
+    });
+    let (c, took) = held;
+    assert!(took >= Duration::from_millis(200) && took < Duration::from_secs(2), "{took:?}");
+    let devices = c["devices"].as_array().unwrap();
+    let names: Vec<_> = devices.iter().map(|d| d["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Sink", "Table"], "both together, and not the third");
+    assert_eq!(devices[1]["entities"][0]["state"]["value"], "on");
+    // From there on, nothing happens.
+    let next = c["cursor"].as_str().unwrap();
+    let (c, took) = changes(&s, &format!("cursor={next}&wait_s=1")).await;
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+    assert_eq!(c.as_object().unwrap().keys().collect::<Vec<_>>(), ["cursor"]);
+    // An app that was away gets each device once, as it is now.
+    reported(&s, "light.table", "off");
+    becomes(&s, "light.sink", "off").await;
+    becomes(&s, "light.table", "on").await;
+    let (c, _) = changes(&s, &format!("cursor={next}&wait_s=0")).await;
+    let on: Vec<_> = c["devices"].as_array().unwrap().iter().map(|d| d["entities"][0]["state"]["value"].clone()).collect();
+    assert_eq!(on, ["off", "on"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_app_reloads_after_an_edit_it_did_not_make() {
+    let s = setup().await;
+    let (cursor, old) = in_sync(&s).await;
+    let (_, _, id) = kitchen(&s).await;
+    let uri = format!("/v1/devices/{}", id("Sink"));
+    let ask = format!("cursor={cursor}&home={old}&wait_s=20");
+    let (held, _) = tokio::join!(
+        changes(&s, &ask),
+        call(&s.0, &s.2, "PATCH", &uri, json!({ "name": "Basin" }))
+    );
+    assert_eq!(held.0["reload"], true);
+    assert!(held.1 < Duration::from_secs(2), "{:?}", held.1);
+    // The app that made the edit has the new home already: nothing to say.
+    let new = etag(&s).await;
+    let (c, _) = changes(&s, &format!("cursor={cursor}&home={new}&wait_s=0")).await;
+    assert_eq!(c["reload"], Value::Null);
+    // The same edit again changes nothing.
+    let at = c["cursor"].as_str().unwrap();
+    call(&s.0, &s.2, "PATCH", &uri, json!({ "name": "Basin" })).await;
+    let (c, _) = changes(&s, &format!("cursor={at}&wait_s=1")).await;
+    assert_eq!(c["reload"], Value::Null);
+    // A hidden light is nobody's business.
+    call(&s.0, &s.2, "PATCH", &uri, json!({ "hidden": true })).await;
+    let (c, _) = changes(&s, &format!("cursor={at}&wait_s=5")).await;
+    assert_eq!(c["reload"], true);
+    let at = c["cursor"].as_str().unwrap();
+    reported(&s, "light.sink", "on");
+    let (c, _) = changes(&s, &format!("cursor={at}&wait_s=1")).await;
+    assert_eq!(c["devices"], Value::Null);
+    // A cursor from before a restart says nothing about what was missed.
+    let (c, _) = changes(&s, "cursor=0123-4&wait_s=5").await;
+    assert_eq!(c["reload"], true);
+}

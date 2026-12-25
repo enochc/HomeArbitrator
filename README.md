@@ -38,7 +38,7 @@ BLE scanners ---HTTP------------+                    +--> Home Assistant ---> Co
 - **Sync**: discovery runs once at start and on `POST /v1/refresh`. Between
   those, connectors that support push keep a subscription open, so state in
   the database stays current (Home Assistant pushes `state_changed`). Nothing
-  polls, and the phone still only pulls.
+  polls, and an app on screen hears what changed (`GET /v1/changes`).
 - **MeatHandler** keeps TLS and forwards `/v1/*` to Arbitrator on localhost
   when `MH_ARBITRATOR_URL` is set, so there is no new port forward and no
   second certificate. It also passes on the scanners' reports, and proxies
@@ -135,6 +135,7 @@ ever read from the environment.
 | `POST /v1/presence/mark` | bearer | `{"room": "...", "beacon": "..."}`: "I just walked in here". What each scanner hears of that phone in the next 15 seconds is saved for the room (not whose phone, or when), and the room is recognised by it from then on. Also logs everything presence heard and did in the last and next 10 minutes; without a `beacon` that is all it does. `204`, or `404` for a phone no scanner has heard |
 | `POST /v1/presence/unmark` | bearer | `{"room": "..."}`: forget what was saved for a room, such as after moving its scanner. `204` |
 | `GET /v1/presence/phone` | bearer | `?beacon=...[&person=...]`: one phone's room and readings in MeatHandler's old shape, for the old phone app. |
+| `GET /v1/changes` | bearer | `?cursor=...&home=...&wait_s=...`: held open until something changed after `cursor`, or for `wait_s` seconds (60 at most). Answers a new `cursor` with the changed `devices`, `presence` when someone moved, or `reload` when the home has to be fetched again. `home` is the `ETag` of the caller's `/v1/home?include_hidden=true`; without a `cursor` it says where to start from. |
 | `GET /v1/presence/watch` | bearer | `?beacon=...&room=...&wait_s=...`: held open until the phone's room is no longer `room` (empty: in no room), or for `wait_s` seconds (60 at most), then `{"room": "..."}` (`null`: in no room). Without `room` it answers at once. For a client that wants to know about a move as it happens. |
 | `POST /v1/presence/scanner` | bearer | `{"room": "Office", "led": false}`: switch a scanner's light, saved by room. It follows with its next report. `404` when no scanner there has said it has one. `204` |
 | `POST /v1/presence/forget` | bearer | `{"beacon": "..."}`. Drops a phone from the presence list (name, room, recent moves), such as one left over from an old app install. A phone that is still around comes back the next time a scanner hears it. Its saved name goes too. `204` |

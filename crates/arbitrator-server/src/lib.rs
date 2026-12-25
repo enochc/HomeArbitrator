@@ -4,12 +4,14 @@
 //! Live state: connectors that support push keep a subscription open and
 //! their changes are written as they arrive (push.rs). Discovery runs at start
 //! and on `POST /v1/refresh`, which is also how new devices arrive. Nothing
-//! polls. Clients still pull; nothing is pushed to the phone.
+//! polls. An app on screen holds a request open that answers with what changed
+//! (live.rs); a closed one gets nothing.
 
 pub mod alexa;
 pub mod automations;
 pub mod config;
 pub mod layout;
+pub mod live;
 pub mod presence;
 pub mod push;
 pub mod room_lights;
@@ -46,6 +48,8 @@ pub struct App {
     dimming: std::sync::Mutex<std::collections::HashMap<i64, u64>>,
     /// Told whenever pushed changes were saved, for actions waiting for theirs.
     state_saved: tokio::sync::Notify,
+    /// What changed when, for apps that are open.
+    live: live::Live,
 }
 
 impl App {
@@ -71,6 +75,7 @@ impl App {
             presence,
             dimming: Default::default(),
             state_saved: Default::default(),
+            live: Default::default(),
         }))
     }
 
@@ -78,8 +83,9 @@ impl App {
         self.voice.config()
     }
 
-    /// The server is stopping: answer the held presence watches now.
+    /// The server is stopping: answer the held requests now.
     pub fn release_watchers(&self) {
+        self.live.release();
         self.presence.release_watchers();
     }
 
@@ -127,6 +133,7 @@ impl App {
     /// Re-run discovery on every source. `None` if a refresh is already running.
     pub async fn refresh(&self) -> Option<RefreshReport> {
         let _guard = self.refreshing.try_lock().ok()?;
+        let before = live::whole_home(self).await;
         let mut sources = Vec::new();
         for c in &self.connectors {
             let id = c.id().to_string();
@@ -168,6 +175,7 @@ impl App {
         if let Err(e) = self.db(move |conn| sync::trim_events(conn, arbitrator_core::now(), days)).await {
             tracing::warn!("event trim failed: {e:#}");
         }
+        live::refreshed(self, before).await;
         self.voice.edited();
         Some(RefreshReport { sources })
     }
@@ -184,6 +192,7 @@ fn error(status: StatusCode, code: &str) -> Response {
 pub fn router(app: Arc<App>) -> Router {
     let authed = Router::new()
         .route("/v1/home", get(get_home))
+        .route("/v1/changes", get(live::get_changes))
         .route("/v1/refresh", post(post_refresh))
         .route("/v1/devices/{id}", get(get_device).patch(patch_device))
         .route("/v1/devices/{id}/action", post(post_action))
@@ -223,11 +232,16 @@ pub fn router(app: Arc<App>) -> Router {
 /// Names, rooms and facts are part of what the voice model is told, so it is
 /// checked after a request that may have changed one. Refreshes say so
 /// themselves ([`App::refresh`]), and what slips by is found within minutes.
+/// Open apps hear about it too, as they do of a new floor.
 async fn note_edits(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     let edit = matches!(*req.method(), Method::PATCH | Method::PUT) || req.uri().path().ends_with("/merge");
+    let floor = *req.method() == Method::POST && req.uri().path() == "/v1/floors";
     let res = next.run(req).await;
     if edit && res.status().is_success() {
         app.voice.edited();
+    }
+    if (edit || floor) && res.status().is_success() {
+        live::edited(&app);
     }
     res
 }
@@ -275,8 +289,7 @@ async fn get_home(State(app): State<Arc<App>>, Query(q): Query<HomeQuery>, heade
         Ok(b) => b,
         Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, codes::INTERNAL),
     };
-    let digest = Sha256::digest(&body);
-    let etag = format!("\"{}\"", digest[..12].iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let etag = etag_of(&body);
     let etag_value = HeaderValue::from_str(&etag).expect("hex is a valid header");
 
     let matches = headers
@@ -292,6 +305,12 @@ async fn get_home(State(app): State<Arc<App>>, Query(q): Query<HomeQuery>, heade
         body,
     )
         .into_response()
+}
+
+/// The ETag of a home's JSON.
+fn etag_of(body: &[u8]) -> String {
+    let digest = Sha256::digest(body);
+    format!("\"{}\"", digest[..12].iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
 /// `POST /v1/refresh`. `409` with `refresh_busy` if one is already running.

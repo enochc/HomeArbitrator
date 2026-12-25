@@ -108,6 +108,7 @@ async fn save_names(app: &Arc<App>) {
     if writes.is_empty() {
         return;
     }
+    app.live.note_people();
     let now = arbitrator_core::now();
     let out = app
         .db(move |c| {
@@ -129,12 +130,17 @@ async fn save_names(app: &Arc<App>) {
 
 // ---------- What the app reads and corrects ----------
 
-pub async fn get_presence(State(app): State<Arc<App>>) -> Response {
+/// Who is where right now.
+pub fn now(app: &App) -> Presence {
     let mut p = parse(&app.presence.tracker.people());
     for s in &mut p.scanners {
         s.led = app.presence.options.led(&s.room);
     }
-    Json(p).into_response()
+    p
+}
+
+pub async fn get_presence(State(app): State<Arc<App>>) -> Response {
+    Json(now(&app)).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -300,6 +306,7 @@ pub async fn post_scanner(State(app): State<Arc<App>>, body: Result<Json<Scanner
         return internal(e);
     }
     app.presence.options.pick_led(&req.room, req.led);
+    app.live.note_people();
     tracing::info!(room = %req.room.trim(), led = req.led, "presence: scanner light switched");
     StatusCode::NO_CONTENT.into_response()
 }
@@ -543,6 +550,7 @@ pub const UNKNOWN: &str = "unknown";
 fn announce(app: &Arc<App>, upd: Update) {
     // Wakes the watchers without touching the value.
     app.presence.moves.send_modify(|_| {});
+    app.live.note_people();
     push_to_ha(app, upd);
 }
 

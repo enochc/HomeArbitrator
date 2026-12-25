@@ -78,23 +78,38 @@ pub fn apply_discovery(conn: &mut Connection, source: &str, found: &Discovery, n
     Ok(report)
 }
 
+/// A pushed change that was saved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Changed {
+    pub device: i64,
+    pub domain: String,
+    /// The value changed, not only the attributes.
+    pub value: bool,
+}
+
 /// Apply pushed state changes from `source` in one transaction. Changes for
 /// entities the database doesn't know (or that are absent) are ignored: new
-/// devices arrive through discovery. Returns how many states changed.
-pub fn apply_state_changes(conn: &mut Connection, source: &str, changes: &[(String, EntityState)], now: i64) -> Result<u32> {
+/// devices arrive through discovery. Returns the states that changed.
+pub fn apply_state_changes(
+    conn: &mut Connection,
+    source: &str,
+    changes: &[(String, EntityState)],
+    now: i64,
+) -> Result<Vec<Changed>> {
     let tx = conn.transaction()?;
-    let mut changed = 0;
+    let mut changed = Vec::new();
     for (external_id, state) in changes {
-        let known: Option<(i64, String)> = tx
+        let known: Option<(i64, String, i64, Option<String>)> = tx
             .query_row(
-                "SELECT id, domain FROM entities WHERE source_id = ?1 AND external_id = ?2 AND present = 1",
+                "SELECT e.id, e.domain, e.device_id, s.value FROM entities e LEFT JOIN state s ON s.entity_id = e.id
+                 WHERE e.source_id = ?1 AND e.external_id = ?2 AND e.present = 1",
                 params![source, external_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        if let Some((id, domain)) = known {
+        if let Some((id, domain, device, before)) = known {
             if write_state(&tx, id, &domain, state, now)? {
-                changed += 1;
+                changed.push(Changed { device, domain, value: before.as_ref() != Some(&state.value) });
             }
         }
     }
@@ -508,7 +523,7 @@ mod tests {
             ("light.a".to_string(), off.clone()),
             ("light.unknown".to_string(), off.clone()),
         ];
-        assert_eq!(apply_state_changes(&mut c, "ha_main", &changes, 200).unwrap(), 1);
+        assert_eq!(apply_state_changes(&mut c, "ha_main", &changes, 200).unwrap().len(), 1);
         let home = load_home(&c, false).unwrap();
         let a = home.devices.iter().flat_map(|d| &d.entities).find(|e| e.id == "light.a").unwrap();
         assert_eq!(a.state.as_ref().unwrap().value, "off");
@@ -531,7 +546,7 @@ mod tests {
             ("light.a".to_string(), st("on", 90)),
             ("light.a".to_string(), st("off", 0)),
         ];
-        assert_eq!(apply_state_changes(&mut c, "ha_main", &changes, 200).unwrap(), 3, "all three are saved");
+        assert_eq!(apply_state_changes(&mut c, "ha_main", &changes, 200).unwrap().len(), 3, "all three are saved");
         let logged: Vec<String> =
             c.prepare("SELECT data FROM events").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
         assert_eq!(logged, [r#"{"from":"on","to":"off"}"#]);

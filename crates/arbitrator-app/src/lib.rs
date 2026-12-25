@@ -7,6 +7,7 @@ pub mod android;
 pub mod altimeter;
 pub mod client;
 pub mod debug;
+pub mod live;
 pub mod prefs;
 #[doc(hidden)]
 pub mod sample;
@@ -1038,6 +1039,24 @@ impl Screen {
         }
     }
 
+    /// These devices changed on the server: draw what shows them, and nothing
+    /// else. What was just asked of one stays on screen until it is done.
+    pub fn changed(&mut self, ui: &AppWindow, devices: Vec<Device>) {
+        for device in devices {
+            let id = device.id;
+            let Some(d) = self.home.as_mut().and_then(|h| h.devices.iter_mut().find(|d| d.id == id)) else { continue };
+            if *d != device {
+                *d = device;
+                self.show(ui, Target::Device(id));
+            }
+        }
+        if let Some(home) = &self.home {
+            let (on, off) = view::automation_counts(home);
+            ui.set_automations_on(on as i32);
+            ui.set_automations_off(off as i32);
+        }
+    }
+
     /// A home asked for when `asked` actions had finished. Devices that
     /// finished one since then are newer here, and stay as they are.
     pub fn set_home(&mut self, mut home: Home, asked: u64) {
@@ -1334,7 +1353,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
     // Back after a while: people move and things change meanwhile, so fetch
-    // once, as on opening, and Home picks its view again.
+    // what did, once, and Home picks its view again.
     ui.on_came_back({
         let (ui, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
         move || {
@@ -1344,7 +1363,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             }
             let mut s = screen.borrow_mut();
             s.presence_fresh = false;
-            worker.send(Command::Load);
+            worker.send(Command::CatchUp);
             if ui.get_page() == Page::Home && !ui.get_dialog_open() {
                 s.new_visit();
                 s.settle(&ui, false);
@@ -2092,6 +2111,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 // Nothing refreshes by itself while nobody can see it.
                 ui.set_on_screen(away.is_some());
                 ui.invoke_live_changed();
+                WORKER.with(|w| {
+                    if let Some(w) = w.borrow().as_ref() {
+                        w.set_on_screen(away.is_some());
+                    }
+                });
                 if away.is_some_and(|d| d >= NEW_VISIT_AFTER) {
                     ui.invoke_came_back();
                 }
@@ -2543,6 +2567,10 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             screen.set_acting(ui, target, busy);
         }
         Event::Home(home, asked) => {
+            // The server is back, and this came by itself (live.rs).
+            if ui.get_error_code() == "network" {
+                clear_error(ui);
+            }
             screen.set_home(*home, asked);
             screen.settle(ui, false);
             settle_soon(ui, screen);
@@ -2590,6 +2618,18 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
         Event::Devices(devices, number) => {
             devices.into_iter().for_each(|d| screen.set_device(d, number));
             screen.render(ui);
+        }
+        Event::Changed(devices) => screen.changed(ui, devices),
+        // Only the names by the rooms: Home stays where it is.
+        Event::People(p) => {
+            screen.presence_fresh = true;
+            screen.presence = Some(*p);
+            screen.presence_note.clear();
+            if screen.settle(ui, false) {
+                screen.render(ui);
+            } else {
+                screen.render_presence(ui);
+            }
         }
         Event::Error { code, detail } => {
             // Put a switch or slider back where the server says it is.

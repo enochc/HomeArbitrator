@@ -4,7 +4,8 @@
 //!
 //! Traffic stays minimal: the home is fetched when the app opens and when the
 //! person asks, with an ETag so an unchanged home costs a `304`. Room presence
-//! comes along with each of those loads (one small request). Nothing polls.
+//! comes along with each of those loads (one small request). While the app is
+//! on screen the server says what changed (live.rs). Nothing polls.
 //!
 //! Actions run beside that thread, one at a time per device or room
 //! ([`Actions`]), so a device that is slow to answer holds up only itself.
@@ -22,6 +23,7 @@ use arbitrator_api::{
 };
 
 use crate::client::{Client, HomeReply};
+use crate::live::{Live, Next};
 use crate::secrets::Login;
 use crate::voice::{self, Exchange};
 
@@ -38,6 +40,11 @@ pub enum Command {
     SetLogin(Login),
     /// Fetch the home (304 when unchanged) and presence.
     Load,
+    /// Back on screen after a while: fetch what changed meanwhile (or the home,
+    /// when that can't be told) and presence.
+    CatchUp,
+    /// Back on screen: hear about changes again. Quiet.
+    Follow,
     /// Fetch presence only, quietly (no spinner, no error banner). Sent every
     /// few seconds while the People panel is open, and never otherwise.
     Presence,
@@ -113,6 +120,10 @@ pub enum Event {
     /// The devices an action was for as they are after it, and that action's
     /// number, counting finished ones.
     Devices(Vec<Device>, u64),
+    /// Devices that changed on the server, as they are now.
+    Changed(Vec<Device>),
+    /// Who is where, after someone changed rooms.
+    People(Box<Presence>),
     /// Who is in which room, or the machine code and detail saying why that is
     /// unknown, paired with round-trip latency in ms.
     /// Never shown in the error banner: the rest of the app works without it.
@@ -146,6 +157,7 @@ struct Actions {
     queues: Mutex<HashMap<Target, VecDeque<ActionRequest>>>,
     /// Actions finished so far, so a home can be told older or newer than one.
     finished: AtomicU64,
+    live: Arc<Live>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -166,6 +178,7 @@ impl Actions {
         let spawned = thread::Builder::new().name("arbitrator-act".into()).spawn(move || {
             (actions.emit)(Event::Acting(target, true));
             while let Some(req) = actions.next(target) {
+                let _flight = actions.live.flight();
                 let client = lock(&actions.client).clone();
                 let result = client.ok_or_else(no_server).and_then(|c| match target {
                     Target::Device(id) => c.action(id, &req).map(|d| (vec![d], Vec::new())),
@@ -177,6 +190,8 @@ impl Actions {
                         let names: Vec<&str> =
                             devices.iter().filter(|d| failed.contains(&d.id)).map(|d| d.name.as_str()).collect();
                         let error = (!failed.is_empty()).then(|| ("some_lights".to_string(), names.join(", ")));
+                        // No longer the home its ETag is for.
+                        actions.live.set_etag(None);
                         (actions.emit)(Event::Devices(devices, number));
                         error
                     }
@@ -223,11 +238,14 @@ impl Worker {
             client: Mutex::new(None),
             queues: Mutex::new(HashMap::new()),
             finished: AtomicU64::new(0),
+            live: Arc::default(),
         });
         let voice_tx = spawn_voice({
             let emit = emit.clone();
             move |e| emit(e)
         });
+        let live = Arc::clone(&actions.live);
+        let shared = Arc::clone(&emit);
         let emit = move |e: Event| emit(e);
         let (tx, rx) = channel::<Command>();
         let presence_pending = Arc::new(AtomicBool::new(false));
@@ -237,7 +255,14 @@ impl Worker {
             .name("arbitrator-net".into())
             .spawn(move || {
                 let mut client: Option<Client> = None;
-                let mut etag: Option<String> = None;
+                // Follow the server from here on, in place of an earlier thread.
+                let follow = {
+                    let (live, done) = (Arc::clone(&live), Arc::clone(&done));
+                    move || {
+                        let (out, home, done, live2) = (Arc::clone(&shared), Arc::clone(&shared), Arc::clone(&done), Arc::clone(&live));
+                        live.start(move |e| out(e), move |c| load_home(c, &live2, &|e| home(e), &done.finished));
+                    }
+                };
                 for cmd in rx {
                     if let Command::Presence = cmd {
                         let started = Instant::now();
@@ -249,6 +274,10 @@ impl Worker {
                         let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
                         worker_pending.store(false, Ordering::Release);
                         emit(Event::Presence { result, latency_ms });
+                        continue;
+                    }
+                    if let Command::Follow = cmd {
+                        follow();
                         continue;
                     }
                     if let Command::Gate(set) = cmd {
@@ -264,42 +293,50 @@ impl Worker {
                     }
                     emit(Event::Busy(true));
                     let result = match cmd {
-                        Command::Presence | Command::Gate(_) => unreachable!("handled above"),
+                        Command::Presence | Command::Follow | Command::Gate(_) => unreachable!("handled above"),
                         Command::Action { .. } => unreachable!("sent to its own thread"),
                         Command::Voice { .. } | Command::VoiceRefreshRetry { .. } => unreachable!("sent to the voice thread"),
                         Command::SetLogin(login) => {
-                            etag = None;
+                            live.set_client(None);
                             client = None;
                             *lock(&done.client) = None;
-                            Client::new(&login.url, &login.token).map(|c| {
+                            let loaded = Client::new(&login.url, &login.token).map(|c| {
                                 *lock(&done.client) = Some(c.clone());
+                                live.set_client(Some(c.clone()));
                                 client = Some(c);
                             })
-                            .and_then(|_| load(client.as_ref(), &mut etag, &emit, &done.finished))
+                            .and_then(|_| load(client.as_ref(), &live, &emit, &done.finished));
+                            follow();
+                            loaded
                         }
-                        Command::Load => load(client.as_ref(), &mut etag, &emit, &done.finished),
+                        Command::CatchUp => {
+                            let caught = catch_up(client.as_ref(), &live, &emit, &done.finished);
+                            follow();
+                            caught
+                        }
+                        Command::Load => load(client.as_ref(), &live, &emit, &done.finished),
                         Command::RefreshSources => match &client {
-                            Some(c) => c.refresh_sources().and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
+                            Some(c) => c.refresh_sources().and_then(|_| load(Some(c), &live, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::Patch { device, patch } => match &client {
-                            Some(c) => c.patch_device(device, &patch).and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
+                            Some(c) => c.patch_device(device, &patch).and_then(|_| load(Some(c), &live, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::Merge { into, from } => match &client {
-                            Some(c) => c.merge(into, from).and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
+                            Some(c) => c.merge(into, from).and_then(|_| load(Some(c), &live, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::Dismiss { a, b } => match &client {
-                            Some(c) => c.dismiss(a, b).and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
+                            Some(c) => c.dismiss(a, b).and_then(|_| load(Some(c), &live, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::PatchRoom { room, patch } => match &client {
-                            Some(c) => c.patch_room(room, &patch).and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
+                            Some(c) => c.patch_room(room, &patch).and_then(|_| load(Some(c), &live, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::MergeRoom { into, from } => match &client {
-                            Some(c) => c.merge_room(into, from).and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
+                            Some(c) => c.merge_room(into, from).and_then(|_| load(Some(c), &live, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::AddFloor { name, house, room } => match &client {
@@ -308,7 +345,7 @@ impl Worker {
                                 .and_then(|f| {
                                     c.patch_room(room, &RoomPatch { floor_id: Some(Some(f.id)), ..Default::default() })
                                 })
-                                .and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
+                                .and_then(|_| load(Some(c), &live, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::SetPresenceRoom { beacon, room } => match &client {
@@ -341,13 +378,13 @@ impl Worker {
                                 .try_for_each(|(id, level)| {
                                     c.patch_floor(*id, &FloorPatch { level: Some(Some(*level)), ..Default::default() }).map(|_| ())
                                 })
-                                .and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
+                                .and_then(|_| load(Some(c), &live, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::SetFloorHeight { floor, height } => match &client {
                             Some(c) => c
                                 .patch_floor(floor, &FloorPatch { height_m: Some(height), ..Default::default() })
-                                .and_then(|_| load(Some(c), &mut etag, &emit, &done.finished)),
+                                .and_then(|_| load(Some(c), &live, &emit, &done.finished)),
                             None => Err(no_server()),
                         },
                         Command::LoadAutomations => match &client {
@@ -366,7 +403,7 @@ impl Worker {
                                 res.map(|_| {
                                     emit(Event::AutomationSaved);
                                     emit_automations(c, &emit);
-                                    let _ = load(Some(c), &mut etag, &emit, &done.finished);
+                                    let _ = load(Some(c), &live, &emit, &done.finished);
                                 })
                             }
                             None => Err(no_server()),
@@ -374,7 +411,7 @@ impl Worker {
                         Command::DeleteAutomation { id } => match &client {
                             Some(c) => c.delete_automation(&id).map(|_| {
                                 emit_automations(c, &emit);
-                                let _ = load(Some(c), &mut etag, &emit, &done.finished);
+                                let _ = load(Some(c), &live, &emit, &done.finished);
                             }),
                             None => Err(no_server()),
                         },
@@ -396,7 +433,7 @@ impl Worker {
                                 .and_then(|_| {
                                     // Its room's lights changed with it.
                                     emit_automations(c, &emit);
-                                    load(Some(c), &mut etag, &emit, &done.finished)
+                                    load(Some(c), &live, &emit, &done.finished)
                                 }),
                             None => Err(no_server()),
                         },
@@ -408,7 +445,7 @@ impl Worker {
                     if let Err(e) = result {
                         log::warn!("request failed: {} ({})", e.code, e.detail);
                         if e.code == arbitrator_api::codes::UNAUTHORIZED || e.code == "no_server" {
-                            etag = None;
+                            live.set_etag(None);
                         }
                         emit(Event::Error { code: e.code, detail: e.detail });
                     }
@@ -417,6 +454,16 @@ impl Worker {
             })
             .expect("spawn network thread");
         Worker { tx, voice_tx, presence_pending, actions }
+    }
+
+    /// Whether anyone can see the app. Nothing is asked while nobody can.
+    pub fn set_on_screen(&self, on: bool) {
+        if on {
+            self.actions.live.show();
+            self.send(Command::Follow);
+        } else {
+            self.actions.live.hide();
+        }
     }
 
     pub fn send(&self, cmd: Command) {
@@ -553,16 +600,42 @@ fn emit_automations(c: &Client, emit: &impl Fn(Event)) {
 /// so it needs both.
 fn load(
     client: Option<&Client>,
-    etag: &mut Option<String>,
+    live: &Live,
     emit: &(impl Fn(Event) + Sync),
     actions_finished: &AtomicU64,
 ) -> Result<(), crate::client::ClientError> {
     let client = client.ok_or_else(no_server)?;
+    with_presence(client, emit, || load_home(client, live, emit, actions_finished))
+}
+
+/// Like [`load`], but only what changed since the app was last in sync.
+fn catch_up(
+    client: Option<&Client>,
+    live: &Live,
+    emit: &(impl Fn(Event) + Sync),
+    actions_finished: &AtomicU64,
+) -> Result<(), crate::client::ClientError> {
+    let client = client.ok_or_else(no_server)?;
+    with_presence(client, emit, || match live.catch_up(client, emit) {
+        None => load_home(client, live, emit, actions_finished),
+        Some(Ok(Next::Load(cursor))) => {
+            load_home(client, live, emit, actions_finished)?;
+            live.loaded(cursor);
+            Ok(())
+        }
+        // What crossed a tap is asked for again by the live thread.
+        Some(Ok(_)) => Ok(()),
+        Some(Err(e)) => Err(e),
+    })
+}
+
+/// Run `f` and fetch presence beside it.
+fn with_presence<T>(client: &Client, emit: &(impl Fn(Event) + Sync), f: impl FnOnce() -> T) -> T {
     thread::scope(|scope| {
         let beside = thread::Builder::new()
             .name("arbitrator-presence".into())
             .spawn_scoped(scope, || emit_presence(client, emit, true));
-        let result = load_home(client, etag, emit, actions_finished);
+        let result = f();
         if beside.is_err() {
             emit_presence(client, emit, true);
         }
@@ -572,14 +645,18 @@ fn load(
 
 fn load_home(
     client: &Client,
-    etag: &mut Option<String>,
+    live: &Live,
     emit: &impl Fn(Event),
     actions_finished: &AtomicU64,
 ) -> Result<(), crate::client::ClientError> {
+    let _one = live.loading();
+    let _flight = live.flight();
     let asked = actions_finished.load(Ordering::Acquire);
-    match client.home(etag.as_deref())? {
+    match client.home(live.etag().as_deref())? {
         HomeReply::Changed { home, etag: tag } => {
-            *etag = tag;
+            // An action that finished meanwhile stays on screen, so then it is
+            // not quite this home.
+            live.set_etag(tag.filter(|_| actions_finished.load(Ordering::Acquire) == asked));
             emit(Event::Home(Box::new(home), asked));
             // Only when the home changed, so an unchanged refresh stays one
             // small request. A server without the route just suggests nothing.
@@ -658,6 +735,7 @@ mod tests {
             client: Mutex::new(Client::new(&url, "tok").ok()),
             queues: Mutex::default(),
             finished: AtomicU64::new(0),
+            live: Arc::default(),
         });
         let act = |device, action: &str| actions.run(Target::Device(device), ActionRequest { action: action.into(), ..Default::default() });
         act(1, "turn_on");
@@ -697,6 +775,7 @@ mod tests {
             client: Mutex::new(Client::new(&url, "tok").ok()),
             queues: Mutex::default(),
             finished: AtomicU64::new(0),
+            live: Arc::default(),
         });
         actions.run(Target::Room(2), ActionRequest { action: "turn_off".into(), ..Default::default() });
         let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -737,7 +816,7 @@ mod tests {
             }
         });
         let events = Mutex::new(Vec::new());
-        load(Some(&client), &mut None, &|e| lock(&events).push(e), &finished).unwrap();
+        load(Some(&client), &Live::default(), &|e| lock(&events).push(e), &finished).unwrap();
         let events = events.into_inner().unwrap();
         assert!(events.iter().any(|e| matches!(e, Event::Home(_, 4))), "{events:?}");
         assert!(events.iter().any(|e| matches!(e, Event::Presence { result: Ok(_), .. })));

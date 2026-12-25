@@ -5,6 +5,28 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-25: The open app stays in sync
+
+Server and app. Deploy the server before the app. MeatHandler needs no change.
+
+- A light switched at the wall, by voice or in another app now shows up in an
+  open app within a moment. It used to wait for a refresh, so the room's main
+  switch could do the opposite of what it showed.
+- New `GET /v1/changes` (`live.rs`): the app holds one request open and the
+  server answers with just the devices that changed, who moved rooms, or
+  `reload` when names, rooms or the device list changed. Nothing is asked on a
+  timer. With nothing going on, the request is renewed once a minute.
+- Only while the app is on screen. When it leaves, the request already out ends
+  by itself within a minute and nothing new is asked. Back after 30 seconds, it
+  fetches what changed instead of the whole home.
+- Sensor values go along with the next change, or every 10 seconds at most.
+  Doors and motion go at once. Hidden devices are left out.
+- A tap and a live change that cross each other can't undo one another: the app
+  asks again from the same point (`arbitrator-app/src/live.rs`).
+- After a server restart or a lost connection the app catches up by itself.
+- Not covered: things nothing reports, like a Bond fan light switched by its own
+  remote, and the Automations page, which still loads when opened.
+
 ## 2026-12-25: A room's settings show its scanner, and switch its blue light
 
 Scanner firmware, server and app. No change to how it scans, or to the

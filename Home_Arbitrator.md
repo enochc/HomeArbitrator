@@ -21,7 +21,7 @@ The database is the product: Home Assistant becomes one source feeding it, not t
 - Arbitrator's own names and aliases for devices and rooms, so "Main Thermostat Main Thermostat" becomes "living room thermostat" without a trip to Composer.
 - Fits the Pi 3 next to MeatHandler: 32-bit armv7, 1 GB RAM shared. Target under 50 MB resident (about 10 MB on Dec 20).
 - Portable: one static binary and one database file.
-- Minimal data traffic: the app pulls on open and on manual refresh, never polls. Coming back to the phone app after 30 seconds counts as opening it. The one exception is the People page, which refreshes every few seconds while it (or Room tracking) is open and can be paused.
+- Minimal data traffic: the app loads the home on open and on manual refresh, never polls. While it is on screen it holds one request open (`GET /v1/changes`) and hears only what changed; off screen it asks nothing. Coming back to the phone app after 30 seconds counts as opening it. The one exception is the People page, which refreshes every few seconds while it (or Room tracking) is open and can be paused.
 - Ready to open source: translatable strings from day one.
 
 **Not in v1**
@@ -99,7 +99,7 @@ pub trait Connector: Send + Sync {
 }
 ```
 
-The Home Assistant connector uses the websocket API: `get_states` and the registries for discovery, `call_service` for actions, and `subscribe_events` for `state_changed`. That subscription is push over the LAN, with no polling and nothing sent to the phone. It is on by default (`ARB_HA_PUSH=0` turns it off). Actions go out on the same connection, and a room's lights in one message.
+The Home Assistant connector uses the websocket API: `get_states` and the registries for discovery, `call_service` for actions, and `subscribe_events` for `state_changed`. That subscription is push over the LAN, with no polling, and only an app on screen hears of it. It is on by default (`ARB_HA_PUSH=0` turns it off). Actions go out on the same connection, and a room's lights in one message.
 
 Room and floor edits made in Arbitrator are written back to Home Assistant (`ARB_HA_WRITE_LAYOUT=0` turns it off). Write-back is best effort: the edit is saved in Arbitrator either way.
 
@@ -121,6 +121,7 @@ The main routes; the README covers most of them in more detail:
 | `GET`, `PATCH /v1/voice/gate` | Read or switch the answer gate |
 | `GET`, `PUT /v1/facts` | House facts |
 | `GET /v1/presence` | Who is in which room, the scanners and recent moves |
+| `GET /v1/changes` | Held open until something the app shows changes, then answers with just that |
 | `GET /v1/presence/watch` | Held open until one phone's room changes |
 | `POST /v1/presence/report`, `/register`, `/motion`, `/away`, `/room`, `/mark`, `/unmark`, `/name`, `/forget`, `/scanner` | Scanner sightings, and what phones and people report |
 | `POST /v1/alexa` | A private Alexa skill, "Alexa, tell Arbi to ...". Off unless set up; see [docs/alexa/README.md](docs/alexa/README.md) |
@@ -222,7 +223,7 @@ Each milestone ends with something usable on its own.
 ## Decisions made
 
 - **Repo:** its own repo, `HomeArbitrator`, apart from the car code in `meatpi`. The EVK LLM app and the scanners live in it too, under `homevoice/`.
-- **Live state:** subscribe to Home Assistant's `state_changed` push. It stays on the LAN and keeps the database current; the phone still only pulls.
+- **Live state:** subscribe to Home Assistant's `state_changed` push. It stays on the LAN and keeps the database current; an app on screen hears what changed.
 - **App shape:** Slint with a Kotlin shell on Android.
 - **Presence:** the BLE scanners report to Arbitrator (through MeatHandler's old route), not through Home Assistant. Arbitrator writes the result to Home Assistant.
 - **Alexa:** a private custom skill through an AWS Lambda relay, because Alexa only calls port 443. It uses the voice pipeline, so Arbitrator's names apply there.

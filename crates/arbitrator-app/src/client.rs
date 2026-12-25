@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
-    ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Device,
+    ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Changes, Device,
     DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceMark, PresenceName,
     PresenceRoom, PresenceUnmark, Room, RoomLightsReply, RoomPatch, RoomRulePatch, ScannerLed,
 };
@@ -78,6 +78,24 @@ impl Client {
         let etag = res.header("etag").map(str::to_string);
         let home = read_json(res)?;
         Ok(HomeReply::Changed { home, etag })
+    }
+
+    /// `GET /v1/changes`: what changed after `cursor`, held open by the server
+    /// for up to `wait_s` seconds until something does. `etag` is that of the
+    /// home on screen.
+    pub fn changes(&self, cursor: Option<&str>, etag: Option<&str>, wait_s: u64) -> Result<Changes, ClientError> {
+        let wait = wait_s.to_string();
+        let mut req = self
+            .request("GET", "/v1/changes")
+            .timeout(Duration::from_secs(wait_s + 15))
+            .query("wait_s", &wait);
+        if let Some(c) = cursor {
+            req = req.query("cursor", c);
+        }
+        if let Some(e) = etag {
+            req = req.query("home", e.trim_matches('"'));
+        }
+        read_json(req.call().map_err(error)?)
     }
 
     /// `POST /v1/devices/{id}/action`. Returns the device after the action.

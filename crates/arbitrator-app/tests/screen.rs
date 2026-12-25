@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use arbitrator_api::ActionRequest;
 use arbitrator_app::{sample, worker::Target, AppWindow, Page, Screen};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent, WindowEventDispatchResult};
@@ -397,4 +398,37 @@ fn marking_a_room_says_how_it_went() {
     ui.set_person_name("".into());
     screen.render(&ui);
     assert!(!ui.get_mark_ready());
+}
+
+/// A light switched at the wall while the app is open: the room's switch has
+/// to follow, or a tap on it would do the opposite.
+#[test]
+fn a_light_switched_elsewhere_shows_on_the_room_switch() {
+    let (ui, mut screen) = phone();
+    let home = screen.home.clone().unwrap();
+    let room = home.rooms.iter().find(|r| r.id == 2).unwrap().clone();
+    let set = |device: i64, entity: &str, value: &str| {
+        let mut d = home.devices.iter().find(|d| d.id == device).unwrap().clone();
+        d.entities.iter_mut().find(|e| e.id == entity).unwrap().state.as_mut().unwrap().value = value.into();
+        d
+    };
+    let all = |value: &str| room.lights.iter().map(|l| set(l.device_id, &l.entity_id, value)).collect::<Vec<_>>();
+    let bulb = |ui: &AppWindow| {
+        ui.get_floors().iter().flat_map(|f| f.rooms.iter().collect::<Vec<_>>()).find(|r| r.id == 2).unwrap().light.on
+    };
+    screen.changed(&ui, all("off"));
+    assert_eq!((ui.get_room_light().on, bulb(&ui)), (0, 0));
+    let one = &room.lights[0];
+    screen.changed(&ui, vec![set(one.device_id, &one.entity_id, "on")]);
+    assert_eq!((ui.get_room_light().on, bulb(&ui)), (1, 1));
+
+    // What was just tapped stays on screen until it is done, whatever comes in.
+    let off = ActionRequest { action: "turn_off".into(), ..Default::default() };
+    screen.set_acting(&ui, Target::Room(2), true);
+    screen.ask(&ui, Target::Room(2), off);
+    screen.changed(&ui, all("on"));
+    assert_eq!(ui.get_room_light().on, 0);
+    screen.changed(&ui, all("off"));
+    screen.set_acting(&ui, Target::Room(2), false);
+    assert_eq!(ui.get_room_light().on, 0);
 }

@@ -132,6 +132,14 @@ fn can_wait(p: &Push) -> bool {
     matches!(p, Push::Change(c) if c.external_id.split_once('.').is_some_and(|(domain, _)| only_reports(domain)))
 }
 
+/// The device an open app should hear about for this change, and whether at
+/// once. A sensor's number can wait, a door or motion can't. What only
+/// reports has nothing but its value on screen.
+fn shown(c: &sync::Changed) -> Option<(i64, bool)> {
+    let reports = only_reports(&c.domain);
+    (c.value || !reports).then_some((c.device, !reports || c.domain == "binary_sensor"))
+}
+
 async fn write(app: Arc<App>, mut rx: mpsc::Receiver<Push>) {
     let mut seen: HashSet<String> = HashSet::new();
     while let Some(first) = rx.recv().await {
@@ -177,8 +185,9 @@ async fn write(app: Arc<App>, mut rx: mpsc::Receiver<Push>) {
             let src = source.clone();
             match app.db(move |c| sync::apply_state_changes(c, &src, &changes, now)).await {
                 Ok(changed) => {
-                    tracing::debug!(%source, received = n, changed, "push applied");
+                    tracing::debug!(%source, received = n, changed = changed.len(), "push applied");
                     app.state_saved.notify_waiters();
+                    app.live.note(changed.iter().filter_map(shown));
                 }
                 Err(e) => tracing::error!(%source, "push could not be saved: {e:#}"),
             }
