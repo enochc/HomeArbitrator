@@ -5,9 +5,9 @@
 //! packets go out, and the answers never arrive. Nothing else notices that, as
 //! the address stays and the report loop keeps running.
 //!
-//! MeatHandler being down looks the same from here, for every scanner at once.
-//! So a board that has had no answer at all since it started waits much longer
-//! before it restarts again.
+//! Neither step may turn into a habit. MeatHandler being down looks the same
+//! from here, a router fault isn't cured by restarting, and a weak spot can
+//! come and go all day. So both are rare, however the reports fail.
 //!
 //! Plain `core` only, tested on the host in `beacon-tests/`.
 
@@ -18,8 +18,10 @@ const RESTART_AFTER_S: u32 = 180;
 /// Failures needed as well before each step, so a phone that passes by now and
 /// then doesn't make a few lost reports look like a long outage.
 const MIN_FAILURES: u32 = 10;
-/// Without any answer since the start, don't restart before this uptime.
-const UNANSWERED_RESTART_S: u32 = 30 * 60;
+/// At most one reconnect in this long.
+const RECONNECT_GAP_S: u32 = 60 * 60;
+/// Don't restart before this uptime, so at most one restart in this long.
+const RESTART_GAP_S: u32 = 6 * 60 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -33,18 +35,19 @@ pub struct Recovery {
     /// When this run of failures, or the wait after reconnecting, began.
     since_s: Option<u32>,
     failures: u32,
+    /// Already reconnected during this run of failures.
     reconnected: bool,
-    answered: bool,
+    last_reconnect_s: Option<u32>,
 }
 
 impl Recovery {
     pub const fn new() -> Self {
-        Self { since_s: None, failures: 0, reconnected: false, answered: false }
+        Self { since_s: None, failures: 0, reconnected: false, last_reconnect_s: None }
     }
 
     /// MeatHandler answered, even if with an error: the connection works.
     pub fn answered(&mut self) {
-        *self = Self { answered: true, ..Self::new() };
+        *self = Self { last_reconnect_s: self.last_reconnect_s, ..Self::new() };
     }
 
     /// A report got no answer. `now_s` is the uptime.
@@ -56,15 +59,17 @@ impl Recovery {
             return Step::Wait;
         }
         if !self.reconnected {
-            if waited < RECONNECT_AFTER_S {
+            let recent = self.last_reconnect_s.is_some_and(|t| now_s.saturating_sub(t) < RECONNECT_GAP_S);
+            if waited < RECONNECT_AFTER_S || recent {
                 return Step::Wait;
             }
             self.reconnected = true;
+            self.last_reconnect_s = Some(now_s);
             self.since_s = Some(now_s);
             self.failures = 0;
             return Step::Reconnect;
         }
-        if waited < RESTART_AFTER_S || (!self.answered && now_s < UNANSWERED_RESTART_S) {
+        if waited < RESTART_AFTER_S || now_s < RESTART_GAP_S {
             return Step::Wait;
         }
         Step::Restart
