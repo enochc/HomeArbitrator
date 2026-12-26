@@ -78,6 +78,8 @@ pub enum Command {
     UnmarkPresence { room: String },
     /// Switch a room scanner's light, then refresh presence.
     SetScannerLed { room: String, on: bool },
+    /// Stop warning about a room scanner, then refresh presence.
+    DismissScanner { room: String },
     /// Drop a stale phone from the People list.
     ForgetPerson { beacon: String },
     /// Rename a phone by hand.
@@ -364,6 +366,10 @@ impl Worker {
                         },
                         Command::SetScannerLed { room, on } => match &client {
                             Some(c) => c.set_scanner_led(&room, on).map(|_| emit_presence(c, &emit, false)),
+                            None => Err(no_server()),
+                        },
+                        Command::DismissScanner { room } => match &client {
+                            Some(c) => c.dismiss_scanner(&room).map(|_| emit_presence(c, &emit, false)),
                             None => Err(no_server()),
                         },
                         Command::MarkPresence { room, beacon } => match &client {

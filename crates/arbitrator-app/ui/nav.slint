@@ -3,7 +3,7 @@
 import { ComboBox, ScrollView, Spinner } from "std-widgets.slint";
 import { Icons, VectorIcon } from "icons.slint";
 import { Theme } from "theme.slint";
-import { FloorItem, IconButton, Labels, RoomLine } from "widgets.slint";
+import { FloorItem, IconButton, Labels, RoomLine, ScannerTroubleItem } from "widgets.slint";
 
 // `more` is called "Set up" in a wide window, whose sidebar already has
 // People and Automations.
@@ -340,6 +340,9 @@ export component RoomsList inherits ScrollView {
 export component AskLine inherits Rectangle {
     in property <string> text;
     in property <string> action;
+    // Something is wrong, rather than a question.
+    in property <bool> warn;
+    property <color> ink: root.warn ? Theme.active : Theme.accent;
     callback clicked();
     accessible-role: button;
     accessible-label: root.text;
@@ -348,7 +351,7 @@ export component AskLine inherits Rectangle {
     preferred-height: ask-row.preferred-height;
     vertical-stretch: 0;
     border-radius: Theme.radius-sm;
-    background: Theme.accent.with-alpha(touch.pressed ? 0.20 : touch.has-hover ? 0.15 : 0.10);
+    background: root.ink.with-alpha(touch.pressed ? 0.20 : touch.has-hover ? 0.15 : 0.10);
     ask-row := HorizontalLayout {
         padding-left: 14px;
         padding-right: 14px;
@@ -365,7 +368,7 @@ export component AskLine inherits Rectangle {
         }
         Text {
             text: root.action;
-            color: Theme.accent;
+            color: root.ink;
             font-size: 14px;
             font-weight: 600;
             vertical-alignment: center;
@@ -374,6 +377,23 @@ export component AskLine inherits Rectangle {
     }
     touch := TouchArea {
         mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// On Home while a room scanner has a problem.
+export component ScannerWarning inherits HorizontalLayout {
+    in property <[ScannerTroubleItem]> troubles;
+    callback clicked();
+    padding-left: Theme.gap;
+    padding-right: Theme.gap;
+    padding-bottom: 8px;
+    AskLine {
+        warn: true;
+        text: root.troubles.length > 1 ? @tr("{} room scanners have a problem, so rooms may be wrong.", root.troubles.length)
+            : root.troubles[0].silent ? @tr("The {} scanner stopped reporting, so rooms may be wrong.", root.troubles[0].name)
+            : @tr("The {} scanner keeps dropping out, so rooms may be wrong.", root.troubles[0].name);
+        action: @tr("Details");
         clicked => { root.clicked(); }
     }
 }

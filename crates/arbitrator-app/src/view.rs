@@ -1075,6 +1075,12 @@ pub fn match_room(home: &Home, name: &str) -> Option<i64> {
     home.room_named(name).map(|r| r.id)
 }
 
+/// What the app calls the room of a scanner, or else the scanner's own name.
+pub fn scanner_name<'a>(home: &'a Home, name: &'a str) -> &'a str {
+    let id = match_room(home, name);
+    home.rooms.iter().find(|r| Some(r.id) == id).map_or(name, |r| r.name.as_str())
+}
+
 /// The scanners reporting for `room`, under its name or an alias.
 pub fn room_scanners<'a>(home: &Home, p: &'a Presence, room: i64) -> Vec<&'a ScannerStatus> {
     p.scanners.iter().filter(|s| match_room(home, &s.room) == Some(room)).collect()

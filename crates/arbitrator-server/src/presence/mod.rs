@@ -20,9 +20,11 @@
 //!   and anyone it says left home is cleared.
 //!
 //! Only phone names (the `phones` table) and what the scanners hear in a
-//! marked room (`room_marks`, with no phone or time) are saved. Rooms and last
+//! marked room (`room_marks`, with no phone or time) are saved, plus how the
+//! scanners overlap ([health], likewise). Rooms and last
 //! heard times are memory only, and reset on restart.
 
+pub mod health;
 pub mod marks;
 pub mod options;
 pub mod trace;
@@ -33,7 +35,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arbitrator_api::{codes, PersonPresence, Presence, MarkedRoom, PresenceForget, PresenceMark, PresenceName, PresenceRoom, PresenceUnmark, RoomChange, RoomFit, ScannerLed, ScannerReading, ScannerStatus};
+use arbitrator_api::{codes, PersonPresence, Presence, MarkedRoom, PresenceForget, PresenceMark, PresenceName, PresenceRoom, PresenceUnmark, RoomChange, RoomFit, ScannerDismiss, ScannerLed, ScannerReading, ScannerStatus};
 use arbitrator_core::{home, phones, room_marks};
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
@@ -63,6 +65,7 @@ pub struct PresenceState {
     pub tracker: tracker::Presence,
     pub trace: trace::Trace,
     pub options: options::ScannerOptions,
+    pub health: health::Health,
     floors_loaded: Mutex<Option<Instant>>,
     /// Held while one change is written to Home Assistant, so two changes
     /// can't interleave there.
@@ -73,9 +76,9 @@ pub struct PresenceState {
 }
 
 impl PresenceState {
-    pub fn new(entity_id: String, phones: Vec<phones::Phone>, options: options::ScannerOptions) -> Self {
+    pub fn new(entity_id: String, phones: Vec<phones::Phone>, options: options::ScannerOptions, health: health::Health) -> Self {
         let entity_id = if entity_id.trim().is_empty() { "sensor.homevoice_room".to_string() } else { entity_id };
-        PresenceState { tracker: tracker::Presence::new(entity_id, phones), trace: Default::default(), options, floors_loaded: Mutex::new(None), ha_writes: Mutex::new(()), moves: watch::Sender::new(false) }
+        PresenceState { tracker: tracker::Presence::new(entity_id, phones), trace: Default::default(), options, health, floors_loaded: Mutex::new(None), ha_writes: Mutex::new(()), moves: watch::Sender::new(false) }
     }
 
     /// Answer every held `watch` request now, and any later one at once.
@@ -136,6 +139,7 @@ pub fn now(app: &App) -> Presence {
     for s in &mut p.scanners {
         s.led = app.presence.options.led(&s.room);
     }
+    p.troubles = app.presence.health.troubles_at(Instant::now());
     p
 }
 
@@ -313,6 +317,45 @@ pub async fn post_scanner(State(app): State<Arc<App>>, body: Result<Json<Scanner
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// `POST /v1/presence/scanner/dismiss {room}`: stop warning about a scanner,
+/// such as one unplugged on purpose. Answers `204`, or `404` when nothing was
+/// wrong with it.
+pub async fn post_scanner_dismiss(State(app): State<Arc<App>>, body: Result<Json<ScannerDismiss>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if !app.presence.health.dismiss_at(&req.room, Instant::now()) {
+        return error(StatusCode::NOT_FOUND, codes::NOT_FOUND);
+    }
+    tracing::info!(room = %req.room, "presence: scanner warning dismissed");
+    app.live.note_people();
+    save_health(&app).await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn save_health(app: &Arc<App>) {
+    // Read once the database is ours, so the newest is saved last.
+    let (a, now) = (app.clone(), arbitrator_core::now());
+    if let Err(e) = app.db(move |c| a.presence.health.save(c, now)).await {
+        tracing::warn!("presence: could not save how the scanners overlap: {e:#}");
+    }
+}
+
+/// Watch for scanners that went quiet or keep dropping out (see [health]).
+fn check_scanners(app: &Arc<App>, room: &str, beacon: &str, dbm: f64) {
+    let out = app.presence.health.heard_at(room, beacon, dbm, Instant::now());
+    if out.changed {
+        let troubles = app.presence.health.troubles_at(Instant::now());
+        tracing::warn!(?troubles, "presence: scanners with a problem changed");
+        app.live.note_people();
+    }
+    if out.save {
+        let app = app.clone();
+        tokio::spawn(async move { save_health(&app).await });
+    }
+}
+
 /// `POST /v1/presence/forget {beacon}`: drop a stale phone and its saved
 /// name. Answers `204`.
 pub async fn post_forget(State(app): State<Arc<App>>, body: Result<Json<PresenceForget>, JsonRejection>) -> Response {
@@ -381,6 +424,7 @@ pub async fn post_report(State(app): State<Arc<App>>, body: Result<Json<ScannerR
     let was = app.presence.tracker.announced_room(&req.beacon);
     let upd = app.presence.tracker.record_at(&req.beacon, room, req.rssi, req.offset, Instant::now());
     app.presence.trace.add(json!({ "e": "report", "beacon": upd.beacon, "room": room, "rssi": req.rssi, "offset": req.offset, "was": was }));
+    check_scanners(&app, room, &upd.beacon, req.rssi + req.offset);
     let led = app.presence.options.reported(room, req.led);
     let mut resp = json!({
         "ok": true,
@@ -759,7 +803,7 @@ pub fn parse(v: &Value) -> Presence {
             })
             .collect();
         let marks = v.get("marks").and_then(|m| Vec::<MarkedRoom>::deserialize(m).ok()).unwrap_or_default();
-        return Presence { people, scanners, changes, marks };
+        return Presence { people, scanners, changes, marks, troubles: Vec::new() };
     }
     let mut people: Vec<PersonPresence> = v
         .get("occupants")

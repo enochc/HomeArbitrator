@@ -276,6 +276,28 @@ fn main() {
     shot(&window, &ui, 400, 820, &dir.join("people-phone.png"));
     shot(&window, &ui, 1000, 1200, &dir.join("people-tall.png"));
 
+    // A room scanner with a problem: on Home, on People, and in its room's menu.
+    let mut trouble = Screen { home: Some(sample::home()), room: Some(2), presence: Some(sample::presence()), presence_fresh: true, ..Default::default() };
+    let p = trouble.presence.as_mut().unwrap();
+    p.scanners[0].last_report_s = 1500;
+    p.troubles = vec![arbitrator_api::ScannerTrouble { room: "Bedroom".into(), silent: true, dropouts: 0, last_report_s: Some(1500) }];
+    ui.set_page(Page::Home);
+    trouble.render(&ui);
+    shot(&window, &ui, 400, 820, &dir.join("scanner-trouble-phone.png"));
+    shot(&window, &ui, 1000, 640, &dir.join("scanner-trouble.png"));
+    ui.set_all_rooms(true);
+    shot(&window, &ui, 320, 560, &dir.join("scanner-trouble-rooms-narrow.png"));
+    ui.set_all_rooms(false);
+    trouble.open_room_menu(&ui, 3);
+    shot(&window, &ui, 400, 820, &dir.join("scanner-trouble-room-phone.png"));
+    ui.set_room_menu_open(false);
+    ui.set_page(Page::People);
+    shot(&window, &ui, 400, 820, &dir.join("scanner-trouble-people-phone.png"));
+    trouble.presence.as_mut().unwrap().troubles.push(arbitrator_api::ScannerTrouble { room: "Office".into(), silent: false, dropouts: 4, last_report_s: Some(9) });
+    trouble.render(&ui);
+    shot(&window, &ui, 320, 560, &dir.join("scanner-trouble-people-narrow.png"));
+    screen.render(&ui);
+
     ui.set_page(Page::Tracking);
     ui.set_person_name("Alex".into());
     screen.render(&ui);

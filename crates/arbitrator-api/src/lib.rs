@@ -398,6 +398,32 @@ pub struct Presence {
     /// Rooms with saved signal marks (see [PresenceMark]), by name.
     #[serde(default)]
     pub marks: Vec<MarkedRoom>,
+    /// Scanners that seem to have a problem, by room name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub troubles: Vec<ScannerTrouble>,
+}
+
+/// A scanner that seems to have a problem. A quiet scanner isn't one by
+/// itself: this one says nothing about phones it would normally hear.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScannerTrouble {
+    pub room: String,
+    /// It stopped reporting. Otherwise it reports, but keeps dropping out.
+    pub silent: bool,
+    /// How often it dropped out and came back in the last two hours.
+    #[serde(default)]
+    pub dropouts: u32,
+    /// Seconds since its last report; `None` when there was none since the
+    /// server started.
+    #[serde(default)]
+    pub last_report_s: Option<u64>,
+}
+
+/// `POST /v1/presence/scanner/dismiss`: stop warning about the scanner in
+/// `room`, such as one unplugged on purpose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScannerDismiss {
+    pub room: String,
 }
 
 /// A room presence recognises by its saved marks.

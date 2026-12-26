@@ -325,6 +325,13 @@ impl Screen {
                 known_room: self.home.as_ref().is_none_or(|h| view::match_room(h, &s.room).is_some()),
             }
         })));
+        ui.set_scanner_troubles(model(p.into_iter().flat_map(|p| &p.troubles).map(|t| ScannerTroubleItem {
+            room: t.room.as_str().into(),
+            name: self.home.as_ref().map_or(t.room.as_str(), |h| view::scanner_name(h, &t.room)).into(),
+            silent: t.silent,
+            dropouts: t.dropouts.min(i32::MAX as u32) as i32,
+            ago_s: t.last_report_s.map_or(-1, |s| s.min(i32::MAX as u64) as i32),
+        })));
         if ui.get_room_menu_open() {
             self.render_room_scanners(ui, ui.get_room_menu_room() as i64);
         }
@@ -819,11 +826,14 @@ impl Screen {
     fn render_room_scanners(&self, ui: &AppWindow, room: i64) {
         let found = self.home.as_ref().zip(self.presence.as_ref()).map(|(h, p)| view::room_scanners(h, p, room));
         ui.set_room_menu_scanners_known(found.is_some() && self.presence_note.is_empty());
+        let trouble = |s: &str| self.presence.iter().flat_map(|p| &p.troubles).find(|t| t.room == s);
         ui.set_room_menu_scanners(model(found.into_iter().flatten().map(|s| RoomScannerItem {
             name: s.room.as_str().into(),
             ago_s: s.last_report_s.min(i32::MAX as u64) as i32,
             has_light: s.led.is_some(),
             light_on: s.led.unwrap_or(false),
+            trouble: trouble(&s.room).is_some(),
+            silent: trouble(&s.room).is_some_and(|t| t.silent),
         })));
     }
 
@@ -1903,6 +1913,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.on_set_presence_room({
         let worker = worker.clone();
         move |beacon, room| worker.send(Command::SetPresenceRoom { beacon: beacon.to_string(), room: room.to_string() })
+    });
+    ui.on_dismiss_scanner({
+        let worker = worker.clone();
+        move |room| worker.send(Command::DismissScanner { room: room.to_string() })
     });
     ui.on_set_scanner_light({
         let worker = worker.clone();

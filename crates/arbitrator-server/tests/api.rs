@@ -233,6 +233,17 @@ async fn facts_round_trip_and_have_a_limit() {
 }
 
 #[tokio::test]
+async fn only_a_scanner_with_a_problem_can_be_dismissed() {
+    let (r, _, _, token) = setup();
+    let post = |path: &str, v: serde_json::Value| r.clone().oneshot(json_req("POST", path, &token, v));
+    post("/v1/presence/report", serde_json::json!({ "room": "Office", "beacon": "1111-2222", "rssi": -55.0 })).await.unwrap();
+    let p: serde_json::Value = body(r.clone().oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap()).await;
+    assert!(p.get("troubles").is_none(), "costs nothing while all is well");
+    let res = post("/v1/presence/scanner/dismiss", serde_json::json!({ "room": "Office" })).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn a_scanners_light_is_switched_in_the_answer_to_its_report() {
     let (r, _, _, token) = setup();
     let post = |path: &str, v: serde_json::Value| r.clone().oneshot(json_req("POST", path, &token, v));

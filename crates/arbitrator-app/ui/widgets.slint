@@ -137,6 +137,18 @@ export struct ScannerStatusItem {
     known-room: bool,
 }
 
+// A scanner that seems to have a problem.
+export struct ScannerTroubleItem {
+    // The room as the scanner spells it, and as the app calls it.
+    room: string,
+    name: string,
+    // It stopped reporting. Otherwise it keeps dropping out.
+    silent: bool,
+    dropouts: int,
+    // Seconds since its last report; -1 for none since the server started.
+    ago-s: int,
+}
+
 // One scanner in the room menu.
 export struct RoomScannerItem {
     name: string,
@@ -144,6 +156,9 @@ export struct RoomScannerItem {
     ago-s: int,
     has-light: bool,
     light-on: bool,
+    // It seems to have a problem, and has stopped reporting altogether.
+    trouble: bool,
+    silent: bool,
 }
 
 // A room on the Room tracking page (view.rs TrackingRoom).

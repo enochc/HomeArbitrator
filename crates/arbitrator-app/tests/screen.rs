@@ -516,3 +516,34 @@ fn a_light_switched_elsewhere_shows_on_the_room_switch() {
     screen.set_acting(&ui, Target::Room(2), false);
     assert_eq!(ui.get_room_light().on, 0);
 }
+
+#[test]
+fn a_scanner_with_a_problem_is_shown_on_home_and_can_be_dismissed() {
+    let (ui, mut screen) = phone();
+    let dismissed = Rc::new(std::cell::RefCell::new(None));
+    ui.on_dismiss_scanner({
+        let dismissed = dismissed.clone();
+        move |room| *dismissed.borrow_mut() = Some(room.to_string())
+    });
+    assert_eq!(ui.get_scanner_troubles().row_count(), 0);
+    screen.presence.as_mut().unwrap().troubles =
+        vec![arbitrator_api::ScannerTrouble { room: "bedroom".into(), silent: true, dropouts: 0, last_report_s: None }];
+    screen.render(&ui);
+    settle();
+    assert_eq!(ui.get_scanner_troubles().row_data(0).unwrap().name, "Bedroom", "as the app calls it");
+    // Down from the header until the line opens the details.
+    let y = (90..200).step_by(6).find(|y| {
+        tap(&ui, 360.0, *y as f32);
+        ui.get_page() == Page::People
+    });
+    assert!(y.is_some(), "no warning on Home");
+    for y in (90..400).step_by(6) {
+        tap(&ui, 330.0, y as f32);
+        if dismissed.borrow().is_some() {
+            break;
+        }
+    }
+    assert_eq!(dismissed.borrow().as_deref(), Some("bedroom"), "by the scanner's own name");
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_page() == Page::Home);
+}

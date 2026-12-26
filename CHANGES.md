@@ -5,6 +5,24 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-26: A warning when a room scanner misbehaves
+
+Server first, then the apps. An older app ignores the new part.
+
+- The Master Bedroom scanner stopped getting through one evening and nothing
+  said so. Home now shows a line when a scanner stopped reporting or keeps
+  dropping out. "Details" opens People, with what to try and "Stop warning" for
+  one unplugged on purpose. The room menu says it too.
+- `crates/arbitrator-server/src/presence/health.rs` learns from ordinary reports
+  which scanners hear a phone together and how loud, and saves only those
+  counts (`rules` table, at most hourly). No heartbeat, timer or new traffic:
+  an open app gets it through the `GET /v1/changes` request it already holds.
+- The limits come from two walks and one evening of real reports. A still phone
+  is missed for up to 5 minutes by a healthy scanner far away, so that alone
+  never counts.
+- Not covered: every scanner failing at once, a scanner whose phones no other
+  one hears, and dropouts under 6 minutes.
+
 ## 2026-12-25: Room changes after the second walk
 
 Server and Android app, in either order. Saved marks stay valid.

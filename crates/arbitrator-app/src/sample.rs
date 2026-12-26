@@ -279,6 +279,7 @@ pub fn presence() -> Presence {
             RoomChange { ago_s: 7300, beacon: "1a2b-3c4d".into(), name: Some("Alex".into()), from: None, to: Some("Kitchen".into()) },
         ],
         marks: vec![MarkedRoom { room: "Kitchen".into(), saved: 1 }, MarkedRoom { room: "Living Room".into(), saved: 2 }],
+        troubles: vec![],
     }
 }
 

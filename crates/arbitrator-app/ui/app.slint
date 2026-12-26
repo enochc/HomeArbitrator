@@ -2,11 +2,11 @@ import { AboutSlint, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets
 import { AutomationCardItem, AutomationEditorModal, AutomationsView, DraftListItem, RoomRuleGroup, RoomRuleItem, RuleLightItem } from "automations.slint";
 import { ExchangeItem, VoicePanel } from "voice.slint";
 import { Icons, VectorIcon } from "icons.slint";
-import { AskLine, BottomNav, MorePage, Page, PageHeader, RoomsList, Sidebar } from "nav.slint";
+import { AskLine, BottomNav, MorePage, Page, PageHeader, RoomsList, ScannerWarning, Sidebar } from "nav.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, SignalBar, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
+import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SignalBar, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, TrackingRoomItem }
+export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, TrackingRoomItem }
 
 // Two devices that look like one (view.rs DupView).
 struct LookAlikeItem {
@@ -247,6 +247,55 @@ component ScannerStatusRow inherits Rectangle {
     }
 }
 
+// What is wrong with a room scanner and what to try, on the People page.
+component TroubleCard inherits Rectangle {
+    in property <ScannerTroubleItem> trouble;
+    in property <bool> busy;
+    callback dismiss();
+    background: Theme.active.with-alpha(0.10);
+    border-radius: 10px;
+    height: trouble-layout.preferred-height;
+    trouble-layout := VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        Text {
+            text: trouble.silent ? @tr("The {} scanner stopped reporting", trouble.name) : @tr("The {} scanner keeps dropping out", trouble.name);
+            color: Theme.active;
+            font-size: 15px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: !trouble.silent ? @tr("It went quiet {} times in the last two hours, though it should have heard a phone. Check its cable and how well Wi-Fi reaches it.", trouble.dropouts)
+                : trouble.ago-s < 0 ? @tr("It hasn't reported since the server started, though it should have heard a phone. Check that it has power, or unplug it for 10 seconds.")
+                : @tr("It last reported {}, though it should have heard a phone since. Check that it has power, or unplug it for 10 seconds.", Labels.ago(trouble.ago-s));
+            color: Theme.text-secondary;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: trouble.silent ? @tr("Unplugged on purpose? It is watched again once it's back.") : "";
+                color: Theme.muted;
+                font-size: 13px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                ActionButton {
+                    text: @tr("Stop warning");
+                    compact: true;
+                    enabled: !root.busy;
+                    clicked => { root.dismiss(); }
+                }
+            }
+        }
+    }
+}
+
 // A room's scanner in the room menu: when it last reported, and its light.
 component ScannerRow inherits HorizontalLayout {
     in property <RoomScannerItem> scanner;
@@ -268,10 +317,12 @@ component ScannerRow inherits HorizontalLayout {
             overflow: elide;
         }
         Text {
-            text: root.heard
+            text: root.scanner.silent ? @tr("Stopped reporting {}, though it should have heard a phone since.", Labels.ago(root.scanner.ago-s))
+                : root.scanner.trouble ? @tr("Last reported {}. It keeps dropping out.", Labels.ago(root.scanner.ago-s))
+                : root.heard
                 ? @tr("Last reported {}. It reports only while it hears a phone.", Labels.ago(root.scanner.ago-s))
                 : @tr("Nothing reported here since the server started. A scanner reports only while it hears a phone.");
-            color: Theme.muted;
+            color: root.scanner.trouble ? Theme.active : Theme.muted;
             font-size: 12px;
             wrap: word-wrap;
         }
@@ -806,11 +857,13 @@ component PeopleContent inherits ScrollView {
     in property <string> presence-note;
     in property <[PersonItem]> people;
     in property <[ScannerStatusItem]> scanners;
+    in property <[ScannerTroubleItem]> troubles;
     in property <[ChangeItem]> changes;
 
     callback set-poll-interval(int);
     callback toggle-pause();
     callback poll-now();
+    callback dismiss-scanner(string);
     callback here(string, string);
     callback forget(string);
     callback rename(string, string);
@@ -823,6 +876,11 @@ component PeopleContent inherits ScrollView {
         spacing: 10px;
         alignment: start;
 
+        for t in root.troubles: TroubleCard {
+            trouble: t;
+            busy: root.busy;
+            dismiss => { root.dismiss-scanner(t.room); }
+        }
         VerticalLayout {
             spacing: 6px;
             HorizontalLayout {
@@ -1551,6 +1609,7 @@ export component AppWindow inherits Window {
     in property <bool> room-me;
     // Why presence is missing (a machine code), empty when it loaded.
     in property <string> presence-note;
+    in property <[ScannerTroubleItem]> scanner-troubles;
     in property <[ScannerStatusItem]> scanners;
     in property <[ChangeItem]> changes;
     out property <bool> people-open: root.page == Page.people;
@@ -1773,6 +1832,8 @@ export component AppWindow inherits Window {
     callback poll-presence-now();
     callback clear-debug-log();
     callback mark-presence(string);
+    // Stop warning about a scanner, by the scanner's room name.
+    callback dismiss-scanner(string);
     // Switch a scanner's light, by the scanner's room name.
     callback set-scanner-light(string, bool);
     callback unmark-presence(string);
@@ -1994,6 +2055,13 @@ export component AppWindow inherits Window {
                             refresh => { root.refresh(); }
                             note-clicked => { root.go-home(); }
                         }
+                        if root.scanner-troubles.length > 0: ScannerWarning {
+                            troubles: root.scanner-troubles;
+                            clicked => {
+                                root.open-page(Page.people);
+                                root.back-to = Page.home;
+                            }
+                        }
                         if root.house-names.length > 1: HorizontalLayout {
                             padding-left: Theme.gap;
                             padding-right: Theme.gap;
@@ -2032,6 +2100,13 @@ export component AppWindow inherits Window {
                             go-back => { root.go-back(); }
                             refresh => { root.refresh(); }
                             edit => { root.open-room-menu(root.room-id); }
+                        }
+                        if root.scanner-troubles.length > 0: ScannerWarning {
+                            troubles: root.scanner-troubles;
+                            clicked => {
+                                root.open-page(Page.people);
+                                root.back-to = Page.home;
+                            }
                         }
                         DeviceGrid {
                             vertical-stretch: 1;
@@ -2125,10 +2200,12 @@ export component AppWindow inherits Window {
                             presence-note: root.presence-note;
                             people: root.people;
                             scanners: root.scanners;
+                            troubles: root.scanner-troubles;
                             changes: root.changes;
                             set-poll-interval(s) => { root.set-poll-interval(s); }
                             toggle-pause => { root.live-paused = !root.live-paused; }
                             poll-now => { root.poll-presence-now(); }
+                            dismiss-scanner(room) => { root.dismiss-scanner(room); }
                             here(beacon, room) => { root.set-presence-room(beacon, room); }
                             forget(beacon) => { root.forget-person(beacon); }
                             rename(beacon, name) => { root.rename-person(beacon, name); }
