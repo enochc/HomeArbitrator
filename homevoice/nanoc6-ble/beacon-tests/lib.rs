@@ -6,6 +6,8 @@ pub mod beacon;
 pub mod http;
 #[path = "../src/logbuf.rs"]
 pub mod logbuf;
+#[path = "../src/recovery.rs"]
+pub mod recovery;
 #[path = "../src/room.rs"]
 pub mod room;
 #[path = "../src/settings.rs"]
@@ -244,5 +246,57 @@ mod logbuf_tests {
         assert_eq!(text(&r), "second\nthird\n");
         r.push(b"a very long line that is longer than the ring\n");
         assert_eq!(text(&r).len(), 0, "a single cut line shows nothing rather than half a line");
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::recovery::*;
+
+    /// Reports go unanswered every 4 s from `from` until a step other than
+    /// waiting comes up. Returns when, and which.
+    fn fail_from(r: &mut Recovery, from: u32) -> (u32, Step) {
+        (from..from + 10_000)
+            .step_by(4)
+            .map(|t| (t, r.unanswered(t)))
+            .find(|(_, step)| *step != Step::Wait)
+            .expect("never did anything")
+    }
+
+    #[test]
+    fn reconnects_then_restarts_when_nothing_answers() {
+        let mut r = Recovery::new();
+        r.answered();
+        assert_eq!(fail_from(&mut r, 5_000), (5_120, Step::Reconnect));
+        assert_eq!(fail_from(&mut r, 5_124), (5_300, Step::Restart));
+    }
+
+    #[test]
+    fn does_not_restart_in_a_loop_while_meathandler_is_down() {
+        let mut r = Recovery::new();
+        assert_eq!(fail_from(&mut r, 20), (140, Step::Reconnect));
+        assert_eq!(fail_from(&mut r, 144), (1_800, Step::Restart));
+    }
+
+    #[test]
+    fn an_answer_starts_the_count_again() {
+        let mut r = Recovery::new();
+        for t in (0..3_000).step_by(4) {
+            // Nine lost for each one that gets through.
+            if t % 40 == 0 { r.answered() } else { assert_eq!(r.unanswered(t), Step::Wait) }
+        }
+        r.answered();
+        assert_eq!(fail_from(&mut r, 3_000).1, Step::Reconnect);
+        r.answered();
+        assert_eq!(fail_from(&mut r, 4_000), (4_120, Step::Reconnect));
+    }
+
+    #[test]
+    fn a_few_lost_reports_far_apart_do_nothing() {
+        let mut r = Recovery::new();
+        r.answered();
+        for hour in 0..9 {
+            assert_eq!(r.unanswered(hour * 3_600), Step::Wait);
+        }
     }
 }

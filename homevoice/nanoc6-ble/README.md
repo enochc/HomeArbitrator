@@ -112,6 +112,12 @@ it logs `No IP address for ...` every 30 s instead (saying whether Wi-Fi joined)
 gives each Wi-Fi connect 20 s, and restarts itself after two minutes with no
 address, so it is never silent.
 
+It also recovers when it has an address but MeatHandler answers none of its
+reports: after 2 minutes of that it joins Wi-Fi again, and 3 minutes later it
+restarts. If MeatHandler has not answered once since the board started, it is
+probably MeatHandler that is down, so the board then restarts only every 30
+minutes. Reports only go out while a phone is near, so this happens only then.
+
 So `curl http://<board-ip>/` answers "is it working": `phone_heard_s` small and
 `sent` climbing means yes. The People view in the Home Arbitrator app shows the
 same from MeatHandler's side.
