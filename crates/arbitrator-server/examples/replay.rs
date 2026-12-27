@@ -10,12 +10,16 @@
 //! Marks are only the answers. `replay -- walk.log --by-marks` lets them pick
 //! the room too, to compare: every mark in the recording, also those saved
 //! during it, so that looks better than it would have been.
+//!
+//! `replay -- walk.log --edge "Bedroom/Hall=6"` moves the line between two rooms.
 
-use std::time::{Duration, Instant};
-
-use arbitrator_api::room_key;
+use arbitrator_api::{room_key, RoomEdge};
 use arbitrator_core::room_marks::RoomMark;
-use arbitrator_server::presence::tracker::{Floors, Presence, FLIGHT_FOR, MIN_STAY};
+use arbitrator_server::presence::{
+    edges::Edges,
+    replay::{self, at},
+    tracker::{Floors, Presence},
+};
 use serde_json::Value;
 
 /// A mark is made around the time of walking in: a change this long before
@@ -31,68 +35,27 @@ fn main() -> anyhow::Result<()> {
     events.sort_by_key(at);
     let Some(first) = events.first().map(at) else { anyhow::bail!("no presence_trace lines in {path}") };
 
-    let base = Instant::now();
-    let clock = |t: u64| base + Duration::from_millis(t - first);
     let p = Presence::new(String::new(), vec![]);
-    // The floors are only written with a mark, but hold for all of it.
+    // The floors and edges are only written with a mark, but hold for all of it.
     if let Some(f) = events.iter().find(|e| e["e"] == "floors") {
         p.set_floors(serde_json::from_value::<Floors>(f["floors"].clone())?);
     }
+    if let Some(e) = events.iter().find(|e| e["e"] == "edges") {
+        p.set_edges(Edges::new(serde_json::from_value::<Vec<RoomEdge>>(e["edges"].clone())?));
+    }
 
-    if std::env::args().any(|a| a == "--by-marks") {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    if args.iter().any(|a| a == "--by-marks") {
         p.set_marks(marks(&events));
         p.decide_by_marks(true);
     }
-
-    let (mut then, mut now) = (Vec::new(), Vec::new());
-    let mut placed = std::collections::HashSet::new();
-    let mut recheck: Vec<(u64, String)> = Vec::new();
-    for e in &events {
-        let t = at(e);
-        // The server looks again when the shortest stay is over, and when a climb has lasted.
-        while let Some(i) = recheck.iter().position(|(due, _)| *due <= t) {
-            let (due, b) = recheck.remove(i);
-            if let Some(room) = p.recheck_at(&b, clock(due)).filter(|u| u.changed).and_then(|u| u.room) {
-                now.push((due, room));
-                recheck.push((due + MIN_STAY.as_millis() as u64 + 50, b));
-            }
-        }
-        let text = |k: &str| e[k].as_str().unwrap_or_default().to_string();
-        let b = text("beacon");
-        match e["e"].as_str().unwrap_or_default() {
-            "report" => {
-                // Start in the room the phone was in when the recording starts.
-                if placed.insert(b.clone()) {
-                    if let Some(was) = e["was"].as_str() {
-                        p.set_room_at(&b, was, clock(t));
-                    }
-                }
-                let u = p.record_at(&b, &text("room"), e["rssi"].as_f64().unwrap_or(-200.0), e["offset"].as_f64().unwrap_or(0.0), clock(t));
-                if let (true, Some(room)) = (u.changed, u.room) {
-                    now.push((t, room));
-                    recheck.push((t + MIN_STAY.as_millis() as u64 + 50, b));
-                }
-            }
-            "motion" => {
-                p.set_motion_at(&b, e["moving"].as_bool(), e["climb_m"].as_f64(), clock(t));
-                if let Some(room) = p.recheck_at(&b, clock(t)).filter(|u| u.changed).and_then(|u| u.room) {
-                    now.push((t, room));
-                    recheck.push((t + MIN_STAY.as_millis() as u64 + 50, b.clone()));
-                }
-                if !e["climb_m"].is_null() {
-                    recheck.push((t + FLIGHT_FOR.as_millis() as u64 + 50, b));
-                }
-            }
-            "room" => {
-                then.push((t, text("room")));
-                if e["why"] == "by hand" {
-                    p.set_room_at(&b, &text("room"), clock(t));
-                    now.push((t, text("room")));
-                }
-            }
-            _ => {}
-        }
+    if let Some(edge) = args.iter().position(|a| a == "--edge").map(|i| args.get(i + 1).and_then(|e| edge(e))) {
+        p.set_edge(&edge.ok_or_else(|| anyhow::anyhow!("usage: --edge \"Bedroom/Hall=6\""))?);
     }
+
+    let now: Vec<(u64, String)> = replay::run(&p, &events).into_iter().filter(|m| !m.start).map(|m| (m.t, m.room)).collect();
+    let then: Vec<(u64, String)> =
+        events.iter().filter(|e| e["e"] == "room").map(|e| (at(e), e["room"].as_str().unwrap_or_default().to_string())).collect();
 
     let secs = |t: u64| (t - first) as f64 / 1000.0;
     println!("{:>8}  event", "seconds");
@@ -133,8 +96,11 @@ fn marks(events: &[Value]) -> Vec<RoomMark> {
     out
 }
 
-fn at(e: &Value) -> u64 {
-    e["t"].as_u64().unwrap_or(0)
+/// "Bedroom/Hall=6": 6 dB added to the Bedroom when compared with the Hall.
+fn edge(s: &str) -> Option<RoomEdge> {
+    let (rooms, db) = s.split_once('=')?;
+    let (room, next_to) = rooms.split_once('/')?;
+    Some(RoomEdge { room: room.into(), next_to: next_to.into(), db: db.parse().ok()? })
 }
 
 /// How long after `t` the phone was in `room`: 0 if it already was.

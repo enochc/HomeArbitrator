@@ -5,6 +5,30 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-27: Set where a room ends
+
+Server first, then the apps. An older app ignores the new part, and an app on an
+older server doesn't show it.
+
+- A room's settings have "Room edge" when another room on its floor has a
+  scanner too. It shows your phone live between the two rooms, and a line to drag
+  to where one ends and the other begins ("I'm in the doorway" puts it where you
+  stand). Two bars show which rooms your last 10 minutes would have given with
+  the saved line and with this one. Nothing changes until "Save edge".
+- The line is a number of dB (20 at most, either way) added to one of the two
+  rooms when they are compared, so a room can win although the other is louder.
+  How far ahead a room has to be, and for how long, stays as it was. Other floors
+  aren't affected. Saved in the `rules` table, so no migration.
+- Debug builds (`cargo run`, and Android's debug variant) also have "Sensor
+  values" there: what each scanner hears of your phone, how far each room is ahead
+  or behind, the signal at which it would take over, and the limits in force. The
+  `android-dev` profile now has debug assertions on for the app crate alone, to
+  tell the two apart. Release builds neither show nor fetch this.
+- Both are fetched every 2 s only while they are open. Scanners send nothing more.
+- `replay -- walk.log --edge "Bedroom/Hall=6"` tries an edge on a recording. The
+  replay itself moved into the server, as the bars use it too. It no longer
+  treats the room at the start as set by hand.
+
 ## 2026-12-26: Rooms next door while the phone says "still"
 
 Server; the app only words one line differently.

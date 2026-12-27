@@ -6,8 +6,8 @@ use std::time::Duration;
 use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
     ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Changes, Device,
-    DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceMark, PresenceName,
-    PresenceRoom, PresenceUnmark, Room, RoomLightsReply, RoomPatch, RoomRulePatch, RuleOptions, ScannerDismiss, ScannerLed,
+    DevicePair, DevicePatch, Duplicate, EdgeTried, EdgeTry, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceMark, PresenceName,
+    PresenceRoom, PresenceUnmark, Room, RoomEdge, RoomLightsReply, RoomPatch, RoomRulePatch, RuleOptions, ScannerDismiss, ScannerLed,
 };
 
 /// Why a request failed. `code` values are the server's machine codes
@@ -169,6 +169,22 @@ impl Client {
     /// `GET /v1/presence`: who the room scanners place in which room.
     pub fn presence(&self) -> Result<Presence, ClientError> {
         read_json(self.request("GET", "/v1/presence").call().map_err(error)?)
+    }
+
+    /// The same with how each phone's room is being decided, for a debug view.
+    pub fn presence_why(&self) -> Result<Presence, ClientError> {
+        read_json(self.request("GET", "/v1/presence").query("why", "1").call().map_err(error)?)
+    }
+
+    /// `POST /v1/presence/edge`: where one room ends and the next begins.
+    pub fn set_edge(&self, edge: &RoomEdge) -> Result<(), ClientError> {
+        self.send("POST", "/v1/presence/edge", edge)?;
+        Ok(())
+    }
+
+    /// `POST /v1/presence/edge/try`: the rooms the last minutes would have given.
+    pub fn try_edge(&self, ask: &EdgeTry) -> Result<EdgeTried, ClientError> {
+        read_json(self.send("POST", "/v1/presence/edge/try", ask)?)
     }
 
     /// `POST /v1/presence/room`: "this person is in this room".

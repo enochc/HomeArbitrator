@@ -401,6 +401,95 @@ pub struct Presence {
     /// Scanners that seem to have a problem, by room name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub troubles: Vec<ScannerTrouble>,
+    /// Every two rooms on the same floor whose edge can be set. Missing from a
+    /// server without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<RoomEdge>,
+}
+
+/// Where one room ends and the next begins, for two rooms with a scanner on the
+/// same floor. Also the body of `POST /v1/presence/edge`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoomEdge {
+    pub room: String,
+    pub next_to: String,
+    /// Added to `room`'s signal when the two are compared, so above 0 `room`
+    /// reaches further. 0 is the middle: where both are heard equally well.
+    pub db: f64,
+}
+
+/// The furthest an edge can be from the middle, in dB.
+pub const MAX_EDGE_DB: f64 = 20.0;
+/// How far ahead the other room has to be while walking, in dB. Between the two
+/// ends of that a phone keeps the room it is in.
+pub const EDGE_BAND_DB: f64 = 4.0;
+
+/// `POST /v1/presence/edge/try`: which rooms the last minutes would have given
+/// with this edge. Saves nothing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EdgeTry {
+    pub beacon: String,
+    pub edge: RoomEdge,
+}
+
+/// The answer to [EdgeTry]. Both lists start with the room at the start of the
+/// recording, oldest first, and are empty when there is none.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EdgeTried {
+    /// With the edges as saved.
+    pub saved: Vec<RoomSince>,
+    /// With the edge asked about.
+    pub tried: Vec<RoomSince>,
+}
+
+/// The phone was in `room` from `ago_s` seconds ago until the next one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoomSince {
+    pub room: String,
+    pub ago_s: u64,
+}
+
+/// The numbers a phone's room is being decided by right now. Only sent when
+/// asked for (`GET /v1/presence?why=1`), for a debug view.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoomChoice {
+    /// What the phone is taken to be doing: `walking`, `just_stopped`,
+    /// `carried` (it says still, but the scanners hear it move), `still`,
+    /// `still_long`, `stairs` or `unknown`.
+    pub phone: String,
+    /// How far ahead another room has to be, and for how long. `None` while
+    /// only `far_db` changes the room.
+    #[serde(default)]
+    pub need_db: Option<f64>,
+    #[serde(default)]
+    pub hold_s: Option<u64>,
+    /// This far ahead wins whatever the phone says.
+    pub far_db: f64,
+    /// Weaker than this counts as not heard.
+    pub weakest_db: f64,
+    /// Every other room that hears the phone, furthest ahead first.
+    #[serde(default)]
+    pub rooms: Vec<RoomLead>,
+    /// What decided the last change.
+    #[serde(default)]
+    pub why: String,
+}
+
+/// How another room compares with the one the phone is in.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoomLead {
+    pub room: String,
+    /// How far it is ahead (below 0: behind), its edge included.
+    pub lead_db: f64,
+    pub edge_db: f64,
+    pub same_floor: bool,
+    /// How long it has been far enough ahead, in seconds.
+    #[serde(default)]
+    pub ahead_s: Option<u64>,
+    #[serde(default)]
+    pub far_ahead_s: Option<u64>,
+    /// How long it has to be `far_db` ahead.
+    pub far_hold_s: u64,
 }
 
 /// A scanner that seems to have a problem. A quiet scanner isn't one by
@@ -550,6 +639,9 @@ pub struct PersonPresence {
     /// How well each marked room fits what the scanners hear now, best first.
     #[serde(default)]
     pub fits: Vec<RoomFit>,
+    /// How its room is being decided, when asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<RoomChoice>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

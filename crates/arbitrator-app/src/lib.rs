@@ -7,6 +7,7 @@ pub mod android;
 pub mod altimeter;
 pub mod client;
 pub mod debug;
+pub mod edges;
 pub mod live;
 pub mod prefs;
 #[doc(hidden)]
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use arbitrator_api::{
     ActionRequest, AutomationAction, AutomationCondition, AutomationItem, AutomationSpec, AutomationTrigger,
-    AutomationsResponse, Device, DevicePatch, Duplicate, HaPerson, Home, Presence, RoomPatch,
+    AutomationsResponse, Device, DevicePatch, Duplicate, EdgeTried, EdgeTry, HaPerson, Home, Presence, RoomEdge, RoomPatch,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -63,6 +64,11 @@ const TRIGGER_KINDS: &[&str] = &[
     "Sunset / Sunrise",
     "Device state",
 ];
+
+/// Dots shown behind the phone while a room edge is being set.
+const EDGE_TRAIL: usize = 12;
+/// Seconds between readings while a room's signals show.
+const SIGNALS_EVERY_S: u64 = 2;
 
 const SUN_EVENTS: &[&str] = &["Sunset", "Sunrise"];
 
@@ -124,6 +130,9 @@ pub struct Screen {
     /// Cached room occupancy map so presence ticks skip rebuilding the floor
     /// and room list when nobody changed rooms.
     pub last_by_room: Option<std::collections::HashMap<i64, Vec<String>>>,
+    /// How much louder the other side of the edge being set was just before,
+    /// oldest first.
+    pub edge_trail: std::collections::VecDeque<f32>,
     /// Whether the next `Event::Home` should close Settings (only after
     /// saving connection settings, not when clicking "Find new devices" or
     /// unhiding a device).
@@ -164,6 +173,7 @@ impl Default for Screen {
             debug_filter: "all".into(),
             tracking_hidden: Vec::new(),
             marking: None,
+            edge_trail: Default::default(),
             last_by_room: None,
             close_settings_on_home: false,
             settled: false,
@@ -837,6 +847,131 @@ impl Screen {
             trouble: trouble(&s.room).is_some(),
             silent: trouble(&s.room).is_some_and(|t| t.silent),
         })));
+        self.render_edges(ui, room);
+    }
+
+    /// The room menu's edges: the lines to the next rooms, where the phone is
+    /// against the one being set, and the sensor values of a debug build.
+    fn render_edges(&self, ui: &AppWindow, room: i64) {
+        let (Some(home), Some(p)) = (self.home.as_ref(), self.presence.as_ref()) else {
+            ui.set_room_menu_edges(Default::default());
+            return;
+        };
+        let name = |s: &str| SharedString::from(view::scanner_name(home, s));
+        let edges = edges::of_room(home, p, room);
+        let phone = view::phone_of(p, &ui.get_person_name());
+        let your_room = phone.and_then(|p| p.room.as_deref()).map(name).unwrap_or_default();
+        ui.set_edge_phone_known(phone.is_some());
+        ui.set_edge_your_room(your_room.clone());
+        // A scanner can go while its line is being set.
+        let index = ui.get_edge_index().max(0) as usize;
+        if ui.get_room_menu_edging() && index >= edges.len() {
+            ui.set_room_menu_edging(false);
+        }
+        let gap = phone.zip(edges.get(index)).and_then(|(phone, edge)| edges::gap(phone, edge));
+        ui.set_edge_heard(gap.is_some());
+        ui.set_edge_gap(gap.unwrap_or(0.0) as f32);
+        ui.set_edge_trail(model(self.edge_trail.iter().copied()));
+        let items = edges.iter().map(|e| EdgeItem {
+            here: e.here.as_str().into(),
+            other: e.other.as_str().into(),
+            here_name: name(&e.here),
+            other_name: name(&e.other),
+            db: e.db as f32,
+        });
+        // In place, so a line being dragged outlives the next reading.
+        if let Some(new) = update_rows(&ui.get_room_menu_edges(), items.collect(), |a, b| a.here == b.here && a.other == b.other) {
+            ui.set_room_menu_edges(new);
+        }
+
+        if !ui.get_debug_build() {
+            return;
+        }
+        let db = |v: f64| SharedString::from(format!("{v:+.1}"));
+        let plain = |v: f64| SharedString::from(format!("{v:.0}"));
+        let secs = |s: Option<u64>| s.map_or(-1, |s| s.min(i32::MAX as u64) as i32);
+        let choice = phone.and_then(|p| p.choice.as_ref());
+        ui.set_sensor_rules(SensorRules {
+            phone_known: phone.is_some(),
+            known: choice.is_some(),
+            room: your_room,
+            phone: choice.map(|c| c.phone.as_str()).unwrap_or_default().into(),
+            need: choice.and_then(|c| c.need_db).map(plain).unwrap_or_default(),
+            hold_s: secs(choice.and_then(|c| c.hold_s)),
+            far: choice.map(|c| plain(c.far_db)).unwrap_or_default(),
+            weakest: choice.map(|c| plain(c.weakest_db)).unwrap_or_default(),
+            why: choice.map(|c| c.why.as_str()).unwrap_or_default().into(),
+        });
+        let rows = phone.map(|phone| edges::sensors(Some(home), p, phone, room)).unwrap_or_default();
+        ui.set_sensor_rows(model(rows.into_iter().map(|s| {
+            let lead = s.lead.as_ref();
+            SensorRow {
+                name: name(&s.scanner),
+                shown: view::match_room(home, &s.scanner) == Some(room),
+                current: s.current,
+                dbm: s.heard.map(|(rssi, _)| format!("{rssi:.1}").into()).unwrap_or_default(),
+                age_s: secs(s.heard.map(|(_, age)| age)),
+                compared: lead.is_some(),
+                lead: lead.map(|l| db(l.db)).unwrap_or_default(),
+                edge: lead.filter(|l| l.edge_db != 0.0).map(|l| db(l.edge_db)).unwrap_or_default(),
+                takes_over: lead.map(|l| format!("{:.1}", l.takes_over).into()).unwrap_or_default(),
+                same_floor: lead.is_some_and(|l| l.same_floor),
+                ahead_s: secs(lead.and_then(|l| l.ahead_s)),
+                far_ahead_s: secs(lead.and_then(|l| l.far_ahead_s)),
+                far_hold_s: secs(lead.map(|l| l.far_hold_s)),
+            }
+        })));
+    }
+
+    /// Take in newer presence. Only the menu's own requests ask how each room is
+    /// being decided, so in between the last answer to that stays.
+    fn set_presence(&mut self, mut new: Presence) {
+        for person in new.people.iter_mut().filter(|p| p.choice.is_none()) {
+            let old = self.presence.iter_mut().flat_map(|p| &mut p.people).find(|o| o.beacon == person.beacon && o.room == person.room);
+            person.choice = old.and_then(|o| o.choice.take());
+        }
+        self.presence = Some(new);
+    }
+
+    /// Remember where the phone was against the edge being set, for the dots
+    /// behind it.
+    fn follow_edge(&mut self, ui: &AppWindow) {
+        let edge = self.edge_shown(ui);
+        let phone = self.presence.as_ref().and_then(|p| view::phone_of(p, &ui.get_person_name()));
+        let Some(gap) = phone.zip(edge).and_then(|(phone, edge)| edges::gap(phone, &edge)) else { return };
+        if self.edge_trail.len() >= EDGE_TRAIL {
+            self.edge_trail.pop_front();
+        }
+        self.edge_trail.push_back(gap as f32);
+    }
+
+    /// The edge being set, as it is saved.
+    fn edge_shown(&self, ui: &AppWindow) -> Option<edges::Edge> {
+        let (home, p) = (self.home.as_ref()?, self.presence.as_ref()?);
+        if !ui.get_room_menu_edging() {
+            return None;
+        }
+        edges::of_room(home, p, ui.get_room_menu_room() as i64).into_iter().nth(ui.get_edge_index().max(0) as usize)
+    }
+
+    /// The edge being set, as it is in the window now.
+    fn edge_wanted(&self, ui: &AppWindow) -> Option<RoomEdge> {
+        self.edge_shown(ui).map(|e| RoomEdge { room: e.here, next_to: e.other, db: ui.get_edge_db() as f64 })
+    }
+
+    /// The last minutes with the saved edge and with the one being set.
+    pub fn show_tried(&self, ui: &AppWindow, tried: &EdgeTried) {
+        let Some(edge) = self.edge_shown(ui) else { return };
+        let total = tried.saved.first().map_or(0, |r| r.ago_s);
+        let bar = |rooms: &[arbitrator_api::RoomSince]| {
+            model(edges::spans(rooms, &edge, total).into_iter().map(|s| EdgeSpan { from: s.from, to: s.to, room: s.room }))
+        };
+        ui.set_edge_minutes((total as i32 + 30) / 60);
+        ui.set_edge_saved_spans(bar(&tried.saved));
+        ui.set_edge_tried_spans(bar(&tried.tried));
+        ui.set_edge_saved_moves(tried.saved.len().saturating_sub(1) as i32);
+        ui.set_edge_tried_moves(tried.tried.len().saturating_sub(1) as i32);
+        ui.set_edge_tried(true);
     }
 
     pub fn open_room_menu(&self, ui: &AppWindow, room: i64) {
@@ -850,6 +985,8 @@ impl Screen {
             ui.set_room_menu_merge_into(0);
             ui.set_room_menu_merging(false);
             ui.set_room_menu_flooring(false);
+            ui.set_room_menu_edging(false);
+            ui.set_room_menu_sensors(false);
             ui.set_height_floor(0);
             ui.set_height_note("".into());
         }
@@ -1344,6 +1481,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // the listener is wired to hear when it's ready.
     talk.speech_event(&ui, SpeechEvent::VoicesReady);
     ui.set_has_model_download(cfg!(not(target_os = "android")));
+    ui.set_debug_build(cfg!(debug_assertions));
     set_can_listen(&ui, listener.model_ready());
 
     // The keychain is read once per launch and written only when the login
@@ -1414,7 +1552,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let Some(ui) = ui_w.upgrade() else { return };
             let people_open = ui.get_people_open();
             let debug_open = ui.get_debug_open();
-            let active_view = (people_open || debug_open) && ui.get_on_screen();
+            let signals_open = ui.get_signals_open();
+            let active_view = (people_open || debug_open || signals_open) && ui.get_on_screen();
+            worker.ask_why(signals_open && ui.get_debug_build());
             let mut st = live_state.borrow_mut();
             if debug_open && !st.2 && ui.get_poll_interval_s() == 5 {
                 ui.set_poll_interval_s(2);
@@ -1438,8 +1578,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 });
             }
 
-            let paused = ui.get_live_paused();
-            let secs = ui.get_poll_interval_s().clamp(1, 30) as u64;
+            // Pause and the interval belong to the page they are on.
+            let paused = ui.get_live_paused() && !signals_open;
+            let secs = if signals_open { SIGNALS_EVERY_S } else { ui.get_poll_interval_s().clamp(1, 30) as u64 };
             if paused {
                 live.stop();
                 ui.set_live_active(false);
@@ -1927,6 +2068,39 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.on_set_scanner_light({
         let worker = worker.clone();
         move |room, on| worker.send(Command::SetScannerLed { room: room.to_string(), on })
+    });
+    ui.on_edge_opened({
+        let (ui_w, screen) = (ui.as_weak(), screen.clone());
+        move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut s = screen.borrow_mut();
+            s.edge_trail.clear();
+            s.render_edges(&ui, ui.get_room_menu_room() as i64);
+        }
+    });
+    ui.on_edge_placed({
+        let (ui_w, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
+        move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let s = screen.borrow();
+            let beacon = s.presence.as_ref().and_then(|p| view::phone_of(p, &ui.get_person_name())).map(|p| p.beacon.clone());
+            if let Some((beacon, edge)) = beacon.zip(s.edge_wanted(&ui)) {
+                worker.send(Command::TryEdge(EdgeTry { beacon, edge }));
+            }
+        }
+    });
+    ui.on_save_edge({
+        let (ui_w, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
+        move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let s = screen.borrow();
+            if let Some(edge) = s.edge_wanted(&ui) {
+                worker.send(Command::SetEdge(edge));
+                drop(s);
+                // The bars again, as "saved" is this one now.
+                ui.invoke_edge_placed();
+            }
+        }
     });
     ui.on_mark_presence({
         let (ui_w, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
@@ -2630,6 +2804,7 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             screen.render(ui);
         }
         Event::Unchanged => {}
+        Event::EdgeTried(tried) => screen.show_tried(ui, &tried),
         Event::Gate(open) => {
             ui.set_gate_known(open.is_some());
             if let Some(open) = open {
@@ -2643,8 +2818,9 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
                 Ok(p) => {
                     screen.presence_fresh = true;
                     screen.telemetry.record_ok(&p, latency_ms, now);
-                    screen.presence = Some(p);
+                    screen.set_presence(p);
                     screen.presence_note.clear();
+                    screen.follow_edge(ui);
                 }
                 Err((code, detail)) => {
                     screen.telemetry.record_err(&code, &detail, latency_ms, now);
@@ -2665,7 +2841,7 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
         // Only the names by the rooms: Home stays where it is.
         Event::People(p) => {
             screen.presence_fresh = true;
-            screen.presence = Some(*p);
+            screen.set_presence(*p);
             screen.presence_note.clear();
             if screen.settle(ui, false) {
                 screen.render(ui);

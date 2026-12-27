@@ -7,6 +7,7 @@
 //! Each line is `presence_trace {json}`: `t` (ms since 1970) and `e`, one of
 //!
 //! - `floors`: the floors as presence knows them
+//! - `edges`: the room edges set by hand
 //! - `marks`: every saved room mark
 //! - `report`: a scanner heard a phone
 //! - `motion`: a phone said it is walking or still
@@ -51,7 +52,7 @@ impl Trace {
     }
 
     fn add_at(&self, mut event: Value, now: Instant) -> Option<String> {
-        event["t"] = json!(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64));
+        event["t"] = json!(now_ms());
         let line = event.to_string();
         let mut st = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if st.live_until.is_some_and(|until| now < until) {
@@ -62,6 +63,16 @@ impl Trace {
         }
         st.kept.push_back((now, line));
         None
+    }
+
+    /// What was kept about one phone, oldest first. Nothing while everything
+    /// goes to the log after a mark.
+    pub fn recent(&self, beacon: &str) -> Vec<Value> {
+        let lines: Vec<String> = {
+            let st = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            st.kept.iter().filter(|(at, line)| at.elapsed() <= KEEP && line.contains(beacon)).map(|(_, line)| line.clone()).collect()
+        };
+        lines.iter().filter_map(|l| serde_json::from_str(l).ok()).collect()
     }
 
     /// Log what was kept, then this mark, and log what follows.
@@ -78,6 +89,11 @@ impl Trace {
         st.live_until = Some(now + LIVE);
         st.kept.drain(..).filter(|(at, _)| now.saturating_duration_since(*at) <= KEEP).map(|(_, line)| line).collect()
     }
+}
+
+/// Milliseconds since 1970, as in `t`.
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 fn log(line: &str) {

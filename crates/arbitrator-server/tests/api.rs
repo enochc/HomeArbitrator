@@ -5,13 +5,16 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use arbitrator_api::{Home, RefreshReport};
+use arbitrator_api::{EdgeTried, EdgeTry, Home, RefreshReport, RoomEdge};
 use arbitrator_connectors::{Connector, ConnectorError, LayoutSync};
 use arbitrator_core::{
     clients, db, Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, Discovery, EntityState, LayoutChange,
     MovedEntity, Outcome,
 };
-use arbitrator_server::{router, App};
+use arbitrator_server::{
+    presence::{edges::Edges, load_floors},
+    router, App,
+};
 use async_trait::async_trait;
 use axum::{
     body::{to_bytes, Body},
@@ -610,4 +613,48 @@ async fn automations_fallback_and_guards() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn a_room_edge_is_set_between_two_rooms_on_a_floor() {
+    let (r, app, _, token) = setup();
+    let post = |path: &str, v: serde_json::Value| r.clone().oneshot(json_req("POST", path, &token, v));
+    let presence = |uri: &'static str| {
+        let sent = r.clone().oneshot(req("GET", uri, Some(&token)));
+        async { body::<arbitrator_api::Presence>(sent.await.unwrap()).await }
+    };
+    app.db(|c| {
+        c.execute_batch(
+            "INSERT INTO floors (id, house_id, name, level) VALUES (11, 1, 'Up', 1), (12, 1, 'Top', 2);
+             INSERT INTO rooms (name, source_name, house_id, floor_id) VALUES ('Hall', 'Hall', 1, 11), ('Den', 'Den', 1, 11), ('Attic', 'Attic', 1, 12);",
+        )
+    })
+    .await
+    .unwrap();
+    load_floors(&app).await;
+    for (room, rssi) in [("Hall", -60.0), ("Den", -65.0), ("Attic", -80.0)] {
+        post("/v1/presence/report", serde_json::json!({ "room": room, "beacon": "1111-2222", "rssi": rssi })).await.unwrap();
+    }
+    let edge = |room: &str, next_to: &str, db: f64| RoomEdge { room: room.into(), next_to: next_to.into(), db };
+    let set = |e: RoomEdge| post("/v1/presence/edge", serde_json::to_value(e).unwrap());
+    let p = presence("/v1/presence").await;
+    assert_eq!(p.edges, [edge("Den", "Hall", 0.0)]);
+    assert!(p.people[0].choice.is_none(), "only when asked for");
+
+    assert_eq!(set(edge("Den", "Attic", 5.0)).await.unwrap().status(), StatusCode::NOT_FOUND, "another floor");
+    assert_eq!(set(edge("Den", "Hall", 21.0)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(set(edge("hall", "Den", -9.0)).await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(app.db(|c| Edges::load(c)).await.unwrap().between("Den", "Hall"), 9.0, "saved");
+    let p = presence("/v1/presence?why=1").await;
+    assert_eq!(p.edges, [edge("Den", "Hall", 9.0)]);
+    let choice = p.people[0].choice.as_ref().unwrap();
+    assert_eq!((choice.rooms[0].room.as_str(), choice.rooms[0].lead_db), ("Den", 4.0));
+
+    // What the reports above would have given: the hall as it was, or the den.
+    let ask = EdgeTry { beacon: "1111-2222".into(), edge: edge("Den", "Hall", 0.0) };
+    let res = post("/v1/presence/edge/try", serde_json::to_value(ask).unwrap()).await.unwrap();
+    let tried: EdgeTried = body(res).await;
+    let rooms = |l: &[arbitrator_api::RoomSince]| l.iter().map(|s| s.room.clone()).collect::<Vec<_>>();
+    assert_eq!((rooms(&tried.saved), rooms(&tried.tried)), (vec!["Hall".to_string()], vec!["Hall".to_string()]));
+    assert_eq!(presence("/v1/presence").await.edges[0].db, 9.0, "trying saves nothing");
 }

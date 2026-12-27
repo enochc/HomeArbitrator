@@ -235,6 +235,30 @@ fn main() {
     ui.set_can_measure_height(false);
     ui.set_room_menu_open(false);
 
+    // Where the room ends, and the values behind it in a debug build.
+    ui.set_person_name("Alex".into());
+    ui.set_debug_build(true);
+    screen.open_room_menu(&ui, 2);
+    shot(&window, &ui, 360, 700, &dir.join("room-menu-edge-phone.png"));
+    ui.set_room_menu_sensors(true);
+    shot(&window, &ui, 400, 1100, &dir.join("sensor-values-tall.png"));
+    shot(&window, &ui, 1000, 760, &dir.join("sensor-values.png"));
+    ui.invoke_open_edge(0);
+    ui.set_edge_db(6.0);
+    let since = |room: &str, ago_s| arbitrator_api::RoomSince { room: room.into(), ago_s };
+    screen.edge_trail = [-4.0, -1.0, 3.0, -2.0, -9.0, -15.0].into();
+    screen.render(&ui);
+    screen.show_tried(&ui, &arbitrator_api::EdgeTried {
+        saved: vec![since("Living Room", 580), since("Kitchen", 420), since("Living Room", 130)],
+        tried: vec![since("Living Room", 580), since("Kitchen", 380), since("Living Room", 210), since("Kitchen", 170), since("Living Room", 150)],
+    });
+    shot(&window, &ui, 360, 700, &dir.join("room-edge-phone.png"));
+    shot(&window, &ui, 320, 560, &dir.join("room-edge-narrow.png"));
+    shot(&window, &ui, 1000, 760, &dir.join("room-edge.png"));
+    ui.set_room_menu_open(false);
+    ui.set_debug_build(false);
+    ui.set_person_name("Sam".into());
+
     // Merging: pick the room to merge into, then confirm.
     screen.open_room_menu(&ui, 2);
     ui.set_room_menu_merging(true);

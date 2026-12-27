@@ -24,9 +24,11 @@
 //! scanners overlap ([health], likewise). Rooms and last
 //! heard times are memory only, and reset on restart.
 
+pub mod edges;
 pub mod health;
 pub mod marks;
 pub mod options;
+pub mod replay;
 pub mod trace;
 pub mod tracker;
 
@@ -35,7 +37,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arbitrator_api::{codes, PersonPresence, Presence, MarkedRoom, PresenceForget, PresenceMark, PresenceName, PresenceRoom, PresenceUnmark, RoomChange, RoomFit, ScannerDismiss, ScannerLed, ScannerReading, ScannerStatus};
+use arbitrator_api::{codes, EdgeTried, EdgeTry, PersonPresence, Presence, MarkedRoom, PresenceForget, PresenceMark, PresenceName, PresenceRoom, PresenceUnmark, RoomChange, RoomEdge, RoomFit, RoomSince, ScannerDismiss, ScannerLed, ScannerReading, ScannerStatus};
 use arbitrator_core::{home, phones, room_marks};
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
@@ -140,11 +142,25 @@ pub fn now(app: &App) -> Presence {
         s.led = app.presence.options.led(&s.room);
     }
     p.troubles = app.presence.health.troubles_at(Instant::now());
+    p.edges = app.presence.tracker.room_edges();
     p
 }
 
-pub async fn get_presence(State(app): State<Arc<App>>) -> Response {
-    Json(now(&app)).into_response()
+#[derive(Debug, Deserialize)]
+pub struct PresenceQuery {
+    /// Say how each phone's room is being decided (`why=1`).
+    #[serde(default)]
+    why: u8,
+}
+
+pub async fn get_presence(State(app): State<Arc<App>>, Query(q): Query<PresenceQuery>) -> Response {
+    let mut p = now(&app);
+    if q.why == 1 {
+        for person in &mut p.people {
+            person.choice = app.presence.tracker.choice_at(&person.beacon, Instant::now());
+        }
+    }
+    Json(p).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -242,6 +258,7 @@ pub async fn post_mark(State(app): State<Arc<App>>, body: Result<Json<PresenceMa
     }
     let tracker = &app.presence.tracker;
     app.presence.trace.mark(json!(tracker.floors()), room);
+    app.presence.trace.add(json!({ "e": "edges", "edges": tracker.edges().list() }));
     app.presence.trace.add(json!({ "e": "marks", "marks": tracker.marks().iter().map(mark_json).collect::<Vec<_>>() }));
     if let Some(beacon) = req.beacon.filter(|b| !b.trim().is_empty()) {
         if !tracker.start_mark_at(&beacon, room, Instant::now()) {
@@ -315,6 +332,86 @@ pub async fn post_scanner(State(app): State<Arc<App>>, body: Result<Json<Scanner
     app.live.note_people();
     tracing::info!(room = %req.room.trim(), led = req.led, "presence: scanner light switched");
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// The status and code for an edge that can't be set, if so.
+fn edge_problem(app: &App, e: &RoomEdge) -> Option<Response> {
+    if !e.db.is_finite() || e.db.abs() > arbitrator_api::MAX_EDGE_DB {
+        return Some(error(StatusCode::BAD_REQUEST, codes::INVALID_REQUEST));
+    }
+    let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+    let pair = |x: &RoomEdge| same(&x.room, &e.room) && same(&x.next_to, &e.next_to) || same(&x.room, &e.next_to) && same(&x.next_to, &e.room);
+    let known = app.presence.tracker.room_edges().iter().any(pair);
+    (!known).then(|| error(StatusCode::NOT_FOUND, codes::NOT_FOUND))
+}
+
+/// `POST /v1/presence/edge {room, next_to, db}`: move the line between two
+/// rooms (see [edges]). Answers `204`, or `404` when the two aren't rooms on the
+/// same floor with a scanner that has reported.
+pub async fn post_edge(State(app): State<Arc<App>>, body: Result<Json<RoomEdge>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if let Some(res) = edge_problem(&app, &req) {
+        return res;
+    }
+    tracing::info!(room = %req.room, next_to = %req.next_to, db = req.db, "presence: room edge set");
+    let (edge, now) = (req.clone(), arbitrator_core::now());
+    // Saved first, so what is in use is never gone after a restart.
+    let saved = app
+        .db(move |c| {
+            let mut edges = edges::Edges::load(c)?;
+            edges.set(&edge);
+            edges.save(c, now)
+        })
+        .await;
+    if let Err(e) = saved {
+        return internal(e);
+    }
+    app.presence.tracker.set_edge(&req);
+    app.live.note_people();
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /v1/presence/edge/try {beacon, edge}`: the rooms the last minutes
+/// would have given that phone, with the edges as saved and with this one.
+pub async fn post_edge_try(State(app): State<Arc<App>>, body: Result<Json<EdgeTry>, JsonRejection>) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return bad_body(e),
+    };
+    if let Some(res) = edge_problem(&app, &req.edge) {
+        return res;
+    }
+    // Thousands of reports, twice: not on the thread that answers requests.
+    match tokio::task::spawn_blocking(move || try_edge(&app, &req)).await {
+        Ok(tried) => Json(tried).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+fn try_edge(app: &App, req: &EdgeTry) -> EdgeTried {
+    let tracker = &app.presence.tracker;
+    let beacon = tracker::norm_beacon(&req.beacon);
+    let mut events = app.presence.trace.recent(&beacon);
+    let Some(first) = events.first().map(replay::at) else { return EdgeTried::default() };
+    // How it moved before that isn't known: most likely not at all.
+    if tracker.knows_motion(&beacon) {
+        events.insert(0, json!({ "e": "motion", "t": first, "beacon": beacon, "moving": false }));
+    }
+    let end = trace::now_ms();
+    let rooms = |edges: edges::Edges| {
+        let p = tracker::Presence::new(String::new(), Vec::new());
+        p.set_floors(tracker.floors());
+        p.set_edges(edges);
+        let moves = replay::run(&p, &events).into_iter().filter(|m| m.beacon == beacon);
+        moves.map(|m| RoomSince { room: m.room, ago_s: end.saturating_sub(m.t) / 1000 }).collect()
+    };
+    let mut edges = tracker.edges();
+    let saved = rooms(edges.clone());
+    edges.set(&req.edge);
+    EdgeTried { saved, tried: rooms(edges) }
 }
 
 /// `POST /v1/presence/scanner/dismiss {room}`: stop warning about a scanner,
@@ -775,6 +872,7 @@ pub fn parse(v: &Value) -> Presence {
                 marking: str_of(p, "marking"),
                 mark_failed: p.get("mark_failed").and_then(Value::as_bool).unwrap_or(false),
                 fits: p.get("fits").and_then(|f| Vec::<RoomFit>::deserialize(f).ok()).unwrap_or_default(),
+                choice: None,
             })
             .collect();
         let list = |key: &str| v.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -803,7 +901,7 @@ pub fn parse(v: &Value) -> Presence {
             })
             .collect();
         let marks = v.get("marks").and_then(|m| Vec::<MarkedRoom>::deserialize(m).ok()).unwrap_or_default();
-        return Presence { people, scanners, changes, marks, troubles: Vec::new() };
+        return Presence { people, scanners, changes, marks, ..Default::default() };
     }
     let mut people: Vec<PersonPresence> = v
         .get("occupants")

@@ -51,6 +51,9 @@
 //! together changes by more than noise ([SHIFT_SIGMA]). Then a room on the same
 //! floor changes as if walking, whatever the phone says.
 //!
+//! An edge set by hand (see [edges](super::edges)) adds dB to one of two rooms on
+//! the same floor when they are compared, in every lead above.
+//!
 //! Marks (see [marks]) are the answers to compare with on a recorded walk. They
 //! don't decide the room, as people don't tap in normal use and a mark no
 //! longer fits once its scanner is moved. [Presence::decide_by_marks] makes them
@@ -74,12 +77,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arbitrator_api::{room_key, Home};
+use arbitrator_api::{room_key, Home, RoomChoice, RoomEdge, RoomLead};
 use arbitrator_core::{phones::Phone, room_marks::RoomMark};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::marks::{Listening, Marks};
+use super::{
+    edges::Edges,
+    marks::{Listening, Marks},
+};
 
 /// Ignore a scanner reading older than this when comparing live signal strength
 /// against a newly heard room; if no other room hears the phone, the person
@@ -325,10 +331,57 @@ struct BeaconTracker {
     off: Option<Instant>,
     /// What decided the last room change, for the log.
     why: &'static str,
+    /// The lead another room needs right now and for how long; `None` while no
+    /// lead but [OVERRIDE_DB] changes the room.
+    needs: Option<(f64, Duration)>,
+    /// What the phone is taken to be doing, for [PhoneNow].
+    phone: PhoneNow,
     /// A mark being made with this phone.
     marking: Option<Listening>,
     /// The last one heard too little to be saved.
     mark_failed: bool,
+}
+
+/// What a phone is taken to be doing, which decides how far ahead another room
+/// has to be.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum PhoneNow {
+    /// It hasn't said.
+    #[default]
+    Unknown,
+    Walking,
+    /// See [SETTLE_FOR].
+    JustStopped,
+    /// It says still, but the scanners hear it move (see [SHIFT_SIGMA]).
+    Carried,
+    Still,
+    /// See [STILL_SURE].
+    StillForLong,
+    Stairs,
+}
+
+impl PhoneNow {
+    /// Its machine word in [RoomChoice].
+    fn word(self) -> &'static str {
+        match self {
+            PhoneNow::Unknown => "unknown",
+            PhoneNow::Walking => "walking",
+            PhoneNow::JustStopped => "just_stopped",
+            PhoneNow::Carried => "carried",
+            PhoneNow::Still => "still",
+            PhoneNow::StillForLong => "still_long",
+            PhoneNow::Stairs => "stairs",
+        }
+    }
+}
+
+/// How long a far louder room has to stay ahead (see [OVERRIDE_DB]).
+fn override_hold(same_floor: bool, skips_a_floor: bool, by_hand: bool) -> Duration {
+    match (same_floor, skips_a_floor) {
+        (true, _) if !by_hand => OVERRIDE_NEAR_FOR,
+        (_, true) => OVERRIDE_SKIP_FOR,
+        _ => OVERRIDE_FOR,
+    }
 }
 
 impl BeaconTracker {
@@ -384,6 +437,8 @@ struct StateInner {
     scanners: HashMap<String, ScannerStat>,
     /// Lower-case room name -> its floor, and the floors' heights.
     floors: Floors,
+    /// Where a room ends and the next one begins, when not in the middle.
+    edges: Edges,
     /// What the scanners hear in each marked room.
     marks: Marks,
     /// See [Presence::decide_by_marks].
@@ -468,7 +523,7 @@ impl Presence {
         }
         let now = Instant::now();
         let t = st.beacons.entry(b.clone()).or_default();
-        let (room, _, scanners) = Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now);
+        let (room, _, scanners) = Self::resolve_beacon(t, &st.floors, &st.edges, st.marks.deciding(st.by_marks), &st.scanners, now);
         t.announced = room.clone();
         let person_opt = st.names.get(&b).cloned();
         let others_in_room = Self::others_in_room(st, &b, room.as_deref(), now);
@@ -562,7 +617,7 @@ impl Presence {
     fn update(st: &mut StateInner, b: String, now: Instant) -> Update {
         let tracker = st.beacons.entry(b.clone()).or_default();
         let before = tracker.announced.clone();
-        let (resolved_room, _, scanners) = Self::resolve_beacon(tracker, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now);
+        let (resolved_room, _, scanners) = Self::resolve_beacon(tracker, &st.floors, &st.edges, st.marks.deciding(st.by_marks), &st.scanners, now);
         tracker.announced = resolved_room.clone();
         let changed = resolved_room != before;
         if changed {
@@ -743,7 +798,7 @@ impl Presence {
         let st = &mut *st;
         if let Some(b) = beacon.map(norm_beacon).filter(|s| !s.is_empty()) {
             let t = st.beacons.get_mut(&b)?;
-            return Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now).0;
+            return Self::resolve_beacon(t, &st.floors, &st.edges, st.marks.deciding(st.by_marks), &st.scanners, now).0;
         }
         let latest_key = st
             .beacons
@@ -752,7 +807,7 @@ impl Presence {
             .max_by_key(|(_, ts)| *ts)
             .map(|(k, _)| k)?;
         let t = st.beacons.get_mut(&latest_key)?;
-        Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now).0
+        Self::resolve_beacon(t, &st.floors, &st.edges, st.marks.deciding(st.by_marks), &st.scanners, now).0
     }
 
     pub fn room_for(&self, beacon: Option<&str>) -> Option<String> {
@@ -778,7 +833,7 @@ impl Presence {
 
         let (room, scanners, person, motion) = match target_key.as_ref().and_then(|k| st.beacons.get_mut(k).map(|t| (k.clone(), t))) {
             Some((k, t)) => {
-                let (rm, _, _) = Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now);
+                let (rm, _, _) = Self::resolve_beacon(t, &st.floors, &st.edges, st.marks.deciding(st.by_marks), &st.scanners, now);
                 let sc: serde_json::Map<String, Value> = t
                     .rooms
                     .iter()
@@ -827,7 +882,7 @@ impl Presence {
         for k in keys {
             let person = st.names.get(&k).cloned();
             let Some(t) = st.beacons.get_mut(&k) else { continue };
-            let room = Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now).0;
+            let room = Self::resolve_beacon(t, &st.floors, &st.edges, st.marks.deciding(st.by_marks), &st.scanners, now).0;
             let heard: HashMap<String, f64> = t
                 .rooms
                 .iter()
@@ -898,6 +953,82 @@ impl Presence {
         json!({ "people": people, "scanners": scanners, "changes": changes, "marks": marks, "floors": st.floors.rooms, "storeys": st.floors.storeys })
     }
 
+    /// The numbers the room of `beacon` is being decided by right now, for
+    /// showing them. `None` for a phone nobody knows.
+    pub fn choice_at(&self, beacon: &str, now: Instant) -> Option<RoomChoice> {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let st = &mut *st;
+        let t = st.beacons.get_mut(&norm_beacon(beacon))?;
+        let (current, _, heard) =
+            Self::resolve_beacon(t, &st.floors, &st.edges, st.marks.deciding(st.by_marks), &st.scanners, now);
+        let floor_of = |room: &str| st.floors.rooms.get(&room.to_lowercase());
+        let since = |s: &Option<(String, Instant)>, room: &str| {
+            s.as_ref().filter(|(r, _)| r == room).map(|(_, at)| now.saturating_duration_since(*at).as_secs())
+        };
+        let cur = current.as_deref().unwrap_or_default();
+        let level = heard.get(cur).copied().unwrap_or(MIN_RSSI);
+        let mut rooms: Vec<RoomLead> = heard
+            .iter()
+            .filter(|(room, _)| current.is_some() && !same_room(room, cur))
+            .map(|(room, rssi)| {
+                let (a, b) = (floor_of(room), floor_of(cur));
+                let same_floor = matches!((a, b), (Some(a), Some(b)) if a.id == b.id);
+                let skips = matches!((a.and_then(|f| f.level), b.and_then(|f| f.level)), (Some(a), Some(b)) if (a - b).abs() > 1);
+                let edge_db = if same_floor { st.edges.between(room, cur) } else { 0.0 };
+                RoomLead {
+                    room: room.clone(),
+                    lead_db: ((rssi + edge_db - level) * 10.0).round() / 10.0,
+                    edge_db,
+                    same_floor,
+                    ahead_s: since(&t.pending, room),
+                    far_ahead_s: since(&t.overriding, room),
+                    far_hold_s: override_hold(same_floor, skips, t.by_hand).as_secs(),
+                }
+            })
+            .collect();
+        rooms.sort_by(|a, b| b.lead_db.total_cmp(&a.lead_db));
+        Some(RoomChoice {
+            phone: t.phone.word().into(),
+            need_db: t.needs.map(|n| n.0),
+            hold_s: t.needs.map(|n| n.1.as_secs()),
+            far_db: OVERRIDE_DB,
+            weakest_db: MIN_RSSI,
+            rooms,
+            why: t.why.into(),
+        })
+    }
+
+    /// Set where one room ends and the next begins.
+    pub fn set_edge(&self, edge: &RoomEdge) {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).edges.set(edge);
+    }
+
+    pub fn set_edges(&self, edges: Edges) {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).edges = edges;
+    }
+
+    /// The edges set by hand.
+    pub fn edges(&self) -> Edges {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).edges.clone()
+    }
+
+    /// Every two rooms that can have an edge: both with a scanner that has
+    /// reported, on the same floor. In the middle is 0 dB.
+    pub fn room_edges(&self) -> Vec<RoomEdge> {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut rooms: Vec<(&String, &str)> = st
+            .scanners
+            .keys()
+            .filter_map(|r| Some((r, st.floors.rooms.get(&r.to_lowercase())?.id.as_str())))
+            .collect();
+        rooms.sort_by_key(|(r, _)| r.to_lowercase());
+        let pairs = rooms.iter().enumerate().flat_map(|(i, a)| rooms[i + 1..].iter().map(move |b| (a, b)));
+        pairs
+            .filter(|(a, b)| a.1 == b.1 && !same_room(a.0, b.0))
+            .map(|(a, b)| RoomEdge { room: a.0.clone(), next_to: b.0.clone(), db: st.edges.between(a.0, b.0) })
+            .collect()
+    }
+
     fn log_change(st: &mut StateInner, at: Instant, beacon: &str, from: Option<String>, to: Option<String>) {
         if st.changes.len() >= MAX_CHANGES {
             st.changes.pop_front();
@@ -910,7 +1041,7 @@ impl Presence {
         let mut out = HashMap::new();
         for k in keys {
             if let Some(t) = st.beacons.get_mut(&k) {
-                if let Some(rm) = Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now).0 {
+                if let Some(rm) = Self::resolve_beacon(t, &st.floors, &st.edges, st.marks.deciding(st.by_marks), &st.scanners, now).0 {
                     let label = st.names.get(&k).cloned().unwrap_or_else(|| k.clone());
                     out.insert(label, rm);
                 }
@@ -925,7 +1056,7 @@ impl Presence {
         let mut others = Vec::new();
         for k in keys {
             if let Some(t) = st.beacons.get_mut(&k) {
-                if Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now).0.as_deref() == Some(target_room) {
+                if Self::resolve_beacon(t, &st.floors, &st.edges, st.marks.deciding(st.by_marks), &st.scanners, now).0.as_deref() == Some(target_room) {
                     others.push(st.names.get(&k).cloned().unwrap_or_else(|| k.clone()));
                 }
             }
@@ -937,11 +1068,13 @@ impl Presence {
     fn resolve_beacon(
         st: &mut BeaconTracker,
         floors: &Floors,
+        edges: &Edges,
         marks: &Marks,
         scanners: &HashMap<String, ScannerStat>,
         now: Instant,
     ) -> (Option<String>, bool, HashMap<String, f64>) {
         let prev = st.current.clone();
+        st.needs = None;
         let storeys = &floors.storeys;
         let floor_of = |room: &str| floors.rooms.get(&room.to_lowercase());
         // Floors up (or down, negative) from one room to another, if known.
@@ -966,7 +1099,23 @@ impl Presence {
         // room wins whatever the gates below say.
         let fits = if marks.is_empty() || fresh.is_empty() { Vec::new() } else { marks.fits(&fresh) };
         let fit = |room: &str| fits.iter().find(|f| same_room(&f.room, room)).map(|f| f.off_db);
-        let loudest = |rooms: &HashMap<String, f64>| rooms.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(k, v)| (k.clone(), *v));
+        // What an edge set by hand adds to `room` when compared with `other`.
+        let edge = |room: &str, other: &str| match (floor_of(room), floor_of(other)) {
+            (Some(a), Some(b)) if a.id == b.id => edges.between(room, other),
+            _ => 0.0,
+        };
+        // Compared with the current room while that is heard, else with the
+        // loudest one. The strength returned counts the edge.
+        let loudest = |rooms: &HashMap<String, f64>| {
+            let max = |from: Option<&str>| {
+                let with = rooms.iter().map(|(k, v)| (k, v + from.map_or(0.0, |f| edge(k, f))));
+                with.max_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, v)| (k.clone(), v))
+            };
+            match prev.as_deref().filter(|c| rooms.contains_key(*c)) {
+                Some(cur) => max(Some(cur)),
+                None => max(None).and_then(|(room, _)| max(Some(&room))),
+            }
+        };
         let top = loudest(&fresh).map(|(room, rssi)| {
             let cur = st.current.as_deref();
             let best = fits.first().filter(|_| fit(&room).is_some());
@@ -982,11 +1131,7 @@ impl Presence {
             (Some(cur), Some((room, lead))) if !same_room(&room, &cur) => {
                 let skips_a_floor = levels_between(&cur, &room).is_some_and(|n| n.abs() > 1);
                 let same_floor = matches!((floor_of(&cur), floor_of(&room)), (Some(a), Some(b)) if a.id == b.id);
-                let hold = match (same_floor, skips_a_floor) {
-                    (true, _) if !st.by_hand => OVERRIDE_NEAR_FOR,
-                    (_, true) => OVERRIDE_SKIP_FOR,
-                    _ => OVERRIDE_FOR,
-                };
+                let hold = override_hold(same_floor, skips_a_floor, st.by_hand);
                 // A marked room can fit without its own scanner hearing the phone.
                 let heard = st.rooms.get(&room).map(|r| r.seen).or(st.last_any);
                 if lead >= OVERRIDE_DB {
@@ -1025,6 +1170,23 @@ impl Presence {
         let climbed = st.climbed().filter(|_| cur_floor.is_some() && (moving || took_stairs));
         // The phone says it hasn't moved. It can be wrong (see [STILL_DB]).
         let still = st.motion.is_some() && !moving && !took_stairs;
+        let carried = st.shifted_until.is_some_and(|t| now < t);
+        let sure = st.still_since.is_some_and(|t| now.saturating_duration_since(t) >= STILL_SURE);
+        let settled = still && !carried;
+        st.phone = match () {
+            _ if st.motion.is_none() => PhoneNow::Unknown,
+            _ if took_stairs => PhoneNow::Stairs,
+            _ if walking => PhoneNow::Walking,
+            _ if moving => PhoneNow::JustStopped,
+            _ if carried => PhoneNow::Carried,
+            _ if sure => PhoneNow::StillForLong,
+            _ => PhoneNow::Still,
+        };
+        let (margin, hold) = match (st.unsure, settled) {
+            (true, _) => (UNSURE_DB, UNSURE_FOR),
+            (_, true) => (STILL_DB, STILL_FOR),
+            _ => (HYSTERESIS_DB, HOLD_FOR),
+        };
         let reachable = |room: &str| match (climbed, cur_floor, floor_of(room)) {
             (_, Some(cf), Some(rf)) if still => rf.id == cf.id,
             (Some(_), Some(cf), Some(rf)) if !took_stairs => rf.id == cf.id,
@@ -1077,19 +1239,13 @@ impl Presence {
         // A phone that has been still for long keeps its room. So does one whose
         // own room can't hear it right now, as a nightstand can be a bad spot.
         // Only the override gets past that.
-        let sure = st.still_since.is_some_and(|t| now.saturating_duration_since(t) >= STILL_SURE);
         let unheard = |cur: &str| !candidates.keys().any(|r| same_room(r, cur));
-        let settled = still && !st.shifted_until.is_some_and(|t| now < t);
         if still && st.current.as_deref().is_some_and(|cur| settled && sure || unheard(cur)) {
             st.pending = None;
             return (st.current.clone(), st.current != prev, fresh);
         }
+        st.needs = Some((margin, hold));
 
-        let (margin, hold) = match (st.unsure, settled) {
-            (true, _) => (UNSURE_DB, UNSURE_FOR),
-            (_, true) => (STILL_DB, STILL_FOR),
-            _ => (HYSTERESIS_DB, HOLD_FOR),
-        };
         st.why = if took_stairs {
             "stairs"
         } else if settled {
@@ -1218,6 +1374,21 @@ impl Presence {
             occupants,
             others_in_room,
         })
+    }
+
+    /// Take `beacon` to be in `room` already, for running a recording again.
+    pub fn start_in_at(&self, beacon: &str, room: &str, now: Instant) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let t = st.beacons.entry(norm_beacon(beacon)).or_default();
+        t.current = Some(room.to_string());
+        t.announced = t.current.clone();
+        t.entered = Some(now);
+    }
+
+    /// Whether `beacon`'s phone has said if it moves.
+    pub fn knows_motion(&self, beacon: &str) -> bool {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.beacons.get(&norm_beacon(beacon)).is_some_and(|t| t.motion.is_some())
     }
 
     /// "I just walked into `room`": start listening to what the scanners hear
@@ -2410,6 +2581,80 @@ mod tests {
         p.set_motion_at(b, Some(true), None, at(91));
         p.record_at(b, "Kitchen", -50.0, 0.0, at(92));
         assert_eq!(p.record_at(b, "Kitchen", -50.0, 0.0, at(95)).room.as_deref(), Some("Kitchen"));
+    }
+
+    /// Walking between the two rooms upstairs, `off` dB added to the bedroom.
+    fn walk_with_edge(off: f64, from: &str, bedroom: f64, view: f64) -> Option<String> {
+        let p = Presence::new_for_test();
+        house(&p);
+        p.set_edge(&RoomEdge { room: "Loft".into(), next_to: "Master Bedroom".into(), db: -off });
+        let t0 = Instant::now();
+        p.set_room_at("1111-2222", from, t0);
+        p.set_motion_at("1111-2222", Some(true), Some(0.0), t0);
+        hear_both(&p, "1111-2222", ("Master Bedroom", bedroom), ("Loft", view), t0, 20)
+    }
+
+    #[test]
+    fn an_edge_lets_the_quieter_room_win() {
+        // The loft is 5 dB louder in the bedroom's doorway.
+        assert_eq!(walk_with_edge(0.0, "Loft", -70.0, -65.0).as_deref(), Some("Loft"));
+        assert_eq!(walk_with_edge(8.0, "Loft", -70.0, -65.0).as_deref(), Some("Loft"), "only 3 dB ahead");
+        assert_eq!(walk_with_edge(9.0, "Loft", -70.0, -65.0).as_deref(), Some("Master Bedroom"));
+        // Across the loft the bedroom is fainter, and it stays the loft.
+        assert_eq!(walk_with_edge(9.0, "Loft", -85.0, -65.0).as_deref(), Some("Loft"));
+        // Leaving needs the same 4 dB the other way.
+        assert_eq!(walk_with_edge(9.0, "Master Bedroom", -70.0, -58.0).as_deref(), Some("Master Bedroom"));
+        assert_eq!(walk_with_edge(9.0, "Master Bedroom", -70.0, -57.0).as_deref(), Some("Loft"));
+        // Far ahead counts the edge as well.
+        assert_eq!(walk_with_edge(20.0, "Master Bedroom", -75.0, -60.0).as_deref(), Some("Master Bedroom"));
+    }
+
+    #[test]
+    fn an_edge_picks_the_first_room_and_leaves_other_floors_alone() {
+        let p = Presence::new_for_test();
+        house(&p);
+        p.set_edge(&RoomEdge { room: "Master Bedroom".into(), next_to: "Loft".into(), db: 10.0 });
+        p.set_edge(&RoomEdge { room: "Master Bedroom".into(), next_to: "Family Room".into(), db: 20.0 });
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        for (room, rssi) in [("Loft", -65.0), ("Family Room", -60.0), ("Master Bedroom", -72.0)] {
+            p.record_at("1111-2222", room, rssi, 0.0, t0);
+        }
+        p.beacon_off_at("1111-2222", at(1));
+        let hear = |s| {
+            for (room, rssi) in [("Family Room", -60.0), ("Master Bedroom", -72.0)] {
+                p.record_at("1111-2222", room, rssi, 0.0, at(s));
+            }
+        };
+        hear(60);
+        hear(61);
+        assert_eq!(p.people_at(at(61))["people"][0]["room"], "Family Room", "an edge never crosses floors");
+        assert_eq!(p.room_edges(), [RoomEdge { room: "Loft".into(), next_to: "Master Bedroom".into(), db: -10.0 }]);
+    }
+
+    #[test]
+    fn the_choice_shows_the_limits_in_force() {
+        let p = Presence::new_for_test();
+        house(&p);
+        p.set_edge(&RoomEdge { room: "Loft".into(), next_to: "Master Bedroom".into(), db: 2.0 });
+        let (t0, b) = (Instant::now(), "1111-2222");
+        let at = |s| t0 + Duration::from_secs(s);
+        assert_eq!(p.choice_at(b, t0), None);
+        p.set_room_at(b, "Master Bedroom", t0);
+        p.set_motion_at(b, Some(true), Some(0.0), t0);
+        hear_both(&p, b, ("Master Bedroom", -70.0), ("Loft", -69.0), t0, 3);
+        let c = p.choice_at(b, at(3)).unwrap();
+        assert_eq!((c.phone.as_str(), c.need_db, c.hold_s, c.far_db), ("walking", Some(4.0), Some(2), 12.0));
+        let lead = &c.rooms[0];
+        assert_eq!((lead.room.as_str(), lead.lead_db, lead.edge_db, lead.far_hold_s, lead.ahead_s), ("Loft", 3.0, 2.0, 4, None));
+        // Still: a clearer lead, and after five minutes only a huge one.
+        p.set_motion_at(b, Some(false), Some(0.0), at(3));
+        hear_both(&p, b, ("Master Bedroom", -70.0), ("Loft", -69.0), at(90), 3);
+        let c = p.choice_at(b, at(93)).unwrap();
+        assert_eq!((c.phone.as_str(), c.need_db, c.hold_s), ("still", Some(8.0), Some(15)));
+        hear_both(&p, b, ("Master Bedroom", -70.0), ("Loft", -69.0), at(400), 3);
+        let c = p.choice_at(b, at(403)).unwrap();
+        assert_eq!((c.phone.as_str(), c.need_db), ("still_long", None));
     }
 
     fn mark(room: &str, levels: &[(&str, f64)]) -> RoomMark {

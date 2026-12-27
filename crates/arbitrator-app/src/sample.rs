@@ -1,7 +1,7 @@
 //! A small made-up home for tests and the screenshot example. Not real entity
 //! IDs from any house.
 
-use arbitrator_api::{Controls, Device, Entity, Floor, Home, House, MarkedRoom, PersonPresence, Presence, Room, RoomChange, RoomFit, RoomLight, ScannerReading, ScannerStatus, State};
+use arbitrator_api::{Controls, Device, Entity, Floor, Home, House, MarkedRoom, PersonPresence, Presence, Room, RoomChange, RoomChoice, RoomEdge, RoomFit, RoomLead, RoomLight, ScannerReading, ScannerStatus, State};
 use serde_json::{json, Map, Value};
 
 fn routed(mut e: Entity, via: &[&str]) -> Entity {
@@ -239,6 +239,15 @@ pub fn presence() -> Presence {
                 last_heard_s: Some(2),
                 scanners: vec![sc("Living Room", -58.0, 2), sc("Kitchen", -79.0, 4), sc("Bedroom", -91.0, 140)],
                 fits: vec![RoomFit { room: "Living Room".into(), off_db: 4.2 }, RoomFit { room: "Kitchen".into(), off_db: 17.8 }],
+                choice: Some(RoomChoice {
+                    phone: "walking".into(),
+                    need_db: Some(4.0),
+                    hold_s: Some(2),
+                    far_db: 12.0,
+                    weakest_db: -96.0,
+                    rooms: vec![RoomLead { room: "Kitchen".into(), lead_db: -18.0, edge_db: 3.0, same_floor: true, far_hold_s: 4, ..Default::default() }],
+                    why: "louder".into(),
+                }),
                 ..Default::default()
             },
             PersonPresence {
@@ -280,6 +289,7 @@ pub fn presence() -> Presence {
         ],
         marks: vec![MarkedRoom { room: "Kitchen".into(), saved: 1 }, MarkedRoom { room: "Living Room".into(), saved: 2 }],
         troubles: vec![],
+        edges: vec![RoomEdge { room: "Kitchen".into(), next_to: "Living Room".into(), db: 3.0 }],
     }
 }
 

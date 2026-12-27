@@ -1,12 +1,13 @@
 import { AboutSlint, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
 import { AutomationCardItem, AutomationEditorModal, AutomationsView, DraftListItem, RoomRuleGroup, RoomRuleItem, RuleLightItem } from "automations.slint";
+import { EdgeItem, EdgePanel, EdgeSpan, SensorPanel, SensorRow, SensorRules } from "edges.slint";
 import { ExchangeItem, VoicePanel } from "voice.slint";
 import { Icons, VectorIcon } from "icons.slint";
 import { AskLine, BottomNav, MorePage, Page, PageHeader, RoomsList, ScannerWarning, Sidebar } from "nav.slint";
 import { Theme } from "theme.slint";
 import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SignalBar, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, TrackingRoomItem }
+export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DraftListItem, EdgeItem, EdgeSpan, ExchangeItem, FloorChoiceItem, FloorItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SensorRow, SensorRules, TrackingRoomItem }
 
 // Two devices that look like one (view.rs DupView).
 struct LookAlikeItem {
@@ -1661,7 +1662,7 @@ export component AppWindow inherits Window {
     // Some stairs have no height yet.
     in property <bool> room-menu-height-missing;
     // The menu shows the room itself, not its floors or a stairs height.
-    property <bool> room-menu-main: !root.room-menu-flooring && root.height-floor == 0;
+    property <bool> room-menu-main: !root.room-menu-flooring && !root.room-menu-edging && root.height-floor == 0;
     in-out property <string> room-menu-edit-name;
     in-out property <string> room-menu-new-floor;
     // Rooms this one can merge into, and the one picked (0 for none yet).
@@ -1679,6 +1680,41 @@ export component AppWindow inherits Window {
     // the server could be asked.
     in property <[RoomScannerItem]> room-menu-scanners;
     in property <bool> room-menu-scanners-known;
+    // The lines between this room and others on its floor, and the one being
+    // set: which, where it is now, and what your phone hears at both sides.
+    in property <[EdgeItem]> room-menu-edges;
+    in-out property <bool> room-menu-edging;
+    in-out property <int> edge-index;
+    in-out property <float> edge-db;
+    in property <bool> edge-heard;
+    in property <float> edge-gap;
+    in property <[float]> edge-trail;
+    in property <string> edge-your-room;
+    in property <bool> edge-phone-known;
+    // The last minutes with the saved line and the one being set.
+    in-out property <bool> edge-tried;
+    in property <int> edge-minutes;
+    in property <[EdgeSpan]> edge-saved-spans;
+    in property <[EdgeSpan]> edge-tried-spans;
+    in property <int> edge-saved-moves;
+    in property <int> edge-tried-moves;
+    property <bool> edge-dragging;
+    // A debug build also shows the numbers behind it all.
+    in property <bool> debug-build;
+    in-out property <bool> room-menu-sensors;
+    in property <[SensorRow]> sensor-rows;
+    in property <SensorRules> sensor-rules;
+    // Live readings are fetched only while one of the two shows.
+    out property <bool> signals-open: root.room-menu-open && (root.room-menu-edging || (root.room-menu-sensors && root.room-menu-main));
+    changed signals-open => { root.live-changed(); }
+    public function open-edge(i: int) {
+        root.edge-index = i;
+        root.edge-db = root.room-menu-edges[i].db;
+        root.edge-tried = false;
+        root.room-menu-edging = true;
+        root.edge-opened();
+        root.edge-placed();
+    }
     // Stairs height editor in the room menu: the floor whose stairs up are
     // being set (0 while closed), and the barometer measure on phones.
     in-out property <int> height-floor;
@@ -1838,6 +1874,10 @@ export component AppWindow inherits Window {
     callback dismiss-scanner(string);
     // Switch a scanner's light, by the scanner's room name.
     callback set-scanner-light(string, bool);
+    // Another line is shown, it was put somewhere, and it is to be saved.
+    callback edge-opened();
+    callback edge-placed();
+    callback save-edge();
     callback unmark-presence(string);
     callback show-tracking-room(string, bool);
     in property <[TrackingRoomItem]> mark-rooms;
@@ -1905,6 +1945,8 @@ export component AppWindow inherits Window {
                 root.room-menu-merge-into = 0;
             } else if root.room-menu-merging {
                 root.room-menu-merging = false;
+            } else if root.room-menu-edging {
+                root.room-menu-edging = false;
             } else if root.room-menu-flooring {
                 root.room-menu-flooring = false;
             } else {
@@ -1934,7 +1976,7 @@ export component AppWindow inherits Window {
     // Keys only arrive while something has the focus, and a text box takes
     // the focus with it when its dialog closes. So it comes back here each
     // time a layer opens or closes.
-    property <string> layers: (root.auto-editor-open ? "e" : "") + (root.room-menu-open ? (root.room-menu-flooring ? "rf" : "r") : "") + root.height-floor
+    property <string> layers: (root.auto-editor-open ? "e" : "") + (root.room-menu-open ? (root.room-menu-flooring ? "rf" : root.room-menu-edging ? "re" : "r") : "") + root.height-floor
         + (root.menu-open ? "m" : "");
     out property <bool> dialog-open: root.layers != "0";
     changed page => {
@@ -2599,7 +2641,7 @@ export component AppWindow inherits Window {
                 // several floors and rooms to merge into).
                 room-menu-scroll := Flickable {
                 // A floor being dragged keeps the finger; the menu doesn't scroll.
-                interactive: root.drag-index < 0;
+                interactive: root.drag-index < 0 && !root.edge-dragging;
                 content-height: room-menu-layout.preferred-height;
                 content-width: self.width;
                 room-menu-layout := VerticalLayout {
@@ -2713,8 +2755,79 @@ export component AppWindow inherits Window {
                             busy: root.busy;
                             set-light(on) => { root.set-scanner-light(sc.name, on); }
                         }
+                        for e[i] in root.room-menu-edges: HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: @tr("Room edge");
+                                    color: Theme.text;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: e.db == 0 ? @tr("Next to {}, in the middle", e.other-name)
+                                        : e.db > 0 ? @tr("Next to {}, {} dB further out", e.other-name, e.db)
+                                        : @tr("Next to {}, {} dB further in", e.other-name, -e.db);
+                                    color: Theme.muted;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    text: @tr("Adjust");
+                                    compact: true;
+                                    clicked => { root.open-edge(i); }
+                                }
+                            }
+                        }
+                        if root.debug-build: HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: @tr("Sensor values (debug build)");
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 600;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            ActionButton {
+                                text: root.room-menu-sensors ? @tr("Hide") : @tr("Show");
+                                compact: true;
+                                clicked => { root.room-menu-sensors = !root.room-menu-sensors; }
+                            }
+                        }
+                        if root.debug-build && root.room-menu-sensors: SensorPanel {
+                            rows: root.sensor-rows;
+                            rules: root.sensor-rules;
+                        }
                     }
                     Rectangle { height: 1px; background: Theme.border-subtle; }
+                    if root.room-menu-edging: EdgePanel {
+                        edge: root.room-menu-edges[root.edge-index];
+                        busy: root.busy;
+                        db <=> root.edge-db;
+                        dragging <=> root.edge-dragging;
+                        heard: root.edge-heard;
+                        gap: root.edge-gap;
+                        trail: root.edge-trail;
+                        your-room: root.edge-your-room;
+                        phone-known: root.edge-phone-known;
+                        minutes: root.edge-minutes;
+                        saved-spans: root.edge-saved-spans;
+                        tried-spans: root.edge-tried-spans;
+                        saved-moves: root.edge-saved-moves;
+                        tried-moves: root.edge-tried-moves;
+                        tried: root.edge-tried;
+                        placed => { root.edge-placed(); }
+                        save => { root.save-edge(); }
+                        back => { root.room-menu-edging = false; }
+                    }
                     // Set once and then left alone, so the floors wait behind a button.
                     if root.room-menu-main: HorizontalLayout {
                         spacing: 10px;

@@ -547,3 +547,60 @@ fn a_scanner_with_a_problem_is_shown_on_home_and_can_be_dismissed() {
     assert!(press(&ui, Key::Back));
     assert!(ui.get_page() == Page::Home);
 }
+
+#[test]
+fn a_room_edge_is_dragged_and_outlives_the_next_reading() {
+    let (ui, mut screen) = phone();
+    ui.set_person_name("Alex".into());
+    screen.open_room_menu(&ui, 2);
+    settle();
+    assert!(!ui.get_signals_open(), "nothing is fetched for a closed page");
+    ui.invoke_open_edge(0);
+    settle();
+    assert!(ui.get_signals_open());
+    // The sample has the Kitchen 3 dB further out, and Alex 21 dB louder in here.
+    assert_eq!((ui.get_edge_db(), ui.get_edge_gap(), ui.get_edge_heard()), (-3.0, -21.0, true));
+
+    // Find the strip by dragging: only it moves the line.
+    let placed = std::rc::Rc::new(std::cell::Cell::new(0));
+    ui.on_edge_placed({
+        let placed = placed.clone();
+        move || placed.set(placed.get() + 1)
+    });
+    let drag = |y: f32| {
+        let (from, to, button) = (LogicalPosition::new(200.0, y), LogicalPosition::new(240.0, y), PointerEventButton::Left);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: from });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position: from, button });
+        // A finger's press only gets past the scrolling menu after a moment.
+        std::thread::sleep(std::time::Duration::from_millis(110));
+        settle();
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: to });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position: to, button });
+        settle();
+        ui.get_edge_db() != -3.0
+    };
+    assert!((200..500).step_by(25).any(|y| drag(y as f32)), "no line to drag");
+    let set = ui.get_edge_db();
+    assert!(set > 0.0 && set <= 20.0, "{set}");
+    assert_eq!(placed.get(), 1, "asked about once, when let go");
+    screen.render_presence(&ui);
+    settle();
+    assert_eq!(ui.get_edge_db(), set);
+
+    // Back goes to the room, then closes it.
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_room_menu_open() && !ui.get_room_menu_edging() && !ui.get_signals_open());
+}
+
+#[test]
+fn only_a_debug_build_fills_the_sensor_values() {
+    let (ui, screen) = phone();
+    ui.set_person_name("Alex".into());
+    screen.open_room_menu(&ui, 1);
+    assert_eq!(ui.get_sensor_rows().row_count(), 0);
+    ui.set_debug_build(true);
+    screen.open_room_menu(&ui, 1);
+    let first = ui.get_sensor_rows().row_data(0).unwrap();
+    assert_eq!((first.name.as_str(), first.lead.as_str(), first.takes_over.as_str()), ("Kitchen", "-18.0", "-57.0"));
+    assert_eq!(ui.get_sensor_rules().need, "4");
+}

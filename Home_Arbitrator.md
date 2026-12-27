@@ -21,7 +21,7 @@ The database is the product: Home Assistant becomes one source feeding it, not t
 - Arbitrator's own names and aliases for devices and rooms, so "Main Thermostat Main Thermostat" becomes "living room thermostat" without a trip to Composer.
 - Fits the Pi 3 next to MeatHandler: 32-bit armv7, 1 GB RAM shared. Target under 50 MB resident (about 10 MB on Dec 20).
 - Portable: one static binary and one database file.
-- Minimal data traffic: the app loads the home on open and on manual refresh, never polls. While it is on screen it holds one request open (`GET /v1/changes`) and hears only what changed; off screen it asks nothing. Coming back to the phone app after 30 seconds counts as opening it. The one exception is the People page, which refreshes every few seconds while it (or Room tracking) is open and can be paused.
+- Minimal data traffic: the app loads the home on open and on manual refresh, never polls. While it is on screen it holds one request open (`GET /v1/changes`) and hears only what changed; off screen it asks nothing. Coming back to the phone app after 30 seconds counts as opening it. The one exception is the People page, which refreshes every few seconds while it (or Room tracking, or a room's edge or sensor values) is open.
 - Ready to open source: translatable strings from day one.
 
 **Not in v1**
@@ -123,7 +123,7 @@ The main routes; the README covers most of them in more detail:
 | `GET /v1/presence` | Who is in which room, the scanners and recent moves |
 | `GET /v1/changes` | Held open until something the app shows changes, then answers with just that |
 | `GET /v1/presence/watch` | Held open until one phone's room changes |
-| `POST /v1/presence/report`, `/register`, `/motion`, `/away`, `/room`, `/mark`, `/unmark`, `/name`, `/forget`, `/scanner`, `/scanner/dismiss` | Scanner sightings, and what phones and people report |
+| `POST /v1/presence/report`, `/register`, `/motion`, `/away`, `/room`, `/mark`, `/unmark`, `/name`, `/forget`, `/scanner`, `/scanner/dismiss`, `/edge`, `/edge/try` | Scanner sightings, and what phones and people report |
 | `POST /v1/alexa` | A private Alexa skill, "Alexa, tell Arbi to ...". Off unless set up; see [docs/alexa/README.md](docs/alexa/README.md) |
 | `PUT /v1/rooms/{id}/rules/{rule}` | Switch a ready-made rule on or off in one room (`lights_follow`: from sunset to sunrise, lights on when someone comes in, off when the last person leaves; `lights_follow` on a device puts it in or takes it out) |
 | `GET`, `POST /v1/automations`, `PUT`, `DELETE /v1/automations/{id}`, `POST /v1/automations/{id}/state`, `/run` | Structured When / If / Then automations compiled to Home Assistant (`arbitrator_*`), plus listing/removing legacy `homevoice_*` automations and toggling/running other HA automations |
@@ -141,6 +141,7 @@ BLE scanners (NanoC6 boards and Pi Zeros) hear each phone's beacon and post sigh
 - **Floors need stairs.** The phone's barometer reports the climb; a walk without stairs stays on its floor, and one flight only reaches the next floor.
 - **Marked rooms go by the whole picture.** Tap a room on the Room tracking page while walking in, and what every scanner hears there is saved (up to five times per room). From then on the marked room whose saved readings are closest wins, not the loudest scanner. Rooms nobody marked still go by the loudest. A mark holds no person, phone or time.
 - **A scanner with a problem shows up in the app.** A quiet scanner may just have nobody near it, so the server learns how each one hears a phone compared with the others. One that says nothing for 12 minutes where it practically always hears a phone, or that drops out for 6 minutes or more three times in two hours, gets a warning on Home with details on the People page. No scanner is contacted and nothing more is sent. It can't tell while no other scanner hears a phone, and it needs about 80 minutes of a phone in a spot before it knows what to expect there.
+- **A room's edge can be moved.** Between two rooms on one floor the line is where both scanners hear a phone equally well, which may be some steps from the door. The room's settings have a slider for it: so many dB are added to one of the two when they are compared. The lead and the time a change needs stay the same, stairs still decide between floors, and it is off (in the middle) until someone sets it. It no longer fits once a scanner is moved.
 - **The phone hears at once.** While its owner walks, the phone holds one request open (`GET /v1/presence/watch`) that answers when the room changes. No always-on connection and no Google push service: the room can't change while the phone is still, so nothing is open then.
 - **Faster beacon while walking.** Ten a second instead of one, because the scanners listen only a quarter of the time and otherwise took 5 to 15 seconds to notice a move.
 - **People can correct it.** "I'm here" in the app overrides the scanners, and phones can be renamed or removed.

@@ -48,3 +48,7 @@ inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
+
+# Only the app itself: it shows the room sensor values in a debug build.
+[profile.android-dev.package.arbitrator-app]
+debug-assertions = true

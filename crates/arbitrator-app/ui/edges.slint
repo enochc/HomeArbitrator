@@ -1,0 +1,465 @@
+// Where one room ends and the next begins: the line between two rooms with a
+// scanner on the same floor, and (in debug builds) the numbers behind it.
+import { Theme } from "theme.slint";
+import { ActionButton } from "widgets.slint";
+
+// The line between the room shown and another one (edges.rs Edge).
+export struct EdgeItem {
+    // The scanners' names for both rooms, and the app's.
+    here: string,
+    other: string,
+    here-name: string,
+    other-name: string,
+    // Saved, in dB: above 0 the room shown reaches further.
+    db: float,
+}
+
+// Part of a "last minutes" bar, from 0 (oldest) to 1 (now).
+export struct EdgeSpan {
+    from: float,
+    to: float,
+    // 0 the room shown, 1 the other one, 2 anywhere else.
+    room: int,
+}
+
+// What one scanner hears of your phone now, against the room you're in.
+export struct SensorRow {
+    name: string,
+    // The room this menu is for, and the one you're in.
+    shown: bool,
+    current: bool,
+    dbm: string,
+    age-s: int,
+    // Compared with the current room: how far ahead, the edge in that, and
+    // the signal at which it takes over.
+    compared: bool,
+    lead: string,
+    edge: string,
+    takes-over: string,
+    same-floor: bool,
+    ahead-s: int,
+    far-ahead-s: int,
+    far-hold-s: int,
+}
+
+// What decides your room at this moment (edges.rs, the server's RoomChoice).
+export struct SensorRules {
+    // Your phone is known to the server, and the server sends its numbers.
+    phone-known: bool,
+    known: bool,
+    room: string,
+    phone: string,
+    need: string,
+    hold-s: int,
+    far: string,
+    weakest: string,
+    why: string,
+}
+
+component HistoryBar inherits Rectangle {
+    in property <string> label;
+    in property <[EdgeSpan]> spans;
+    in property <color> here-color;
+    in property <color> other-color;
+    height: row.preferred-height;
+    row := HorizontalLayout {
+        spacing: 8px;
+        Text {
+            width: 78px;
+            text: root.label;
+            color: Theme.muted;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        bar := Rectangle {
+            height: 16px;
+            border-radius: 5px;
+            clip: true;
+            background: Theme.surface-alt;
+            horizontal-stretch: 1;
+            for s in root.spans: Rectangle {
+                x: parent.width * s.from;
+                width: Math.max(1px, parent.width * (s.to - s.from));
+                height: parent.height;
+                background: s.room == 0 ? root.here-color : s.room == 1 ? root.other-color : Theme.border;
+            }
+        }
+    }
+}
+
+export component EdgePanel inherits VerticalLayout {
+    in property <EdgeItem> edge;
+    in property <bool> busy;
+    // The line as it is set here, not saved until "Save edge".
+    in-out property <float> db;
+    in-out property <bool> dragging;
+    // How much louder the other room is than this one, now and just before.
+    in property <bool> heard;
+    in property <float> gap;
+    in property <[float]> trail;
+    // Where the app has you right now.
+    in property <string> your-room;
+    in property <bool> phone-known;
+    // The last minutes with the saved line and with this one.
+    in property <int> minutes;
+    in property <[EdgeSpan]> saved-spans;
+    in property <[EdgeSpan]> tried-spans;
+    in property <int> saved-moves;
+    in property <int> tried-moves;
+    in property <bool> tried;
+
+    // The line was put somewhere: ask for the bars again.
+    callback placed();
+    callback save();
+    callback back();
+
+    property <color> here-color: #3d6fa8;
+    property <color> other-color: #a8702a;
+    // Half the width of the strip, in dB, and how far the line can go.
+    property <float> reach: 35;
+    property <float> furthest: 20;
+    property <float> band: 4;
+    pure function at(gap: float) -> float {
+        return 0.5 + Math.clamp(gap, -root.reach, root.reach) / (2 * root.reach);
+    }
+    function put(db: float) {
+        root.db = Math.round(Math.clamp(db, -root.furthest, root.furthest));
+    }
+
+    spacing: 10px;
+    Text {
+        text: @tr("Room edge");
+        color: Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+    }
+    Text {
+        text: @tr("Walk between the rooms, then drag the line to where one ends and the other begins.");
+        color: Theme.muted;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.edge.here-name;
+            color: root.here-color.brighter(45%);
+            font-size: 14px;
+            font-weight: 600;
+            overflow: elide;
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+        }
+        Text {
+            text: root.edge.other-name;
+            color: root.other-color.brighter(45%);
+            font-size: 14px;
+            font-weight: 600;
+            overflow: elide;
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            horizontal-alignment: right;
+        }
+    }
+    strip := Rectangle {
+        height: 92px;
+        property <length> line-x: self.width * root.at(root.db);
+
+        Rectangle {
+            y: 10px;
+            height: parent.height - 34px;
+            border-radius: Theme.radius-sm;
+            clip: true;
+            Rectangle {
+                x: 0;
+                width: strip.line-x;
+                background: root.here-color.with-alpha(0.55);
+            }
+            Rectangle {
+                x: strip.line-x;
+                width: parent.width - self.x;
+                background: root.other-color.with-alpha(0.55);
+            }
+            // In here you keep the room you're in.
+            Rectangle {
+                x: strip.width * root.at(root.db - root.band);
+                width: strip.width * root.at(root.db + root.band) - self.x;
+                background: #ffffff1c;
+            }
+            for g[i] in root.trail: Rectangle {
+                x: strip.width * root.at(g) - self.width / 2;
+                width: 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                background: Theme.text.with-alpha(0.12 + 0.35 * (i + 1) / Math.max(1, root.trail.length));
+            }
+            if root.heard: Rectangle {
+                x: strip.width * root.at(root.gap) - self.width / 2;
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: Theme.text;
+                border-width: 3px;
+                border-color: Theme.accent;
+                animate x { duration: 300ms; easing: ease-out; }
+            }
+        }
+        if root.heard: Text {
+            x: Math.clamp(strip.width * root.at(root.gap) - self.width / 2, 0px, strip.width - self.width);
+            y: parent.height - 20px;
+            text: @tr("You");
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        // The line and its handle.
+        Rectangle {
+            x: strip.line-x - self.width / 2;
+            y: 2px;
+            width: 4px;
+            height: parent.height - 18px;
+            border-radius: 2px;
+            background: Theme.text;
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                y: (parent.height - self.height) / 2;
+                x: (parent.width - self.width) / 2;
+                background: touch.pressed ? Theme.accent : Theme.text;
+                border-width: 2px;
+                border-color: Theme.surface;
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: ew-resize;
+            accessible-role: slider;
+            accessible-label: @tr("Edge between {} and {}", root.edge.here-name, root.edge.other-name);
+            accessible-value: root.db;
+            accessible-value-minimum: -root.furthest;
+            accessible-value-maximum: root.furthest;
+            accessible-value-step: 1;
+            accessible-action-increment => { root.put(root.db + 1); root.placed(); }
+            accessible-action-decrement => { root.put(root.db - 1); root.placed(); }
+            property <float> from-db;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down {
+                    self.from-db = root.db;
+                    root.dragging = true;
+                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                    root.dragging = false;
+                    if root.db != self.from-db { root.placed(); }
+                }
+            }
+            // It moves with the finger wherever that starts, so a finger
+            // doesn't have to cover the line.
+            moved => {
+                root.put(self.from-db + (self.mouse-x - self.pressed-x) / strip.width * 2 * root.reach);
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.your-room != "" ? @tr("You're in {}", root.your-room)
+                : root.phone-known ? @tr("Your room isn't known right now")
+                : @tr("Set your name in Settings to see where you are");
+            color: Theme.text;
+            font-size: 13px;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.db == 0 ? @tr("Edge in the middle")
+                : root.db > 0 ? @tr("{} +{} dB", root.edge.here-name, root.db)
+                : @tr("{} +{} dB", root.edge.other-name, -root.db);
+            color: Theme.text-secondary;
+            font-size: 13px;
+            horizontal-alignment: right;
+        }
+    }
+    if root.phone-known && !root.heard: Text {
+        text: @tr("Both rooms' scanners have to hear your phone for you to show up here.");
+        color: Theme.muted;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        ActionButton {
+            text: @tr("I'm in the doorway: put it here");
+            compact: true;
+            enabled: root.heard;
+            clicked => {
+                root.put(root.gap);
+                root.placed();
+            }
+        }
+    }
+    if root.tried && root.saved-spans.length > 0: VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: root.minutes > 1 ? @tr("Your last {} minutes", root.minutes) : @tr("Your last minute");
+            color: Theme.text-secondary;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        HistoryBar {
+            label: @tr("Saved edge");
+            spans: root.saved-spans;
+            here-color: root.here-color;
+            other-color: root.other-color;
+        }
+        HistoryBar {
+            label: @tr("This edge");
+            spans: root.tried-spans;
+            here-color: root.here-color;
+            other-color: root.other-color;
+        }
+        Text {
+            text: @tr("Room changes: {} with the saved edge, {} with this one.", root.saved-moves, root.tried-moves);
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    if root.tried && root.saved-spans.length == 0: Text {
+        text: @tr("There is no recording of the last minutes to try this on yet.");
+        color: Theme.muted;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    Text {
+        text: @tr("Moved or swapped one of these scanners? Then put the edge back in the middle and set it again.");
+        color: Theme.muted;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    FlexboxLayout {
+        spacing: 8px;
+        alignment: space-between;
+        ActionButton {
+            text: @tr("Back");
+            variant: "ghost";
+            compact: true;
+            clicked => { root.back(); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            ActionButton {
+                text: @tr("Middle");
+                compact: true;
+                enabled: root.db != 0;
+                clicked => {
+                    root.put(0);
+                    root.placed();
+                }
+            }
+            ActionButton {
+                text: @tr("Save edge");
+                variant: "primary";
+                compact: true;
+                enabled: !root.busy && root.db != root.edge.db;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
+// Debug builds only: what the scanners hear of your phone, and the limits that
+// decide your room.
+export component SensorPanel inherits VerticalLayout {
+    in property <[SensorRow]> rows;
+    in property <SensorRules> rules;
+
+    pure function phone(word: string) -> string {
+        if word == "walking" { return @tr("walking"); }
+        if word == "just_stopped" { return @tr("just stopped"); }
+        if word == "carried" { return @tr("says still, but the scanners hear it move"); }
+        if word == "still" { return @tr("still"); }
+        if word == "still_long" { return @tr("still for over 5 minutes"); }
+        if word == "stairs" { return @tr("took the stairs"); }
+        return @tr("motion unknown");
+    }
+
+    spacing: 8px;
+    if !root.rules.phone-known: Text {
+        text: @tr("No scanner has heard your phone yet. Its name has to match the one in Settings.");
+        color: Theme.muted;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if root.rules.phone-known && !root.rules.known: Text {
+        text: @tr("This server doesn't send the limits yet. Update it to see them.");
+        color: Theme.muted;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if root.rules.known: Text {
+        text: @tr("You're in {} · phone: {}", root.rules.room == "" ? @tr("no room") : root.rules.room, root.phone(root.rules.phone));
+        color: Theme.text;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    if root.rules.known: Text {
+        text: root.rules.need != ""
+            ? @tr("Another room takes over when it is {} dB ahead for {} s, or {} dB ahead whatever the phone says.", root.rules.need, root.rules.hold-s, root.rules.far)
+            : @tr("Right now only a room {} dB ahead takes over.", root.rules.far);
+        color: Theme.text-secondary;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    for r in root.rows: Rectangle {
+        height: cell.preferred-height;
+        border-radius: Theme.radius-sm;
+        background: r.current ? Theme.accent.with-alpha(0.12) : Theme.surface-alt;
+        border-width: r.shown ? 1px : 0px;
+        border-color: Theme.border;
+        cell := VerticalLayout {
+            padding: 8px;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: r.current ? @tr("● {}", r.name) : r.name;
+                    color: r.current ? Theme.accent : Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: r.age-s < 0 ? @tr("not heard") : @tr("{} dBm, {} s ago", r.dbm, r.age-s);
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                }
+            }
+            if r.compared: Text {
+                text: @tr("{} dB against your room", r.lead)
+                    + (r.edge != "" ? @tr(" (edge {} dB in that)", r.edge) : "")
+                    + (r.same-floor ? "" : @tr(", other floor"))
+                    + @tr(". Takes over from {} dBm.", r.takes-over);
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if r.compared && r.ahead-s >= 0: Text {
+                text: @tr("Far enough ahead for {} of {} s", r.ahead-s, root.rules.hold-s);
+                color: Theme.active;
+                font-size: 12px;
+            }
+            if r.compared && r.far-ahead-s >= 0: Text {
+                text: @tr("{} dB ahead for {} of {} s", root.rules.far, r.far-ahead-s, r.far-hold-s);
+                color: Theme.active;
+                font-size: 12px;
+            }
+        }
+    }
+    if root.rules.known: Text {
+        text: @tr("Weaker than {} dBm counts as not heard.", root.rules.weakest) + (root.rules.why != "" ? @tr(" Last change: {}.", root.rules.why) : "");
+        color: Theme.muted;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+}

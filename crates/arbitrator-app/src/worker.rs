@@ -18,8 +18,8 @@ use std::thread;
 use std::time::Instant;
 
 use arbitrator_api::{
-    ActionRequest, AutomationSpec, AutomationsResponse, Device, DevicePatch, Duplicate, FloorPatch, Home, Presence,
-    RoomPatch,
+    ActionRequest, AutomationSpec, AutomationsResponse, Device, DevicePatch, Duplicate, EdgeTried, EdgeTry, FloorPatch, Home,
+    Presence, RoomEdge, RoomPatch,
 };
 
 use crate::client::{Client, HomeReply};
@@ -78,6 +78,10 @@ pub enum Command {
     UnmarkPresence { room: String },
     /// Switch a room scanner's light, then refresh presence.
     SetScannerLed { room: String, on: bool },
+    /// Set where one room ends and the next begins, then refresh presence.
+    SetEdge(RoomEdge),
+    /// Ask what an edge would have done with the last minutes.
+    TryEdge(EdgeTry),
     /// Stop warning about a room scanner, then refresh presence.
     DismissScanner { room: String },
     /// Drop a stale phone from the People list.
@@ -148,6 +152,8 @@ pub enum Event {
     /// A voice command finished: cards to add, newest last, what to say, and
     /// whether the reply carried out an action (so devices should reload).
     Voice { cards: Vec<Exchange>, say: String, changed: bool },
+    /// The last minutes with the saved edge and with the one asked about.
+    EdgeTried(EdgeTried),
     /// Whether the model may answer any question; None when the server
     /// couldn't say.
     Gate(Option<bool>),
@@ -237,6 +243,8 @@ pub struct Worker {
     tx: Sender<Command>,
     voice_tx: Sender<Command>,
     presence_pending: Arc<AtomicBool>,
+    /// Presence is fetched with how each room is being decided.
+    why: Arc<AtomicBool>,
     actions: Arc<Actions>,
 }
 
@@ -260,6 +268,8 @@ impl Worker {
         let (tx, rx) = channel::<Command>();
         let presence_pending = Arc::new(AtomicBool::new(false));
         let worker_pending = Arc::clone(&presence_pending);
+        let why = Arc::new(AtomicBool::new(false));
+        let worker_why = Arc::clone(&why);
         let done = Arc::clone(&actions);
         thread::Builder::new()
             .name("arbitrator-net".into())
@@ -279,7 +289,7 @@ impl Worker {
                         let result = client
                             .as_ref()
                             .ok_or_else(no_server)
-                            .and_then(|c| c.presence())
+                            .and_then(|c| if worker_why.load(Ordering::Acquire) { c.presence_why() } else { c.presence() })
                             .map_err(|e| (e.code, e.detail));
                         let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
                         worker_pending.store(false, Ordering::Release);
@@ -288,6 +298,14 @@ impl Worker {
                     }
                     if let Command::Follow = cmd {
                         follow();
+                        continue;
+                    }
+                    if let Command::TryEdge(ask) = cmd {
+                        // Only a preview: nothing to show when it fails.
+                        match client.as_ref().ok_or_else(no_server).and_then(|c| c.try_edge(&ask)) {
+                            Ok(tried) => emit(Event::EdgeTried(tried)),
+                            Err(e) => log::info!("could not try the room edge: {} ({})", e.code, e.detail),
+                        }
                         continue;
                     }
                     if let Command::Gate(set) = cmd {
@@ -303,7 +321,7 @@ impl Worker {
                     }
                     emit(Event::Busy(true));
                     let result = match cmd {
-                        Command::Presence | Command::Follow | Command::Gate(_) => unreachable!("handled above"),
+                        Command::Presence | Command::Follow | Command::Gate(_) | Command::TryEdge(_) => unreachable!("handled above"),
                         Command::Action { .. } => unreachable!("sent to its own thread"),
                         Command::Voice { .. } | Command::VoiceRefreshRetry { .. } => unreachable!("sent to the voice thread"),
                         Command::SetLogin(login) => {
@@ -368,6 +386,10 @@ impl Worker {
                         },
                         Command::SetScannerLed { room, on } => match &client {
                             Some(c) => c.set_scanner_led(&room, on).map(|_| emit_presence(c, &emit, false)),
+                            None => Err(no_server()),
+                        },
+                        Command::SetEdge(edge) => match &client {
+                            Some(c) => c.set_edge(&edge).map(|_| emit_presence(c, &emit, false)),
                             None => Err(no_server()),
                         },
                         Command::DismissScanner { room } => match &client {
@@ -477,7 +499,12 @@ impl Worker {
                 }
             })
             .expect("spawn network thread");
-        Worker { tx, voice_tx, presence_pending, actions }
+        Worker { tx, voice_tx, presence_pending, why, actions }
+    }
+
+    /// Fetch presence with how each phone's room is being decided from now on.
+    pub fn ask_why(&self, on: bool) {
+        self.why.store(on, Ordering::Release);
     }
 
     /// Whether anyone can see the app. Nothing is asked while nobody can.
