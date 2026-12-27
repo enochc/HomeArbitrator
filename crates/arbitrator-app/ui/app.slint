@@ -4,10 +4,12 @@ import { Divider, MenuDialog, MenuRow } from "dialog.slint";
 import { EdgeItem, EdgePanel, EdgeSpan, SensorPanel, SensorRow, SensorRules } from "edges.slint";
 import { FloorsPage } from "floors.slint";
 import { ExchangeItem, VoicePanel } from "voice.slint";
-import { Icons, VectorIcon } from "icons.slint";
+import { Icons } from "icons.slint";
 import { AskLine, BottomNav, ListCard, ListRow, MorePage, Page, PageHeader, RoomsList, ScannerWarning, Sidebar } from "nav.slint";
+import { PeoplePage } from "people.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, IconButton, Labels, PersonCard, PersonItem, Pill, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SignalBar, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
+import { TrackingPage } from "tracking.slint";
+import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, IconButton, Labels, PersonItem, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
 
 export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DeviceMenuPart, DraftListItem, EdgeItem, EdgeSpan, ExchangeItem, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SensorRow, SensorRules, TrackingRoomItem }
 
@@ -140,174 +142,6 @@ component ErrorBanner inherits Rectangle {
     }
 }
 
-component FilterPill inherits Rectangle {
-    in property <string> text;
-    in property <bool> active;
-    in property <bool> enabled: true;
-    callback clicked();
-    height: 34px;
-    min-width: label.preferred-width + 22px;
-    preferred-width: self.min-width;
-    border-radius: self.height / 2;
-    background: root.active ? Theme.accent.with-alpha(0.22)
-        : touch.pressed ? Theme.border
-        : touch.has-hover ? Theme.surface-hover
-        : Theme.surface-alt;
-    border-width: 1px;
-    border-color: root.active ? Theme.accent : Theme.border;
-    opacity: root.enabled ? 1 : 0.45;
-    label := Text {
-        text: root.text;
-        color: root.active ? Theme.text : Theme.muted;
-        font-size: 13px;
-        font-weight: root.active ? 600 : 400;
-        vertical-alignment: center;
-        horizontal-alignment: center;
-    }
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
-}
-
-component ScannerStatusRow inherits Rectangle {
-    in property <ScannerStatusItem> sc;
-    background: Theme.surface-alt;
-    border-radius: 10px;
-    border-width: 1px;
-    border-color: Theme.border-subtle;
-    height: row-layout.preferred-height;
-    row-layout := VerticalLayout {
-        padding: 10px;
-        spacing: 4px;
-        HorizontalLayout {
-            spacing: 8px;
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
-                    background: sc.ago-s <= 15 ? Theme.ok : sc.ago-s <= 60 ? Theme.accent : Theme.muted;
-                }
-            }
-            Text {
-                text: sc.room;
-                color: sc.ago-s <= 60 ? Theme.text : Theme.muted;
-                font-size: 14px;
-                font-weight: 600;
-                overflow: elide;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-            Text {
-                text: @tr("{} reports", sc.reports);
-                color: Theme.muted;
-                font-size: 13px;
-                vertical-alignment: center;
-            }
-            if sc.delta-reports > 0: Text {
-                text: @tr("(+{})", sc.delta-reports);
-                color: Theme.ok;
-                font-size: 13px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            Text {
-                width: 68px;
-                horizontal-alignment: right;
-                text: Labels.ago(sc.ago-s);
-                color: sc.ago-s <= 15 ? Theme.ok : sc.ago-s <= 60 ? Theme.accent : Theme.muted;
-                font-size: 13px;
-                vertical-alignment: center;
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: @tr("Last heard {}", sc.who);
-                color: Theme.muted;
-                font-size: 13px;
-                overflow: elide;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-            VerticalLayout {
-                alignment: center;
-                SignalBar {
-                    strength: sc.strength;
-                    fresh: sc.ago-s <= 30;
-                    winner: false;
-                }
-            }
-            Text {
-                text: sc.rssi-text != "" ? sc.rssi-text : @tr("{} dBm", sc.rssi);
-                color: sc.ago-s <= 30 ? Theme.text-secondary : Theme.muted;
-                font-size: 13px;
-                min-width: 64px;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-            }
-        }
-        if !sc.known-room: Text {
-            text: @tr("No room in the app is called “{}”.", sc.room);
-            color: Theme.active;
-            font-size: 13px;
-            wrap: word-wrap;
-        }
-    }
-}
-
-// What is wrong with a room scanner and what to try, on the People page.
-component TroubleCard inherits Rectangle {
-    in property <ScannerTroubleItem> trouble;
-    in property <bool> busy;
-    callback dismiss();
-    background: Theme.active.with-alpha(0.10);
-    border-radius: 10px;
-    height: trouble-layout.preferred-height;
-    trouble-layout := VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
-        Text {
-            text: trouble.silent ? @tr("The {} scanner stopped reporting", trouble.name) : @tr("The {} scanner keeps dropping out", trouble.name);
-            color: Theme.active;
-            font-size: 15px;
-            font-weight: 600;
-            wrap: word-wrap;
-        }
-        Text {
-            text: !trouble.silent ? @tr("It went quiet {} times in the last two hours, though it should have heard a phone. Check its cable and how well Wi-Fi reaches it.", trouble.dropouts)
-                : trouble.ago-s < 0 ? @tr("It hasn't reported since the server started, though it should have heard a phone. Check that it has power, or unplug it for 10 seconds.")
-                : @tr("It last reported {}, though it should have heard a phone since. Check that it has power, or unplug it for 10 seconds.", Labels.ago(trouble.ago-s));
-            color: Theme.text-secondary;
-            font-size: 14px;
-            wrap: word-wrap;
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            Text {
-                text: trouble.silent ? @tr("Unplugged on purpose? It is watched again once it's back.") : "";
-                color: Theme.muted;
-                font-size: 13px;
-                wrap: word-wrap;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            VerticalLayout {
-                alignment: center;
-                ActionButton {
-                    text: @tr("Stop warning");
-                    compact: true;
-                    enabled: !root.busy;
-                    clicked => { root.dismiss(); }
-                }
-            }
-        }
-    }
-}
-
 // A room's scanner in the room menu: when it last reported, and its light.
 component ScannerRow inherits HorizontalLayout {
     in property <RoomScannerItem> scanner;
@@ -354,668 +188,6 @@ component ScannerRow inherits HorizontalLayout {
             enabled: !root.busy;
             active-color: Theme.accent;
             toggled(on) => { root.set-light(on); }
-        }
-    }
-}
-
-component StatCard inherits Rectangle {
-    in property <string> label;
-    in property <string> value;
-    in property <color> value-color: Theme.text;
-    background: Theme.surface;
-    border-radius: 12px;
-    border-width: 1px;
-    border-color: Theme.border;
-    height: 60px;
-    // All as wide as each other, whatever they say.
-    min-width: 0px;
-    preferred-width: 0px;
-    horizontal-stretch: 1;
-    VerticalLayout {
-        padding-left: 10px;
-        padding-right: 8px;
-        padding-top: 8px;
-        padding-bottom: 8px;
-        spacing: 2px;
-        Text {
-            text: root.label;
-            color: Theme.muted;
-            font-size: 12px;
-            overflow: elide;
-        }
-        Text {
-            text: root.value;
-            color: root.value-color;
-            font-size: 19px;
-            font-weight: 700;
-            overflow: elide;
-        }
-    }
-}
-
-component DebugEventRow inherits Rectangle {
-    in property <DebugEventItem> item;
-    background: Theme.surface-alt;
-    border-radius: 10px;
-    border-width: 1px;
-    border-color: Theme.border-subtle;
-    height: ev-layout.preferred-height;
-    ev-layout := VerticalLayout {
-        padding: 9px;
-        spacing: 3px;
-        HorizontalLayout {
-            spacing: 8px;
-            Rectangle {
-                width: 48px;
-                height: 18px;
-                border-radius: 5px;
-                background: item.kind == "move" ? Theme.active.with-alpha(0.20)
-                    : item.kind == "scanner" ? Theme.accent.with-alpha(0.20)
-                    : item.kind == "error" ? Theme.danger.with-alpha(0.22)
-                    : Theme.ok.with-alpha(0.20);
-                Text {
-                    text: item.kind == "move" ? @tr("MOVE")
-                        : item.kind == "scanner" ? @tr("SCAN")
-                        : item.kind == "error" ? @tr("ERR")
-                        : @tr("POLL");
-                    color: item.kind == "move" ? Theme.active
-                        : item.kind == "scanner" ? Theme.accent
-                        : item.kind == "error" ? Theme.danger
-                        : Theme.ok;
-                    font-size: 12px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-            Text {
-                text: item.stamp;
-                color: Theme.muted;
-                font-size: 13px;
-                vertical-alignment: center;
-            }
-            Text {
-                text: item.summary;
-                color: Theme.text;
-                font-size: 14px;
-                font-weight: 600;
-                wrap: word-wrap;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-        }
-        if item.detail != "": Text {
-            text: item.detail;
-            color: Theme.muted;
-            font-size: 13px;
-            wrap: word-wrap;
-        }
-    }
-}
-
-// A card on the Room tracking page.
-component PanelCard inherits Rectangle {
-    background: Theme.surface;
-    border-radius: 12px;
-    border-width: 1px;
-    border-color: Theme.border;
-    height: panel.preferred-height;
-    panel := VerticalLayout {
-        padding: 10px;
-        spacing: 8px;
-        @children
-    }
-}
-
-// Signals, the walk test and the event log. Narrow, it all scrolls as one page;
-// wide, the two lists each scroll on their own.
-component DebugPanel inherits ScrollView {
-    in property <bool> narrow;
-    in property <bool> busy;
-    in property <bool> live-active;
-    in property <bool> live-paused;
-    in property <int> poll-interval-s;
-    in property <int> poll-count;
-    in property <int> poll-errors;
-    in property <int> moves-seen;
-    in property <int> last-latency-ms;
-    in property <int> avg-latency-ms;
-    in property <int> last-updated-s;
-    in property <int> active-scanners-count;
-    in property <string> presence-note;
-    in property <string> debug-filter;
-    in property <[PersonItem]> people;
-    in property <[ScannerStatusItem]> scanners;
-    in property <[DebugEventItem]> events;
-
-    callback set-poll-interval(int);
-    callback toggle-pause();
-    callback poll-now();
-    callback clear-log();
-    callback set-filter(string);
-    // Rooms with a mark button, and every room for "Choose rooms".
-    in property <[TrackingRoomItem]> mark-rooms;
-    in property <[TrackingRoomItem]> tracking-rooms;
-    // How the last mark went: "" | "listening" | "saved" | "unheard" | "logged".
-    in property <string> mark-state;
-    in property <string> mark-room;
-    // The best matching rooms now, ready to show.
-    in property <string> mark-fits;
-    // Your phone is known, so a mark can be saved.
-    in property <bool> mark-ready;
-    callback mark(string);
-    callback unmark(string);
-    callback show-room(string, bool);
-    property <bool> choosing;
-    callback here(string, string);
-    callback forget(string);
-    callback rename(string, string);
-
-    content-width: self.visible-width;
-    content-height: root.narrow ? page.preferred-height : Math.max(self.visible-height, page.min-height);
-
-    page := VerticalLayout {
-        padding: 14px;
-        padding-top: 0px;
-        spacing: 10px;
-
-        // Top live telemetry toolbar.
-        Rectangle {
-            background: Theme.surface;
-            border-radius: 12px;
-            border-width: 1px;
-            border-color: Theme.border;
-            height: toolbar.preferred-height;
-            toolbar := VerticalLayout {
-                padding: 10px;
-                spacing: 8px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 60px;
-                            height: 22px;
-                            border-radius: 11px;
-                            background: root.presence-note != "" ? Theme.danger.with-alpha(0.20)
-                                : root.live-active ? Theme.ok.with-alpha(0.20)
-                                : Theme.surface-alt;
-                            Text {
-                                text: root.presence-note != "" ? @tr("WARN")
-                                    : root.live-active ? @tr("LIVE")
-                                    : @tr("PAUSED");
-                                color: root.presence-note != "" ? Theme.danger
-                                    : root.live-active ? Theme.ok
-                                    : Theme.muted;
-                                font-size: 12px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                    Text {
-                        text: root.last-updated-s >= 0
-                            ? @tr("{} polls · {} ms (avg {} ms) · {}s ago", root.poll-count, root.last-latency-ms, root.avg-latency-ms, root.last-updated-s)
-                            : @tr("Waiting for first presence poll...");
-                        color: Theme.text;
-                        font-size: 13px;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    if !root.narrow: HorizontalLayout {
-                        spacing: 6px;
-                        FilterPill { text: "1s"; active: root.poll-interval-s == 1; clicked => { root.set-poll-interval(1); } }
-                        FilterPill { text: "2s"; active: root.poll-interval-s == 2; clicked => { root.set-poll-interval(2); } }
-                        FilterPill { text: "5s"; active: root.poll-interval-s == 5; clicked => { root.set-poll-interval(5); } }
-                        ActionButton { text: root.live-paused ? @tr("Resume") : @tr("Pause"); compact: true; clicked => { root.toggle-pause(); } }
-                        ActionButton { text: @tr("Poll now"); compact: true; clicked => { root.poll-now(); } }
-                        ActionButton { text: @tr("Clear log"); variant: "ghost"; compact: true; clicked => { root.clear-log(); } }
-                    }
-                }
-                if root.narrow: FlexboxLayout {
-                    spacing: 6px;
-                    FilterPill { text: "1s"; active: root.poll-interval-s == 1; clicked => { root.set-poll-interval(1); } }
-                    FilterPill { text: "2s"; active: root.poll-interval-s == 2; clicked => { root.set-poll-interval(2); } }
-                    FilterPill { text: "5s"; active: root.poll-interval-s == 5; clicked => { root.set-poll-interval(5); } }
-                    ActionButton { text: root.live-paused ? @tr("Resume") : @tr("Pause"); compact: true; clicked => { root.toggle-pause(); } }
-                    ActionButton { text: @tr("Poll now"); compact: true; clicked => { root.poll-now(); } }
-                }
-            }
-        }
-
-        if root.presence-note != "": Rectangle {
-            background: Theme.active.with-alpha(0.14);
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: Theme.active.with-alpha(0.45);
-            height: warn-txt.preferred-height + 14px;
-            warn-txt := Text {
-                x: 12px;
-                width: parent.width - 24px;
-                text: Labels.presence-note(root.presence-note)
-                    + (Labels.error-hint(root.presence-note) != "" ? "\n" + Labels.error-hint(root.presence-note) : "");
-                color: Theme.text;
-                font-size: 14px;
-                wrap: word-wrap;
-                vertical-alignment: center;
-            }
-        }
-
-        HorizontalLayout {
-            spacing: 8px;
-            StatCard { label: @tr("Phones"); value: root.people.length; }
-            StatCard {
-                label: root.narrow ? @tr("Scanners") : @tr("Active scanners");
-                value: @tr("{}/{}", root.active-scanners-count, root.scanners.length);
-                value-color: root.active-scanners-count > 0 ? Theme.ok : Theme.muted;
-            }
-            StatCard { label: root.narrow ? @tr("Moves") : @tr("Moves seen"); value: root.moves-seen; value-color: Theme.accent; }
-            StatCard {
-                label: @tr("Errors");
-                value: root.poll-errors;
-                value-color: root.poll-errors > 0 ? Theme.danger : Theme.muted;
-            }
-        }
-
-        // Marks: say when you walk in, and the room is recognised from then on by
-        // what every scanner hears there. Also logs the walk.
-        if root.tracking-rooms.length > 0: Rectangle {
-            background: Theme.surface;
-            border-radius: 12px;
-            border-width: 1px;
-            border-color: Theme.border;
-            height: marks.preferred-height;
-            marks := VerticalLayout {
-                padding: 10px;
-                spacing: 8px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text {
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                        text: root.choosing ? @tr("Rooms to show here. Forget a room's marks after moving its scanner.")
-                            : root.mark-state == "listening" ? @tr("Listening in {}. Stay there for 15 seconds.", root.mark-room)
-                            : root.mark-state == "saved" ? @tr("{} saved, with the last 10 minutes of readings.", root.mark-room)
-                            : root.mark-state == "unheard" ? @tr("{} not saved: the scanners hardly heard your phone. Tap it again.", root.mark-room)
-                            : !root.mark-ready ? @tr("To save a room, set your name in Settings and have a scanner hear your phone.")
-                            : @tr("Tap a room as you walk into it, then stay for 15 seconds.");
-                        color: root.choosing ? Theme.text
-                            : root.mark-state == "listening" ? Theme.accent
-                            : root.mark-state == "saved" ? Theme.ok
-                            : root.mark-state == "unheard" ? Theme.active
-                            : Theme.text;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        ActionButton {
-                            text: root.choosing ? @tr("Done") : @tr("Choose rooms");
-                            variant: "ghost";
-                            compact: true;
-                            clicked => { root.choosing = !root.choosing; }
-                        }
-                    }
-                }
-                // Two to a row: names have to fit a phone.
-                if !root.choosing: VerticalLayout {
-                    spacing: 8px;
-                    for row in Math.ceil(root.mark-rooms.length / 2): HorizontalLayout {
-                        spacing: 8px;
-                        for col in 2: Rectangle {
-                            horizontal-stretch: 1;
-                            height: 40px;
-                            if row * 2 + col < root.mark-rooms.length: ActionButton {
-                                property <TrackingRoomItem> item: root.mark-rooms[row * 2 + col];
-                                width: parent.width;
-                                height: parent.height;
-                                text: self.item.saved > 0 ? @tr("{} ({})", self.item.room, self.item.saved) : self.item.room;
-                                clicked => { root.mark(self.item.room); }
-                            }
-                        }
-                    }
-                }
-                if !root.choosing && root.mark-fits != "": Text {
-                    text: @tr("Closest match now: {}", root.mark-fits);
-                    color: Theme.muted;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
-                if root.choosing: ScrollView {
-                    height: root.narrow ? root.tracking-rooms.length * 44px : Math.min(root.tracking-rooms.length * 44px, 264px);
-                    content-width: self.visible-width;
-                    VerticalLayout {
-                        alignment: start;
-                        for item in root.tracking-rooms: HorizontalLayout {
-                            height: 44px;
-                            spacing: 10px;
-                            padding-right: 12px;
-                            Text {
-                                text: item.room;
-                                color: Theme.text;
-                                font-size: 14px;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
-                            }
-                            if item.saved > 0: VerticalLayout {
-                                alignment: center;
-                                ActionButton {
-                                    text: @tr("Forget {}", item.saved);
-                                    variant: "danger";
-                                    compact: true;
-                                    clicked => { root.unmark(item.room); }
-                                }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                ToggleSwitch {
-                                    checked: item.shown;
-                                    controlled: true;
-                                    label: item.room;
-                                    toggled(on) => { root.show-room(item.room, on); }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if !root.narrow: HorizontalLayout {
-            vertical-stretch: 1;
-            spacing: 12px;
-            Rectangle {
-                horizontal-stretch: 1;
-                background: Theme.surface;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: Theme.border;
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-                    Text { text: @tr("Scanners & Signal Margins"); color: Theme.text; font-size: 15px; font-weight: 600; }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        VerticalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            if root.scanners.length == 0: Text {
-                                text: @tr("No scanner has reported yet.");
-                                color: Theme.muted;
-                                font-size: 14px;
-                                wrap: word-wrap;
-                            }
-                            for sc in root.scanners: ScannerStatusRow { sc: sc; }
-                            if root.people.length > 0: Text {
-                                text: @tr("Phones");
-                                color: Theme.text;
-                                font-size: 15px;
-                                font-weight: 600;
-                            }
-                            for p in root.people: PersonCard {
-                                person: p;
-                                busy: root.busy;
-                                here(beacon, room) => { root.here(beacon, room); }
-                                forget(beacon) => { root.forget(beacon); }
-                                rename(beacon, name) => { root.rename(beacon, name); }
-                            }
-                        }
-                    }
-                }
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-                background: Theme.surface;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: Theme.border;
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Text {
-                            text: @tr("Live Presence Feed");
-                            color: Theme.text;
-                            font-size: 15px;
-                            font-weight: 600;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                        }
-                        FilterPill { text: @tr("All"); active: root.debug-filter == "all"; clicked => { root.set-filter("all"); } }
-                        FilterPill { text: @tr("Moves"); active: root.debug-filter == "move"; clicked => { root.set-filter("move"); } }
-                        FilterPill { text: @tr("Scanners"); active: root.debug-filter == "scanner"; clicked => { root.set-filter("scanner"); } }
-                        FilterPill { text: @tr("Errors"); active: root.debug-filter == "error"; clicked => { root.set-filter("error"); } }
-                    }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        VerticalLayout {
-                            spacing: 6px;
-                            alignment: start;
-                            if root.events.length == 0: Text {
-                                text: @tr("No events matching this filter yet.");
-                                color: Theme.muted;
-                                font-size: 14px;
-                                wrap: word-wrap;
-                            }
-                            for ev in root.events: DebugEventRow { item: ev; }
-                        }
-                    }
-                }
-            }
-        }
-
-        if root.narrow: PanelCard {
-            Text { text: @tr("Scanners & Signal Margins"); color: Theme.text; font-size: 15px; font-weight: 600; }
-            if root.scanners.length == 0: Text {
-                text: @tr("No scanner has reported yet.");
-                color: Theme.muted;
-                font-size: 14px;
-                wrap: word-wrap;
-            }
-            for sc in root.scanners: ScannerStatusRow { sc: sc; }
-            for p in root.people: PersonCard {
-                person: p;
-                narrow: true;
-                busy: root.busy;
-                here(beacon, room) => { root.here(beacon, room); }
-                forget(beacon) => { root.forget(beacon); }
-                rename(beacon, name) => { root.rename(beacon, name); }
-            }
-        }
-        if root.narrow: PanelCard {
-            HorizontalLayout {
-                Text {
-                    text: @tr("Feed");
-                    color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
-                ActionButton { text: @tr("Clear log"); variant: "ghost"; compact: true; clicked => { root.clear-log(); } }
-            }
-            FlexboxLayout {
-                spacing: 6px;
-                FilterPill { text: @tr("All"); active: root.debug-filter == "all"; clicked => { root.set-filter("all"); } }
-                FilterPill { text: @tr("Moves"); active: root.debug-filter == "move"; clicked => { root.set-filter("move"); } }
-                FilterPill { text: @tr("Scanners"); active: root.debug-filter == "scanner"; clicked => { root.set-filter("scanner"); } }
-                FilterPill { text: @tr("Errors"); active: root.debug-filter == "error"; clicked => { root.set-filter("error"); } }
-            }
-            if root.events.length == 0: Text {
-                text: @tr("No events matching this filter yet.");
-                color: Theme.muted;
-                font-size: 14px;
-                wrap: word-wrap;
-            }
-            for ev in root.events: DebugEventRow { item: ev; }
-        }
-    }
-}
-
-// Who is where, with every scanner's reading.
-component PeopleContent inherits ScrollView {
-    in property <bool> narrow;
-    in property <bool> busy;
-    in property <bool> live-active;
-    in property <bool> live-paused;
-    in property <int> poll-interval-s;
-    in property <int> poll-count;
-    in property <int> last-latency-ms;
-    in property <int> last-updated-s;
-    in property <string> presence-note;
-    in property <[PersonItem]> people;
-    in property <[ScannerStatusItem]> scanners;
-    in property <[ScannerTroubleItem]> troubles;
-    in property <[ChangeItem]> changes;
-
-    callback set-poll-interval(int);
-    callback toggle-pause();
-    callback poll-now();
-    callback dismiss-scanner(string);
-    callback here(string, string);
-    callback forget(string);
-    callback rename(string, string);
-
-    content-width: self.visible-width;
-
-    VerticalLayout {
-        padding: 14px;
-        padding-top: 0px;
-        spacing: 10px;
-        alignment: start;
-
-        for t in root.troubles: TroubleCard {
-            trouble: t;
-            busy: root.busy;
-            dismiss => { root.dismiss-scanner(t.room); }
-        }
-        VerticalLayout {
-            spacing: 6px;
-            HorizontalLayout {
-                spacing: 6px;
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        border-radius: 4px;
-                        background: root.presence-note != "" ? Theme.danger
-                            : root.live-active ? Theme.ok
-                            : Theme.muted;
-                    }
-                }
-                Text {
-                    text: root.live-active
-                        ? (root.last-updated-s >= 0
-                            ? @tr("Live ({}s) · #{} · {} ms · {}s ago", root.poll-interval-s, root.poll-count, root.last-latency-ms, root.last-updated-s)
-                            : @tr("Live ({}s) · polling...", root.poll-interval-s))
-                        : @tr("Paused");
-                    color: root.live-active ? Theme.text-secondary : Theme.muted;
-                    font-size: 13px;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
-                if !root.narrow: HorizontalLayout {
-                    spacing: 6px;
-                    FilterPill { text: "2s"; active: root.poll-interval-s == 2; clicked => { root.set-poll-interval(2); } }
-                    FilterPill { text: "5s"; active: root.poll-interval-s == 5; clicked => { root.set-poll-interval(5); } }
-                    ActionButton { text: root.live-paused ? @tr("Resume") : @tr("Pause"); compact: true; clicked => { root.toggle-pause(); } }
-                    ActionButton { text: @tr("Now"); compact: true; clicked => { root.poll-now(); } }
-                }
-            }
-            if root.narrow: FlexboxLayout {
-                spacing: 6px;
-                FilterPill { text: "2s"; active: root.poll-interval-s == 2; clicked => { root.set-poll-interval(2); } }
-                FilterPill { text: "5s"; active: root.poll-interval-s == 5; clicked => { root.set-poll-interval(5); } }
-                ActionButton { text: root.live-paused ? @tr("Resume") : @tr("Pause"); compact: true; clicked => { root.toggle-pause(); } }
-                ActionButton { text: @tr("Now"); compact: true; clicked => { root.poll-now(); } }
-            }
-        }
-
-        if root.presence-note != "": Rectangle {
-            background: Theme.active.with-alpha(0.14);
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: Theme.active.with-alpha(0.45);
-            height: modal-warn.preferred-height + 12px;
-            modal-warn := Text {
-                x: 10px;
-                width: parent.width - 20px;
-                text: Labels.presence-note(root.presence-note);
-                color: Theme.text;
-                font-size: 13px;
-                wrap: word-wrap;
-                vertical-alignment: center;
-            }
-        }
-
-        if root.presence-note == "" && root.people.length == 0: Text {
-            text: @tr("No phones tracked yet. A phone shows up once a room scanner hears its HomeVoice beacon.");
-            color: Theme.muted;
-            font-size: 14px;
-            wrap: word-wrap;
-        }
-
-        if root.people.length > 0: Text {
-            text: @tr("Signal is in dBm: closer to 0 is nearer. Grey readings are too old to count.");
-            color: Theme.muted;
-            font-size: 13px;
-            wrap: word-wrap;
-        }
-
-        VerticalLayout {
-            spacing: 8px;
-            for p in root.people: PersonCard {
-                person: p;
-                narrow: root.narrow;
-                busy: root.busy;
-                here(beacon, room) => { root.here(beacon, room); }
-                forget(beacon) => { root.forget(beacon); }
-                rename(beacon, name) => { root.rename(beacon, name); }
-            }
-            if root.presence-note == "" || root.scanners.length > 0: Text {
-                text: @tr("Scanners");
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-            }
-            if root.presence-note == "" || root.scanners.length > 0: Text {
-                text: root.scanners.length == 0
-                    ? @tr("No scanner has reported since the server started. A scanner reports only while it hears a HomeVoice phone.")
-                    : @tr("A scanner missing here has not reported since the server started.");
-                color: Theme.muted;
-                font-size: 13px;
-                wrap: word-wrap;
-            }
-            for sc in root.scanners: ScannerStatusRow { sc: sc; }
-            if root.changes.length > 0: Text {
-                text: @tr("Recent moves");
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-            }
-            for c in root.changes: HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: c.to == "" ? @tr("{} left {}", c.who, c.from)
-                        : c.from == "" ? @tr("{} entered {}", c.who, c.to)
-                        : @tr("{}: {} → {}", c.who, c.from, c.to);
-                    color: Theme.text;
-                    font-size: 14px;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                Text {
-                    text: Labels.ago(c.ago-s);
-                    color: Theme.muted;
-                    font-size: 13px;
-                }
-            }
         }
     }
 }
@@ -1087,12 +259,12 @@ component SettingsDivider inherits Rectangle {
 }
 
 // Where the server is and how to get in.
-component ServerCard inherits SettingsCard {
+component ServerFields inherits VerticalLayout {
     in-out property <string> url;
     in-out property <string> token;
     in property <bool> busy;
     callback save(string, string);
-    title: @tr("Server");
+    spacing: 6px;
     Text {
         text: @tr("The address MeatHandler serves Arbitrator on, and a client token made with: arbitrator client add NAME");
         color: Theme.muted;
@@ -1119,6 +291,21 @@ component ServerCard inherits SettingsCard {
             variant: "primary";
             enabled: !root.busy;
             clicked => { root.save(url-edit.text, token-edit.text); }
+        }
+    }
+}
+
+// Something set once: how it is now, and a button that opens it.
+component SetOnce inherits SettingRow {
+    in property <bool> open;
+    callback clicked();
+    VerticalLayout {
+        alignment: center;
+        ActionButton {
+            text: root.open ? @tr("Done") : @tr("Change");
+            about: root.title;
+            compact: true;
+            clicked => { root.clicked(); }
         }
     }
 }
@@ -1211,7 +398,21 @@ component Settings inherits ScrollView {
     // How many questions came back after a reset; -1 before one.
     in-out property <int> answers-reset;
     callback reset-answers();
-    init => { root.answers-reset = -1; }
+    // The app couldn't get in, so the server's fields show at once.
+    in property <bool> server-trouble;
+    // A text box that had the keyboard is gone.
+    callback typed();
+    // What is set once shows as one line until it is opened.
+    property <bool> name-open;
+    property <bool> sound-open;
+    property <bool> beacon-open;
+    property <bool> server-open;
+    init => {
+        root.answers-reset = -1;
+        // An empty one shows as a box, and stays one while it is typed in.
+        root.name-open = root.person-name == "";
+        root.server-open = root.server-trouble || root.url == "" || root.token == "";
+    }
 
     // Shared with the phone: who you are and how replies sound.
     in-out property <string> person-name;
@@ -1254,34 +455,52 @@ component Settings inherits ScrollView {
             spacing: 14px;
             alignment: start;
 
-            if root.setup: ServerCard {
-                url <=> root.url;
-                token <=> root.token;
-                busy: root.busy;
-                save(u, t) => { root.save(u, t); }
+            if root.setup: SettingsCard {
+                title: @tr("Server");
+                ServerFields {
+                    url <=> root.url;
+                    token <=> root.token;
+                    busy: root.busy;
+                    save(u, t) => { root.save(u, t); }
+                }
             }
 
             if !root.setup: SettingsCard {
                 title: @tr("You");
-                SettingField {
+                if !root.name-open: SetOnce {
+                    title: @tr("Your name");
+                    note: root.person-name;
+                    clicked => { root.name-open = true; }
+                }
+                if root.name-open: SettingField {
                     title: @tr("Your name");
                     note: @tr("As the room scanners know your phone. The app then opens on the room you're in, and voice commands use it.");
                     value <=> root.person-name;
                     placeholder: @tr("e.g. Enoch");
                     edited => { root.prefs-text-changed(); }
                 }
+                if root.name-open && root.person-name != "": HorizontalLayout {
+                    alignment: start;
+                    ActionButton {
+                        text: @tr("Done");
+                        compact: true;
+                        clicked => {
+                            root.name-open = false;
+                            root.typed();
+                        }
+                    }
+                }
             }
 
             if !root.setup: SettingsCard {
                 title: @tr("Voice");
-                if root.has-model-download: VerticalLayout {
+                if root.has-model-download && !root.model-ready: VerticalLayout {
                     spacing: 6px;
                     SettingRow {
                         title: @tr("Speech recognition");
-                        note: root.model-ready ? @tr("Whisper turns speech into text on this device. The recording never leaves it; only the text goes to your server.")
-                            : root.model-downloading ? @tr("Downloading the Whisper model: {} of {} MB", root.model-done-mb, root.model-size-mb)
+                        note: root.model-downloading ? @tr("Downloading the Whisper model: {} of {} MB", root.model-done-mb, root.model-size-mb)
                             : @tr("Talking needs the Whisper model, a one-time {} MB download. Typing works without it.", root.model-size-mb);
-                        if !root.model-ready && !root.model-downloading: ActionButton {
+                        if !root.model-downloading: ActionButton {
                             text: @tr("Download");
                             variant: "primary";
                             compact: true;
@@ -1335,45 +554,6 @@ component Settings inherits ScrollView {
                         }
                     }
                 }
-                SettingsDivider {}
-                SettingRow {
-                    title: @tr("Reply volume: {}%", Math.round(root.reply-volume));
-                    VerticalLayout {
-                        alignment: center;
-                        DimmerSlider {
-                            width: 150px;
-                            minimum: 0;
-                            maximum: 100;
-                            label: @tr("Reply volume");
-                            controlled: false;
-                            active-color: Theme.accent;
-                            value <=> root.reply-volume;
-                            enabled: root.speech-out;
-                            released => { root.prefs-changed(); }
-                        }
-                    }
-                }
-                if root.speech-out: SettingsDivider {}
-                if root.speech-out: SettingRow {
-                    title: @tr("Voice");
-                    ComboBox {
-                        width: 200px;
-                        model: root.voice-names;
-                        current-index <=> root.voice-index;
-                        selected => { root.prefs-changed(); }
-                    }
-                }
-                if root.speech-out: HorizontalLayout {
-                    alignment: start;
-                    padding-top: 2px;
-                    padding-bottom: 4px;
-                    ActionButton {
-                        text: @tr("Test voice and volume");
-                        icon: Icons.play;
-                        compact: true;
-                        clicked => { root.test-voice(); }
-                    }
-                }
                 if root.gate-known: SettingsDivider {}
                 if root.gate-known: SettingRow {
                     title: @tr("Let the language model answer any question");
@@ -1388,6 +568,58 @@ component Settings inherits ScrollView {
                             active-color: Theme.model;
                             toggled(checked) => { root.set-gate(checked); }
                         }
+                    }
+                }
+                SettingsDivider {}
+                SetOnce {
+                    title: @tr("Volume and voice");
+                    note: root.speech-out && root.voice-index > 0 ? @tr("{}%, {}", Math.round(root.reply-volume), root.voice-names[root.voice-index])
+                        : @tr("{}%", Math.round(root.reply-volume));
+                    open: root.sound-open;
+                    clicked => { root.sound-open = !root.sound-open; }
+                }
+                if root.sound-open: VerticalLayout {
+                    spacing: 6px;
+                    SettingRow {
+                        title: @tr("Reply volume: {}%", Math.round(root.reply-volume));
+                        VerticalLayout {
+                            alignment: center;
+                            DimmerSlider {
+                                width: 150px;
+                                minimum: 0;
+                                maximum: 100;
+                                label: @tr("Reply volume");
+                                controlled: false;
+                                active-color: Theme.accent;
+                                value <=> root.reply-volume;
+                                enabled: root.speech-out;
+                                released => { root.prefs-changed(); }
+                            }
+                        }
+                    }
+                    if root.speech-out: SettingRow {
+                        title: @tr("Voice");
+                        ComboBox {
+                            width: 200px;
+                            model: root.voice-names;
+                            current-index <=> root.voice-index;
+                            selected => { root.prefs-changed(); }
+                        }
+                    }
+                    if root.speech-out: HorizontalLayout {
+                        alignment: start;
+                        padding-top: 2px;
+                        padding-bottom: 4px;
+                        ActionButton {
+                            text: @tr("Test voice and volume");
+                            icon: Icons.play;
+                            compact: true;
+                            clicked => { root.test-voice(); }
+                        }
+                    }
+                    if root.has-model-download && root.model-ready: SettingRow {
+                        title: @tr("Speech recognition");
+                        note: @tr("Whisper turns speech into text on this device. The recording never leaves it; only the text goes to your server.");
                     }
                 }
             }
@@ -1423,20 +655,6 @@ component Settings inherits ScrollView {
                 }
                 if root.ble-beacon: SettingsDivider {}
                 if root.ble-beacon: SettingRow {
-                    title: @tr("Faster room changes");
-                    note: @tr("Advertises more often even when you're still. It always does while you walk.");
-                    VerticalLayout {
-                        alignment: center;
-                        ToggleSwitch {
-                            label: @tr("Faster room changes");
-                            checked <=> root.ble-fast;
-                            active-color: Theme.accent;
-                            toggled => { root.prefs-changed(); }
-                        }
-                    }
-                }
-                if root.ble-beacon: SettingsDivider {}
-                if root.ble-beacon: SettingRow {
                     title: @tr("Tell me when my room changes");
                     note: @tr("A silent notification as you walk into a room.");
                     VerticalLayout {
@@ -1450,20 +668,39 @@ component Settings inherits ScrollView {
                     }
                 }
                 if root.ble-beacon: SettingsDivider {}
-                if root.ble-beacon: SettingField {
-                    title: @tr("Home Wi-Fi");
-                    note: @tr("The beacon only runs on this network. Empty means any Wi-Fi.");
-                    value <=> root.home-ssid;
-                    placeholder: @tr("Any Wi-Fi");
-                    edited => { root.prefs-text-changed(); }
+                if root.ble-beacon: SetOnce {
+                    title: @tr("Beacon options");
+                    note: (root.home-ssid == "" ? @tr("On any Wi-Fi") : @tr("Only on {}", root.home-ssid))
+                        + (root.ble-fast ? @tr(", faster room changes") : "");
+                    open: root.beacon-open;
+                    clicked => {
+                        root.beacon-open = !root.beacon-open;
+                        root.typed();
+                    }
                 }
-            }
-
-            if !root.setup: ServerCard {
-                url <=> root.url;
-                token <=> root.token;
-                busy: root.busy;
-                save(u, t) => { root.save(u, t); }
+                if root.ble-beacon && root.beacon-open: VerticalLayout {
+                    spacing: 6px;
+                    SettingRow {
+                        title: @tr("Faster room changes");
+                        note: @tr("Advertises more often even when you're still. It always does while you walk.");
+                        VerticalLayout {
+                            alignment: center;
+                            ToggleSwitch {
+                                label: @tr("Faster room changes");
+                                checked <=> root.ble-fast;
+                                active-color: Theme.accent;
+                                toggled => { root.prefs-changed(); }
+                            }
+                        }
+                    }
+                    SettingField {
+                        title: @tr("Home Wi-Fi");
+                        note: @tr("The beacon only runs on this network. Empty means any Wi-Fi.");
+                        value <=> root.home-ssid;
+                        placeholder: @tr("Any Wi-Fi");
+                        edited => { root.prefs-text-changed(); }
+                    }
+                }
             }
 
             if !root.setup: SettingsCard {
@@ -1482,6 +719,24 @@ component Settings inherits ScrollView {
                             clicked => { root.reset-answers(); }
                         }
                     }
+                }
+            }
+
+            if !root.setup: SettingsCard {
+                SetOnce {
+                    title: @tr("Server");
+                    note: root.url;
+                    open: root.server-open;
+                    clicked => {
+                        root.server-open = !root.server-open;
+                        root.typed();
+                    }
+                }
+                if root.server-open: ServerFields {
+                    url <=> root.url;
+                    token <=> root.token;
+                    busy: root.busy;
+                    save(u, t) => { root.save(u, t); }
                 }
             }
 
@@ -1564,7 +819,7 @@ export component AppWindow inherits Window {
     // Where Back goes from the pages under More.
     property <Page> back-to: Page.more;
     property <string> more-name: root.narrow ? @tr("More") : @tr("Set up");
-    property <string> back-name: root.back-to == Page.talk ? @tr("Talk") : root.back-to == Page.home ? @tr("Home") : root.more-name;
+    property <string> back-name: root.back-to == Page.talk ? @tr("Talk") : root.back-to == Page.home ? @tr("Home") : root.back-to == Page.people ? @tr("People") : root.more-name;
     property <string> home-name: root.houses.length == 1 ? root.houses[0].name : @tr("Home");
 
     property <bool> settings-open: root.page == Page.settings;
@@ -1615,6 +870,9 @@ export component AppWindow inherits Window {
 
     // Room presence from the BLE scanners, fetched with the home.
     in property <[PersonItem]> people;
+    // The same in two lists: those around lately, and those not heard for a day.
+    in property <[PersonItem]> people-around;
+    in property <[PersonItem]> people-quiet;
     // Who is in the room shown, besides you.
     in property <string> room-people;
     in property <int> room-people-n;
@@ -1632,7 +890,7 @@ export component AppWindow inherits Window {
     changed debug-open => { root.live-changed(); }
     in-out property <bool> live-paused;
     changed live-paused => { root.live-changed(); }
-    in-out property <int> poll-interval-s: 5;
+    in-out property <int> poll-interval-s: 2;
     in-out property <string> debug-filter: "all";
     in property <bool> live-active;
     in property <int> poll-count;
@@ -1760,6 +1018,8 @@ export component AppWindow inherits Window {
     in property <[AutomationCardItem]> legacy-automations;
     in property <[AutomationCardItem]> ha-automations;
     in property <[RoomRuleGroup]> room-rules;
+    // Scripts and scenes in no room.
+    in property <[DeviceItem]> routines;
     in-out property <bool> auto-editor-open;
     in property <bool> auto-editor-editing;
     in-out property <string> auto-editor-error;
@@ -2151,7 +1411,7 @@ export component AppWindow inherits Window {
                         width: parent.width;
                         height: parent.height;
                         PageHeader {
-                            title: Labels.room(root.room-id, root.room-title);
+                            title: Labels.room(root.room-title);
                             note: Labels.here(root.room-me, root.room-people, root.room-people-n);
                             back: root.narrow ? @tr("All rooms") : "";
                             can-refresh: true;
@@ -2248,28 +1508,24 @@ export component AppWindow inherits Window {
                             back: root.narrow ? root.back-name : "";
                             go-back => { root.go-back(); }
                         }
-                        PeopleContent {
+                        PeoplePage {
                             vertical-stretch: 1;
                             narrow: root.narrow;
                             busy: root.busy;
-                            live-active: root.live-active;
-                            live-paused: root.live-paused;
-                            poll-interval-s: root.poll-interval-s;
-                            poll-count: root.poll-count;
-                            last-latency-ms: root.last-latency-ms;
-                            last-updated-s: root.last-updated-s;
                             presence-note: root.presence-note;
-                            people: root.people;
-                            scanners: root.scanners;
+                            people: root.people-around;
+                            quiet: root.people-quiet;
                             troubles: root.scanner-troubles;
                             changes: root.changes;
-                            set-poll-interval(s) => { root.set-poll-interval(s); }
-                            toggle-pause => { root.live-paused = !root.live-paused; }
-                            poll-now => { root.poll-presence-now(); }
                             dismiss-scanner(room) => { root.dismiss-scanner(room); }
                             here(beacon, room) => { root.set-presence-room(beacon, room); }
                             forget(beacon) => { root.forget-person(beacon); }
                             rename(beacon, name) => { root.rename-person(beacon, name); }
+                            typed => { keys.focus(); }
+                            open-tracking => {
+                                root.open-page(Page.tracking);
+                                root.back-to = Page.people;
+                            }
                         }
                     }
 
@@ -2286,7 +1542,6 @@ export component AppWindow inherits Window {
                         }
                         AutomationsView {
                             vertical-stretch: 1;
-                            narrow: root.narrow;
                             busy: root.busy;
                             note: root.automations-note;
                             ha-configured: root.automations-ha-configured;
@@ -2297,11 +1552,14 @@ export component AppWindow inherits Window {
                             off-after: root.off-after;
                             set-room-rule(rule, room, on) => { root.set-room-rule(rule, room, on); }
                             set-off-after(rule, m) => { root.set-off-after(rule, m); }
-                            open-new(t) => { root.open-new-automation(t); }
+                            open-new => { root.open-new-automation("blank"); }
                             edit-item(id) => { root.open-edit-automation(id); }
                             remove-item(id) => { root.delete-automation(id); }
                             toggle-item(id, on) => { root.toggle-automation(id, on); }
                             run-item(id) => { root.run-automation(id); }
+                            routines: root.routines;
+                            action(id, entity, name, value) => { root.device-action(id, entity, name, value); }
+                            menu(id) => { root.open-menu(id); }
                         }
                     }
 
@@ -2373,6 +1631,8 @@ export component AppWindow inherits Window {
                             token <=> root.token;
                             busy: root.busy;
                             save(u, t) => { root.save-settings(u, t); }
+                            server-trouble: root.error-code == "no_server" || root.error-code == "unauthorized" || root.error-code == "network";
+                            typed => { keys.focus(); }
                             answers-reset <=> root.answers-reset;
                             reset-answers => { root.reset-answers(); }
                             person-name <=> root.person-name;
@@ -2411,7 +1671,7 @@ export component AppWindow inherits Window {
                             back: root.back-name;
                             go-back => { root.go-back(); }
                         }
-                        DebugPanel {
+                        TrackingPage {
                             vertical-stretch: 1;
                             // Two columns need more than what the sidebar leaves.
                             narrow: root.width < 1120px;

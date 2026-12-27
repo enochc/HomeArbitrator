@@ -218,6 +218,8 @@ pub fn home() -> Home {
             ),
             device(10, "Side Door", Some(4), "lock", vec![entity("lock.side", &["lock", "unlock"], "locked", json!({}))]),
             device(11, "Backyard Motion", None, "binary_sensor", vec![entity("binary_sensor.yard", &[], "off", json!({}))]),
+            // In no room: listed on the Automations page.
+            device(18, "Good Night", None, "script", vec![entity("script.good_night", &["turn_on"], "off", json!({}))]),
             // Home Assistant automations: rules, not devices.
             device(14, "Arriving home", None, "automation", vec![entity("automation.arriving_home", AUTOMATION, "on", json!({}))]),
             device(15, "Leaving home", None, "automation", vec![entity("automation.leaving_home", AUTOMATION, "off", json!({}))]),

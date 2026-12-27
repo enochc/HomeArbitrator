@@ -292,7 +292,7 @@ export component ListCard inherits Rectangle {
     }
 }
 
-component ListCaption inherits Text {
+export component ListCaption inherits Text {
     color: Theme.muted;
     font-size: 14px;
     font-weight: 600;
@@ -399,9 +399,13 @@ export component ScannerWarning inherits HorizontalLayout {
     }
 }
 
+// One line of a ListCard. It leads to a page, or opens what is under it.
 export component ListRow inherits Rectangle {
     in property <string> icon;
     in property <string> title;
+    // It opens what is under it, and whether that shows.
+    in property <bool> folds;
+    in property <bool> open;
     in property <string> note;
     // The note is about something worth filling in.
     in property <bool> attention;
@@ -412,7 +416,10 @@ export component ListRow inherits Rectangle {
     accessible-role: button;
     accessible-label: root.title;
     accessible-description: root.note;
+    accessible-expandable: root.folds;
+    accessible-expanded: root.open;
     accessible-action-default => { root.clicked(); }
+    accessible-action-expand => { root.clicked(); }
     height: 64px;
     border-radius: Theme.radius - 1px;
     background: touch.pressed || touch.has-hover ? Theme.surface-hover.with-alpha(0.6) : transparent;
@@ -425,7 +432,7 @@ export component ListRow inherits Rectangle {
         padding-left: 16px;
         padding-right: 12px;
         spacing: 14px;
-        VerticalLayout {
+        if root.icon != "": VerticalLayout {
             alignment: center;
             VectorIcon {
                 commands: root.icon;
@@ -444,7 +451,7 @@ export component ListRow inherits Rectangle {
                 font-weight: 600;
                 overflow: elide;
             }
-            Text {
+            if root.note != "": Text {
                 text: root.note;
                 color: root.attention ? Theme.active : Theme.muted;
                 font-size: 14px;
@@ -469,7 +476,7 @@ export component ListRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             VectorIcon {
-                commands: Icons.chevron-right;
+                commands: root.folds && root.open ? Icons.chevron-down : Icons.chevron-right;
                 tint: Theme.muted;
                 icon-size: 20px;
             }

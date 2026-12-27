@@ -185,7 +185,7 @@ export struct DebugEventItem {
     detail: string,
 }
 
-// One tracked phone on the People page.
+// One tracked phone, on the People and Room tracking pages.
 export struct PersonItem {
     // The person's name, or the phone's beacon id before it has one.
     name: string,
@@ -201,14 +201,16 @@ export struct PersonItem {
     // Seconds since any scanner heard the phone; -1 when none has.
     heard-s: int,
     scanners: [ScannerItem],
+    // The first letter of its name, "?" without one.
+    initial: string,
+    // The scanners' other rooms, to correct a wrong one with.
+    other-rooms: [string],
 }
 
 export struct FloorItem {
     // 0 for rooms on no floor.
     id: int,
     name: string,
-    // Scripts and scenes in no room, listed after the rooms.
-    routines: bool,
     rooms: [RoomItem],
 }
 
@@ -255,16 +257,11 @@ export struct HouseItem {
 }
 
 export global Labels {
-    // Room and floor names the server leaves empty. Negative room ids are
-    // the routine lists (view.rs AUTOMATIONS, SCRIPTS, SCENES).
-    public pure function room(id: int, name: string) -> string {
-        if id == -1 { return @tr("Automations"); }
-        if id == -2 { return @tr("Scripts"); }
-        if id == -3 { return @tr("Scenes"); }
+    // Room and floor names the server leaves empty.
+    public pure function room(name: string) -> string {
         return name == "" ? @tr("No room") : name;
     }
     public pure function floor(f: FloorItem) -> string {
-        if f.routines { return @tr("Routines"); }
         return f.name == "" ? @tr("Other rooms") : f.name;
     }
 
@@ -297,6 +294,12 @@ export global Labels {
         if s < 3600 { return @tr("{} min ago", Math.floor(s / 60)); }
         if s < 172800 { return @tr("{} h ago", Math.floor(s / 3600)); }
         return @tr("{} days ago", Math.floor(s / 86400));
+    }
+
+    // When a scanner last heard a phone, at a glance.
+    public pure function heard(s: int) -> string {
+        if s < 0 { return @tr("Not heard since the server started"); }
+        return s < 60 ? @tr("Just now") : ago(s);
     }
 
     // The same without "ago", for a narrow column: "12 s", "56 min", "3 h".
@@ -1762,7 +1765,7 @@ export component RoomLine inherits Rectangle {
     // The room's main light switch, right in the list.
     callback light-clicked();
     accessible-role: button;
-    accessible-label: Labels.room(room.id, room.name);
+    accessible-label: Labels.room(room.name);
     accessible-action-default => { root.clicked(); }
 
     height: root.tight ? 42px : 58px;
@@ -1782,7 +1785,7 @@ export component RoomLine inherits Rectangle {
         padding-right: root.tight ? 10px : 12px;
         spacing: root.tight ? 8px : 12px;
         Text {
-            text: Labels.room(room.id, room.name);
+            text: Labels.room(room.name);
             color: root.selected || !root.tight ? Theme.text : Theme.text-secondary;
             font-size: root.tight ? 14px : 16px;
             font-weight: root.selected ? 700 : 500;
@@ -1850,256 +1853,6 @@ export component RoomLine inherits Rectangle {
                 tint: Theme.muted;
                 icon-size: 20px;
             }
-        }
-    }
-}
-
-// How loud one scanner hears a phone, and how far it is ahead of the others.
-component ScannerSignal inherits HorizontalLayout {
-    in property <ScannerItem> sc;
-    spacing: 6px;
-    alignment: start;
-    VerticalLayout {
-        alignment: center;
-        SignalBar {
-            strength: sc.strength;
-            fresh: sc.fresh;
-            winner: sc.winner;
-        }
-    }
-    Text {
-        text: sc.rssi-text != "" ? sc.rssi-text : @tr("{} dBm", sc.rssi);
-        color: sc.fresh ? Theme.text-secondary : Theme.muted;
-        font-size: 13px;
-        width: 72px;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-    }
-    if sc.delta-text != "": Text {
-        text: sc.delta-text;
-        color: Theme.ok;
-        font-size: 12px;
-        font-weight: 600;
-        vertical-alignment: center;
-    }
-}
-
-// One person on the People page: where they are, when a scanner last heard
-// them, and every scanner's reading, so a quiet scanner stands out.
-export component PersonCard inherits Rectangle {
-    in property <PersonItem> person;
-    // On a phone a scanner's name gets a line of its own.
-    in property <bool> narrow;
-    in property <bool> busy;
-    // "This person is in this room": fixes a wrong room or floor by hand.
-    callback here(string, string);
-    // Drop a phone that is no longer around, such as one from an old install.
-    callback forget(string);
-    // Give the phone a name by hand; "" hands naming back to the phone.
-    callback rename(string, string);
-    // Remove was pressed once; the card asks before it removes the phone.
-    property <bool> confirming;
-    property <bool> renaming;
-    // Unheard for 10 minutes, never, or no scanner readings: likely an old
-    // install or phantom entry. Always offer Remove (with confirmation) so a
-    // suspected phantom can be dropped to see if a live beacon recreates it.
-    property <bool> stale: person.beacon != "" && (person.heard-s < 0 || person.heard-s >= 600 || person.scanners.length == 0);
-    background: Theme.surface-alt;
-    border-radius: 12px;
-    border-width: 1px;
-    border-color: Theme.border-subtle;
-    height: card.preferred-height;
-    card := VerticalLayout {
-        padding: 12px;
-        spacing: 6px;
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: person.named ? person.name : @tr("Phone {}", person.beacon);
-                color: Theme.text;
-                font-size: 16px;
-                font-weight: 600;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            if person.named && person.beacon != "": Text {
-                text: person.beacon;
-                color: Theme.muted;
-                font-size: 12px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            Rectangle {
-                height: 24px;
-                horizontal-stretch: 0;
-                min-width: room-pill-txt.preferred-width + 20px;
-                max-width: self.min-width;
-                border-radius: 12px;
-                background: person.room != "" ? Theme.accent.with-alpha(0.16) : Theme.surface;
-                border-width: 1px;
-                border-color: person.room != "" ? Theme.accent.with-alpha(0.35) : Theme.border;
-                room-pill-txt := Text {
-                    text: person.room != "" ? person.room : @tr("Not in a room");
-                    color: person.room != "" ? Theme.accent : Theme.muted;
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-        }
-        // An older server may send names and rooms only, with no beacon.
-        if person.beacon != "" && !root.confirming && !root.renaming: HorizontalLayout {
-            spacing: 6px;
-            Text {
-                text: person.heard-s < 0 ? @tr("Not heard since the server started") : @tr("Last seen {}", Labels.ago(person.heard-s));
-                color: Theme.muted;
-                font-size: 13px;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-                wrap: word-wrap;
-            }
-            ActionButton {
-                text: @tr("Rename");
-                compact: true;
-                enabled: !root.busy;
-                clicked => { root.renaming = true; }
-            }
-            if person.beacon != "": ActionButton {
-                text: @tr("Remove");
-                variant: root.stale ? "danger" : "ghost";
-                compact: true;
-                enabled: !root.busy;
-                clicked => { root.confirming = true; }
-            }
-        }
-        if root.renaming: VerticalLayout {
-            spacing: 6px;
-            HorizontalLayout {
-                spacing: 6px;
-                name-edit := LineEdit {
-                    text: person.named ? person.name : "";
-                    placeholder-text: @tr("Name");
-                    horizontal-stretch: 1;
-                    accepted(text) => {
-                        root.renaming = false;
-                        root.rename(person.beacon, text);
-                    }
-                }
-                ActionButton {
-                    text: @tr("Save");
-                    variant: "primary";
-                    compact: true;
-                    enabled: !root.busy;
-                    clicked => {
-                        root.renaming = false;
-                        root.rename(person.beacon, name-edit.text);
-                    }
-                }
-                ActionButton {
-                    text: @tr("Cancel");
-                    compact: true;
-                    clicked => { root.renaming = false; }
-                }
-            }
-            Text {
-                text: @tr("This name stays even when the phone sends its own. Save it empty to use the phone's name again.");
-                color: Theme.muted;
-                font-size: 13px;
-                wrap: word-wrap;
-            }
-        }
-        if root.confirming: VerticalLayout {
-            spacing: 8px;
-            Text {
-                text: @tr("Remove this phone from the list? If it is still around, it comes back the next time a scanner hears it.");
-                color: Theme.text-secondary;
-                font-size: 13px;
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: end;
-                ActionButton {
-                    text: @tr("Remove");
-                    variant: "danger";
-                    compact: true;
-                    enabled: !root.busy;
-                    clicked => {
-                        root.confirming = false;
-                        root.forget(person.beacon);
-                    }
-                }
-                ActionButton {
-                    text: @tr("Cancel");
-                    compact: true;
-                    clicked => { root.confirming = false; }
-                }
-            }
-        }
-        if person.margin-text != "": Text {
-            text: person.margin-text;
-            color: person.flapping-risk ? Theme.active : Theme.muted;
-            font-size: 13px;
-            wrap: word-wrap;
-        }
-        if person.room != "" && !person.known-room: Text {
-            text: @tr("No room in the app is called “{}”. Rename the scanner's room or the app's room so they match.", person.room);
-            color: Theme.active;
-            font-size: 13px;
-            wrap: word-wrap;
-        }
-        if person.scanners.length > 0: Rectangle {
-            height: 1px;
-            background: Theme.border-subtle;
-        }
-        for sc in person.scanners: HorizontalLayout {
-            spacing: 6px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 1px;
-                Text {
-                    text: sc.room;
-                    color: sc.fresh ? Theme.text : Theme.muted;
-                    font-size: 13px;
-                    overflow: elide;
-                }
-                if root.narrow: ScannerSignal { sc: sc; }
-            }
-            if !root.narrow: ScannerSignal {
-                sc: sc;
-                horizontal-stretch: 0;
-            }
-            Text {
-                width: 54px;
-                horizontal-stretch: 0;
-                horizontal-alignment: right;
-                text: Labels.age(sc.age-s);
-                color: sc.age-s <= 10 ? Theme.ok : sc.fresh ? Theme.accent : Theme.muted;
-                font-size: 13px;
-                vertical-alignment: center;
-            }
-            if person.beacon != "": Rectangle {
-                width: 58px;
-                height: 34px;
-                horizontal-stretch: 0;
-                if !sc.winner: ActionButton {
-                    width: parent.width;
-                    min-width: parent.width;
-                    max-width: parent.width;
-                    text: @tr("Here");
-                    compact: true;
-                    enabled: !root.busy;
-                    clicked => { root.here(person.beacon, sc.room); }
-                }
-            }
-        }
-        if person.scanners.length == 0 && person.heard-s >= 0: Text {
-            text: @tr("No scanner readings yet.");
-            color: Theme.muted;
-            font-size: 13px;
         }
     }
 }

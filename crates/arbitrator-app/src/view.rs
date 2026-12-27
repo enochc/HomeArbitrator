@@ -17,34 +17,30 @@ pub const NO_ROOM: i64 = 0;
 /// Home Assistant automations, wherever they are. They are rules, not
 /// devices, so they get their own list rather than a room.
 pub const AUTOMATIONS: i64 = -1;
-/// Scripts that are in no room.
-pub const SCRIPTS: i64 = -2;
-/// Scenes that are in no room.
-pub const SCENES: i64 = -3;
+/// Scripts and scenes that are in no room, on the Automations page too.
+pub const ROUTINES: i64 = -2;
 
-/// The room id a device is listed under: its room, or one of the routine
-/// lists ([`AUTOMATIONS`], [`SCRIPTS`], [`SCENES`]), or [`NO_ROOM`]. A scene
-/// or script placed in a room ("Movie Time") stays in that room.
+/// The room id a device is listed under: its room, or [`AUTOMATIONS`],
+/// [`ROUTINES`] or [`NO_ROOM`]. A scene or script placed in a room ("Movie
+/// Time") stays in that room.
 pub fn group(d: &Device) -> i64 {
     match (d.kind.as_str(), d.room_id) {
         ("automation", _) => AUTOMATIONS,
         (_, Some(room)) => room,
-        ("script", None) => SCRIPTS,
-        ("scene", None) => SCENES,
+        ("script" | "scene", None) => ROUTINES,
         (_, None) => NO_ROOM,
     }
 }
 
-/// A routine list rather than a room: nothing to rename or merge.
+/// On the Automations page rather than in a room.
 pub fn is_routines(room: i64) -> bool {
-    matches!(room, AUTOMATIONS | SCRIPTS | SCENES)
+    matches!(room, AUTOMATIONS | ROUTINES)
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoomView {
     pub id: i64,
-    /// Empty for [`NO_ROOM`] and the routine lists; the UI shows a
-    /// translated label for those.
+    /// Empty for [`NO_ROOM`]; the UI shows a translated label for it.
     pub name: String,
     pub devices: usize,
     /// Devices that are on, open or unlocked.
@@ -53,12 +49,10 @@ pub struct RoomView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloorView {
-    /// `None` for rooms on no floor and for routines.
+    /// `None` for rooms on no floor.
     pub id: Option<i64>,
-    /// Empty for rooms on no floor and for routines.
+    /// Empty for rooms on no floor.
     pub name: String,
-    /// Scripts and scenes in no room, last of all.
-    pub routines: bool,
     pub rooms: Vec<RoomView>,
 }
 
@@ -334,8 +328,8 @@ fn is_active(d: &Device) -> bool {
 
 /// Rooms of one house grouped by floor, top floor first (highest level, as
 /// people picture a house; floors with no level after, in the server's
-/// order). Rooms on no floor come after, then devices with no room, then
-/// automations, scripts and scenes in a section of their own.
+/// order). Rooms on no floor come after, then devices with no room.
+/// Automations, and scripts and scenes in no room, have a page of their own.
 pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
     let mut counts: HashMap<i64, (usize, usize)> = HashMap::new();
     for d in visible(home) {
@@ -364,24 +358,17 @@ pub fn floors(home: &Home, house: i64) -> Vec<FloorView> {
     house_floors.sort_by_key(|f| (f.level.is_none(), std::cmp::Reverse(f.level.unwrap_or(0))));
     let mut out: Vec<FloorView> = house_floors
         .into_iter()
-        .map(|f| FloorView { id: Some(f.id), name: f.name.clone(), routines: false, rooms: rooms_on(Some(f.id)) })
+        .map(|f| FloorView { id: Some(f.id), name: f.name.clone(), rooms: rooms_on(Some(f.id)) })
         .filter(|f| !f.rooms.is_empty())
         .collect();
     let mut loose = rooms_on(None);
     // Devices with no room belong to no house yet; show them with the first.
     let first_house = home.houses.first().map(|h| h.id).unwrap_or(1);
-    let has = |id: i64| house == first_house && counts.get(&id).is_some_and(|c| c.0 > 0);
-    if has(NO_ROOM) {
+    if house == first_house && counts.get(&NO_ROOM).is_some_and(|c| c.0 > 0) {
         loose.push(room_view(NO_ROOM, ""));
     }
     if !loose.is_empty() {
-        out.push(FloorView { id: None, name: String::new(), routines: false, rooms: loose });
-    }
-    // Scripts and scenes in no room aren't tied to a house either; listed
-    // with the first. Automations have a page of their own.
-    let routines: Vec<RoomView> = [SCRIPTS, SCENES].into_iter().filter(|id| has(*id)).map(|id| room_view(id, "")).collect();
-    if !routines.is_empty() {
-        out.push(FloorView { id: None, name: String::new(), routines: true, rooms: routines });
+        out.push(FloorView { id: None, name: String::new(), rooms: loose });
     }
     out
 }
@@ -1208,6 +1195,22 @@ pub fn people_list(presence: &Presence) -> Vec<&PersonPresence> {
     out
 }
 
+/// In no room and not heard for a day, or not since the server started: likely
+/// an old install, so the People page keeps it out of the way.
+pub fn quiet(p: &PersonPresence) -> bool {
+    p.room.as_deref().is_none_or(str::is_empty) && p.last_heard_s.is_none_or(|s| s >= 86_400)
+}
+
+/// The rooms with a scanner that `p` isn't in, to correct a wrong one with, in
+/// the scanners' words.
+pub fn other_rooms<'a>(home: Option<&Home>, presence: &'a Presence, p: &PersonPresence) -> Vec<&'a str> {
+    scanner_order(home, &presence.scanners, |s| &s.room)
+        .into_iter()
+        .map(|s| s.room.as_str())
+        .filter(|room| !p.room.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(room)))
+        .collect()
+}
+
 // ---------- Automations wizard & card summary helpers ----------
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1647,7 +1650,7 @@ mod tests {
     #[test]
     fn automations_are_in_no_room() {
         let h = home();
-        assert!(floors(&h, 1).iter().all(|f| !f.routines && f.rooms.iter().all(|r| r.id != AUTOMATIONS)), "they have their own page");
+        assert!(floors(&h, 1).iter().all(|f| f.rooms.iter().all(|r| r.id != AUTOMATIONS)), "they have their own page");
         assert_eq!(automation_counts(&h), (1, 1));
         assert!(tiles(&h, NO_ROOM).iter().all(|t| t.kind != "automation"), "not in No room any more");
         let autos = tiles(&h, AUTOMATIONS);
@@ -1945,6 +1948,24 @@ mod tests {
         assert!(light(&home, 3, None).unavailable);
         assert_eq!(room_light(&home, 4, |_| None), None, "a room without lights");
         assert_eq!((room_of_light(&home, 13), room_of_light(&home, 2)), (Some(3), None));
+    }
+
+    #[test]
+    fn only_a_phone_long_gone_is_quiet() {
+        let phone = |room: Option<&str>, last_heard_s| PersonPresence { room: room.map(str::to_string), last_heard_s, ..Default::default() };
+        assert!(quiet(&phone(None, None)) && quiet(&phone(Some(""), Some(90_000))));
+        assert!(!quiet(&phone(None, Some(3_600))), "it may be out for the day");
+        assert!(!quiet(&phone(Some("Kitchen"), Some(90_000))), "still counted in a room");
+    }
+
+    #[test]
+    fn the_other_rooms_are_the_ones_with_a_scanner() {
+        let presence = crate::sample::presence();
+        let at = |room: Option<&str>| {
+            let p = PersonPresence { room: room.map(str::to_string), ..Default::default() };
+            other_rooms(Some(&home()), &presence, &p).len()
+        };
+        assert_eq!((at(None), at(Some("living room")), at(Some("Garage"))), (4, 3, 4));
     }
 
     #[test]
