@@ -12,6 +12,7 @@ Usage: ./flash.sh [options]
 
   ./flash.sh                               flash, then show the serial log
   ./flash.sh --port /dev/cu.usbmodem1101   pick the board when several are plugged in
+  ROOM="Family Room" ./flash.sh            starting room for this board
   RSSI_OFFSET=5 ./flash.sh                 this board reads 5 dB weak
 
 Options:
@@ -29,8 +30,8 @@ Settings, one KEY=value per line in nanoc6.env (copy nanoc6.env.example):
   ROOM              optional   room a board starts with, e.g. Family Room
   RSSI_OFFSET       optional   dB added to each reading, -40 to 40, default 0
 
-A setting can also go in front of the command, as with RSSI_OFFSET above, but a
-line for it in nanoc6.env wins, even an empty one.
+Any setting can also go in front of the command, as with ROOM above. It then
+wins over nanoc6.env for that run. ROOM= ./flash.sh builds with no room.
 
 These are starting values. A setting saved on the board, including its room,
 wins and survives flashing. To change a running board over Wi-Fi:

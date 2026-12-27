@@ -37,10 +37,7 @@ for kv in "$@"; do
   body+="$kv"$'\n'
 done
 
-given="${MH_VOICE_TOKEN:-}"
 . ./lib.sh
-# A token given on the command line wins over nanoc6.env's.
-[ -n "$given" ] && MH_VOICE_TOKEN="$given"
 load_token
 
 curl -sS --fail-with-body --max-time 10 -X PUT \

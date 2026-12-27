@@ -4,9 +4,12 @@
 # Read KEY=value lines as plain text instead of running the file as a script, so
 # a value with spaces works with or without quotes (ROOM=Family Room) and
 # characters such as $ stay as typed. Values are exported, as cargo needs them.
+# A value given on the command (ROOM=Office ./flash.sh) wins over the file's.
 load_env() {
-  local line key value n=0
+  local line key value from_command n=0
   local dq='^"([^"]*)"[[:space:]]*(#.*)?$' sq="^'([^']*)'[[:space:]]*(#.*)?\$"
+  # Names already in the environment, before the file adds its own.
+  from_command=" $(compgen -e | tr '\n' ' ')"
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     line="${line%$'\r'}"
@@ -18,6 +21,7 @@ load_env() {
     fi
     key="${BASH_REMATCH[2]}"
     value="${BASH_REMATCH[3]}"
+    [[ "$from_command" == *" $key "* ]] && continue
     if [[ "$value" =~ $dq ]] || [[ "$value" =~ $sq ]]; then
       value="${BASH_REMATCH[1]}"
     else
