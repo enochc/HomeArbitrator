@@ -6,6 +6,8 @@ pub mod beacon;
 pub mod http;
 #[path = "../src/logbuf.rs"]
 pub mod logbuf;
+#[path = "../src/recovery.rs"]
+pub mod recovery;
 #[path = "../src/room.rs"]
 pub mod room;
 #[path = "../src/settings.rs"]
@@ -244,5 +246,75 @@ mod logbuf_tests {
         assert_eq!(text(&r), "second\nthird\n");
         r.push(b"a very long line that is longer than the ring\n");
         assert_eq!(text(&r).len(), 0, "a single cut line shows nothing rather than half a line");
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::recovery::*;
+
+    /// Reports go unanswered every 4 s from `from` until a step other than
+    /// waiting comes up. Returns when, and which.
+    fn fail_from(r: &mut Recovery, from: u32) -> (u32, Step) {
+        (from..from + 30_000)
+            .step_by(4)
+            .map(|t| (t, r.unanswered(t)))
+            .find(|(_, step)| *step != Step::Wait)
+            .expect("never did anything")
+    }
+
+    #[test]
+    fn reconnects_then_restarts_when_nothing_answers() {
+        let mut r = Recovery::new();
+        r.answered();
+        assert_eq!(fail_from(&mut r, 50_000), (50_120, Step::Reconnect));
+        assert_eq!(fail_from(&mut r, 50_124), (50_300, Step::Restart));
+    }
+
+    #[test]
+    fn a_long_outage_means_one_reconnect_and_one_restart_in_six_hours() {
+        let mut r = Recovery::new();
+        assert_eq!(fail_from(&mut r, 20), (140, Step::Reconnect));
+        assert_eq!(fail_from(&mut r, 144), (21_600, Step::Restart));
+    }
+
+    #[test]
+    fn a_connection_that_comes_and_goes_is_not_reconnected_all_day() {
+        let mut r = Recovery::new();
+        let (mut reconnects, mut restarts) = (0, 0);
+        // Six hours of 10 minutes without answers, then one that gets through.
+        for t in (0..21_600).step_by(4) {
+            if t % 600 == 0 {
+                r.answered();
+                continue;
+            }
+            match r.unanswered(t) {
+                Step::Wait => {}
+                Step::Reconnect => reconnects += 1,
+                Step::Restart => restarts += 1,
+            }
+        }
+        assert!(reconnects <= 6, "{reconnects} reconnects in 6 hours");
+        assert_eq!(restarts, 0);
+    }
+
+    #[test]
+    fn an_answer_starts_the_count_again() {
+        let mut r = Recovery::new();
+        for t in (0..3_000).step_by(4) {
+            // Nine lost for each one that gets through.
+            if t % 40 == 0 { r.answered() } else { assert_eq!(r.unanswered(t), Step::Wait) }
+        }
+        r.answered();
+        assert_eq!(fail_from(&mut r, 3_000), (3_120, Step::Reconnect));
+    }
+
+    #[test]
+    fn a_few_lost_reports_far_apart_do_nothing() {
+        let mut r = Recovery::new();
+        r.answered();
+        for hour in 0..9 {
+            assert_eq!(r.unanswered(hour * 3_600), Step::Wait);
+        }
     }
 }

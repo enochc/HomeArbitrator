@@ -14,6 +14,7 @@
 mod beacon;
 mod http;
 mod logbuf;
+mod recovery;
 mod room;
 mod settings;
 
@@ -25,7 +26,10 @@ use beacon::{BeaconId, Tracker};
 use bt_hci::controller::ExternalController;
 use critical_section::Mutex;
 use embassy_executor::Spawner;
-use embassy_futures::join::join;
+use embassy_futures::{
+    join::join,
+    select::{Either, select},
+};
 use embassy_net::{
     Runner, Stack, StackResources,
     dns::DnsSocket,
@@ -51,6 +55,7 @@ use esp_radio::{
     wifi::{AuthenticationMethodConfig, Config, ControllerConfig, Interface, PowerSaveMode, WifiController, sta::StationConfig},
 };
 use log::{info, warn};
+use recovery::{Recovery, Step};
 use room::RoomName;
 use settings::{ServerLed, Settings};
 use reqwless::{
@@ -188,6 +193,8 @@ static LAST_FAIL_SECS: AtomicU32 = AtomicU32::new(0);
 static LAST_FAIL_STATUS: AtomicU32 = AtomicU32::new(0);
 /// Wi-Fi is associated (set by `wifi_task`), for the no-IP heartbeat and BLE scan gating.
 static WIFI_UP: AtomicBool = AtomicBool::new(false);
+/// Asks `wifi_task` to drop the connection and join again (see `recovery.rs`).
+static WIFI_RECONNECT: AtomicBool = AtomicBool::new(false);
 /// Give up on one Wi-Fi connect attempt after this long and try again.
 const WIFI_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// With no IP address for this long, restart rather than sit silent.
@@ -361,6 +368,7 @@ async fn report_loop(
     let mut last_summary = Instant::now();
     let mut last_err_log: Option<Instant> = None;
     let mut server_led = ServerLed::Unheard;
+    let mut recovery = Recovery::new();
 
     loop {
         Timer::after(Duration::from_secs(1)).await;
@@ -413,6 +421,26 @@ async fn report_loop(
             post_ms_total += took;
             post_ms_max = post_ms_max.max(took);
             led.set_low();
+            let step = match &result {
+                Ok(_) | Err(PostError::Status(_)) => {
+                    recovery.answered();
+                    Step::Wait
+                }
+                Err(PostError::Body) => Step::Wait,
+                Err(PostError::Http(_) | PostError::Timeout) => recovery.unanswered(Instant::now().as_secs() as u32),
+            };
+            match step {
+                Step::Wait => {}
+                Step::Reconnect => {
+                    warn!("MeatHandler has not answered any report for minutes; reconnecting Wi-Fi");
+                    WIFI_RECONNECT.store(true, Ordering::Relaxed);
+                }
+                Step::Restart => {
+                    warn!("Still no answer from MeatHandler after reconnecting; restarting");
+                    Timer::after(Duration::from_millis(200)).await;
+                    esp_hal::system::software_reset();
+                }
+            }
             match result {
                 Ok(led_choice) => {
                     server_led = led_choice.unwrap_or(server_led);
@@ -904,9 +932,21 @@ async fn wifi_task(mut controller: WifiController<'static>, mut fallback: Option
                 failures = 0;
                 WIFI_UP.store(true, Ordering::Relaxed);
                 info!("Wi-Fi connected: {info:?}");
-                let why = controller.wait_for_disconnect_async().await.ok();
+                WIFI_RECONNECT.store(false, Ordering::Relaxed);
+                let asked = async {
+                    while !WIFI_RECONNECT.load(Ordering::Relaxed) {
+                        Timer::after(Duration::from_millis(500)).await;
+                    }
+                };
+                let ended = select(controller.wait_for_disconnect_async(), asked).await;
                 WIFI_UP.store(false, Ordering::Relaxed);
-                warn!("Wi-Fi disconnected: {why:?}");
+                match ended {
+                    Either::First(why) => warn!("Wi-Fi disconnected: {:?}", why.ok()),
+                    Either::Second(()) => {
+                        let _ = embassy_time::with_timeout(Duration::from_secs(5), controller.disconnect_async()).await;
+                        warn!("Wi-Fi dropped to join again");
+                    }
+                }
             }
             Err(None) => {
                 failures += 1;
