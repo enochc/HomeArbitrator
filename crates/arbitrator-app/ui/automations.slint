@@ -279,7 +279,9 @@ component AutomationCard inherits Rectangle {
 component RoomRuleCard inherits Rectangle {
     in property <RoomRuleGroup> group;
     in property <bool> busy;
+    in property <int> off-after; // minutes, -1 when the server has no such setting
     callback set(int, bool);
+    callback set-off-after(int);
 
     background: Theme.surface;
     border-radius: Theme.radius;
@@ -302,6 +304,32 @@ component RoomRuleCard inherits Rectangle {
             color: Theme.text-secondary;
             font-size: 13px;
             wrap: word-wrap;
+        }
+        if root.group.rule == "lights_follow" && root.off-after >= 0: VerticalLayout {
+            padding-top: 8px;
+            padding-bottom: 4px;
+            spacing: 6px;
+            Text {
+                text: root.off-after == 0 ? @tr("Wait to turn off: none")
+                    : @tr("Wait to turn off: {n} minute" | "Wait to turn off: {n} minutes" % root.off-after);
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+            }
+            Text {
+                text: @tr("How long lights stay on after the last person leaves any room. Coming back in time keeps them on.");
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            FlexboxLayout {
+                spacing: 6px;
+                for m in [0, 1, 2, 5, 10, 15, 30]: TemplateChip {
+                    label: m == 0 ? @tr("Right away") : @tr("{} min", m);
+                    active: root.off-after == m;
+                    clicked => { if !root.busy && root.off-after != m { root.set-off-after(m); } }
+                }
+            }
         }
         for r in root.group.rooms: HorizontalLayout {
             padding-top: 8px;
@@ -356,7 +384,9 @@ export component AutomationsView inherits ScrollView {
     in property <[AutomationCardItem]> ha-items;
     in property <[RoomRuleGroup]> room-rules;
 
+    in property <int> off-after: -1;
     callback set-room-rule(string, int, bool);
+    callback set-off-after(string, int);
     callback open-new(string);
     callback edit-item(string);
     callback remove-item(string);
@@ -463,7 +493,9 @@ export component AutomationsView inherits ScrollView {
             for g in root.room-rules: RoomRuleCard {
                 group: g;
                 busy: root.busy;
+                off-after: root.off-after;
                 set(room, on) => { root.set-room-rule(g.rule, room, on); }
+                set-off-after(m) => { root.set-off-after(g.rule, m); }
             }
         }
 

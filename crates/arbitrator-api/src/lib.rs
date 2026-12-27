@@ -714,6 +714,10 @@ pub struct AutomationsResponse {
     /// without them.
     #[serde(default)]
     pub room_rules: Vec<RoomRule>,
+    /// [`RuleOptions::off_after_min`] of `lights_follow`. `None` from a server
+    /// without it.
+    #[serde(default)]
+    pub off_after_min: Option<u32>,
 }
 
 /// The ready-made rules a room can have. The app words them.
@@ -751,6 +755,13 @@ pub struct RuleLight {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomRulePatch {
     pub enabled: bool,
+}
+
+/// `PUT /v1/rules/{rule}`: a ready-made rule's settings, for every room.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleOptions {
+    /// Minutes the lights stay on after the last person leaves. 0: off at once.
+    pub off_after_min: u32,
 }
 
 /// `POST /v1/automations/{id}/state`.

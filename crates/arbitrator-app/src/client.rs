@@ -7,7 +7,7 @@ use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
     ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Changes, Device,
     DevicePair, DevicePatch, Duplicate, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceMark, PresenceName,
-    PresenceRoom, PresenceUnmark, Room, RoomLightsReply, RoomPatch, RoomRulePatch, ScannerDismiss, ScannerLed,
+    PresenceRoom, PresenceUnmark, Room, RoomLightsReply, RoomPatch, RoomRulePatch, RuleOptions, ScannerDismiss, ScannerLed,
 };
 
 /// Why a request failed. `code` values are the server's machine codes
@@ -239,6 +239,12 @@ impl Client {
     /// `POST /v1/automations/{id}/state`: enable or disable an automation.
     pub fn set_automation_enabled(&self, id: &str, enabled: bool) -> Result<(), ClientError> {
         self.send("POST", &format!("/v1/automations/{id}/state"), &AutomationStatePatch { enabled })?;
+        Ok(())
+    }
+
+    /// `PUT /v1/rules/{rule}`: minutes the lights stay on after the last person leaves.
+    pub fn set_off_after(&self, rule: &str, minutes: u32) -> Result<(), ClientError> {
+        self.send("PUT", &format!("/v1/rules/{rule}"), &RuleOptions { off_after_min: minutes })?;
         Ok(())
     }
 

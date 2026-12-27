@@ -1765,7 +1765,9 @@ export component AppWindow inherits Window {
     callback delete-automation(string);
     callback toggle-automation(string, bool);
     callback run-automation(string);
+    in property <int> off-after: -1;
     callback set-room-rule(string, int, bool);
+    callback set-off-after(string, int);
     callback set-light-follows(int, bool);
 
     // Phones and narrow windows get one page at a time and three tabs; wider
@@ -2233,7 +2235,9 @@ export component AppWindow inherits Window {
                             legacy-items: root.legacy-automations;
                             ha-items: root.ha-automations;
                             room-rules: root.room-rules;
+                            off-after: root.off-after;
                             set-room-rule(rule, room, on) => { root.set-room-rule(rule, room, on); }
+                            set-off-after(rule, m) => { root.set-off-after(rule, m); }
                             open-new(t) => { root.open-new-automation(t); }
                             edit-item(id) => { root.open-edit-automation(id); }
                             remove-item(id) => { root.delete-automation(id); }

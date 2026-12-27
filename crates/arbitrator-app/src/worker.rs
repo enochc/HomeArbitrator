@@ -101,6 +101,8 @@ pub enum Command {
     DeleteAutomation { id: String },
     /// Enable or disable an automation in Home Assistant.
     SetAutomationEnabled { id: String, enabled: bool },
+    /// Minutes the lights stay on after the last person leaves, in every room.
+    SetOffAfter { rule: String, minutes: u32 },
     /// Switch a ready-made rule on or off in one room.
     SetRoomRule { room: i64, rule: String, enabled: bool },
     /// Put a light in or take it out of its room's lights.
@@ -433,6 +435,12 @@ impl Worker {
                         },
                         Command::SetAutomationEnabled { id, enabled } => match &client {
                             Some(c) => c.set_automation_enabled(&id, enabled).map(|_| {
+                                emit_automations(c, &emit);
+                            }),
+                            None => Err(no_server()),
+                        },
+                        Command::SetOffAfter { rule, minutes } => match &client {
+                            Some(c) => c.set_off_after(&rule, minutes).map(|_| {
                                 emit_automations(c, &emit);
                             }),
                             None => Err(no_server()),

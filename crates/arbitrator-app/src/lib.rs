@@ -537,6 +537,8 @@ impl Screen {
                 has_lights: r.has_lights,
             })),
         })));
+        let off_after = self.automations.as_ref().and_then(|a| a.off_after_min);
+        ui.set_off_after(off_after.map_or(-1, |m| m as i32));
         ui.set_automations_ha_configured(ha_configured);
         ui.set_automations_note(self.automations_note.as_str().into());
         ui.set_arbitrator_automations(model(arb.into_iter()));
@@ -1712,6 +1714,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.on_toggle_automation({
         let worker = worker.clone();
         move |id, enabled| worker.send(Command::SetAutomationEnabled { id: id.to_string(), enabled })
+    });
+    ui.on_set_off_after({
+        let worker = worker.clone();
+        move |rule, minutes| worker.send(Command::SetOffAfter { rule: rule.to_string(), minutes: minutes.max(0) as u32 })
     });
     ui.on_set_room_rule({
         let worker = worker.clone();

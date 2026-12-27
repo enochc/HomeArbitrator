@@ -369,6 +369,7 @@ pub fn automations() -> arbitrator_api::AutomationsResponse {
         ],
         presence_people: vec!["Alex".into(), "Sam".into()],
         ha_configured: true,
+        off_after_min: Some(5),
         room_rules: home()
             .rooms
             .iter()

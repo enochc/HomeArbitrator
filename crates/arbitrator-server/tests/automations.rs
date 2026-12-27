@@ -323,6 +323,42 @@ async fn a_ready_made_rule_is_switched_on_and_off_per_room() {
     assert_eq!(call(&r, &token, "PUT", "/v1/rooms/9/rules/lights_follow", json!({ "enabled": true })).await, StatusCode::NOT_FOUND);
 }
 
+/// One wait for the whole house: sent to every room where the rule is on.
+#[tokio::test(flavor = "multi_thread")]
+async fn lights_can_wait_before_they_go_off() {
+    const OPTIONS: &str = "/v1/rules/lights_follow";
+    let (r, app, ha, token) = setup();
+    add_devices(&app).await;
+    assert_eq!(automations(&r, &token).await["off_after_min"], 0);
+    assert_eq!(call(&r, &token, "PUT", LIGHTS, json!({ "enabled": true })).await, StatusCode::NO_CONTENT);
+    let at_once = ha.take(1).await.remove(0).1;
+    ha.states.lock().unwrap().push(json!({ "entity_id": "automation.loft_lights", "state": "on", "attributes": { "id": LIGHTS_ID } }));
+
+    assert_eq!(call(&r, &token, "PUT", OPTIONS, json!({ "off_after_min": 5 })).await, StatusCode::NO_CONTENT);
+    let (path, waits) = ha.take(1).await.remove(0);
+    assert_eq!(path, format!("{CONFIG}{LIGHTS_ID}"));
+    let choose = &waits["actions"][0]["choose"];
+    assert_eq!(choose[1]["sequence"][0], json!({ "delay": { "minutes": 5 } }));
+    assert_eq!(choose[1]["sequence"][1], at_once["actions"][0]["choose"][1]["sequence"][0], "then off as before");
+    assert_eq!(choose[0], at_once["actions"][0]["choose"][0], "on as before, with no wait");
+    assert_eq!(automations(&r, &token).await["off_after_min"], 5);
+
+    // A room switched on later gets it too.
+    assert_eq!(call(&r, &token, "PUT", "/v1/rooms/2/rules/lights_follow", json!({ "enabled": true })).await, StatusCode::NO_CONTENT);
+    let den = ha.take(1).await.remove(0).1;
+    assert_eq!(den["actions"][0]["choose"][1]["sequence"][0]["delay"]["minutes"], 5);
+    assert_eq!(call(&r, &token, "PUT", "/v1/rooms/2/rules/lights_follow", json!({ "enabled": false })).await, StatusCode::NO_CONTENT);
+    ha.take(1).await;
+
+    // Back to 0 is exactly the rule without a wait.
+    assert_eq!(call(&r, &token, "PUT", OPTIONS, json!({ "off_after_min": 0 })).await, StatusCode::NO_CONTENT);
+    assert_eq!(ha.take(1).await[0].1, at_once);
+
+    assert_eq!(call(&r, &token, "PUT", OPTIONS, json!({ "off_after_min": 241 })).await, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&r, &token, "PUT", OPTIONS, json!({ "off_after_min": -1 })).await, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&r, &token, "PUT", "/v1/rules/nope", json!({ "off_after_min": 5 })).await, StatusCode::NOT_FOUND);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_ready_made_rule_follows_its_room() {
     let (r, app, ha, token) = setup();

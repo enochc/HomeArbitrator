@@ -5,6 +5,19 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-26: Lights can wait before they go off
+
+Server first, then the apps. An older app ignores the new part.
+
+- "Lights follow people" turned a room's lights off the moment its last person
+  left, so stepping out and back made them flash. Automations now has "Wait to
+  turn off", one number of minutes for the whole house. Coming back in time
+  keeps the lights on. It starts at none, which is how it worked before.
+- The wait is a `delay` in each room's Home Assistant automation. `mode:
+  restart` ends it when someone comes in. Saving a new number sends the rule
+  again to the rooms where it is on, and that ends a wait already running there:
+  those lights stay on until someone next leaves the room.
+
 ## 2026-12-26: A warning when a room scanner misbehaves
 
 Server first, then the apps. An older app ignores the new part.
