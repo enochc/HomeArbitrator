@@ -20,7 +20,7 @@ Options:
   -h, --help, help, man   show this help; nothing is built or flashed
   --info                  show the firmware version and settings of the board on
                           USB, without building firmware or flashing; needs no nanoc6.env or Wi-Fi.
-                          Restarts the board twice; takes up to half a minute
+                          Restarts the board twice; takes up to a minute or so
   -p, --port <port>       USB port of the board (ls /dev/cu.usbmodem*)
   -B, --baud <rate>       flashing speed
   Other options go to espflash as they are: espflash flash --help
@@ -99,11 +99,14 @@ info() {
   rm -f "$tmp/flash"
 
   echo
-  echo "In use, from its startup log:"
+  echo "In use, from its startup log (waits up to a minute for Wi-Fi):"
   espflash monitor --non-interactive --chip esp32c6 "$@" </dev/null >"$tmp/log" 2>"$tmp/err" &
   pid=$!
-  for ((i = 0; i < 40; i++)); do
+  # A first Wi-Fi join can fail and take 20 seconds or more to come right.
+  for ((i = 0; i < 120; i++)); do
     grep -aq 'Got IP' "$tmp/log" && break
+    # Silent for 10 seconds: it isn't going to say anything.
+    [ "$i" -lt 20 ] || grep -aq 'nanoc6-ble starting' "$tmp/log" || break
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.5
   done
@@ -121,7 +124,9 @@ info() {
     echo
     echo "Every setting in use, over Wi-Fi: ./nanoc6-config.sh <address without the /24>"
   else
-    echo "  no Wi-Fi address within 20 seconds"
+    echo "  no address yet; the board keeps trying"
+    echo
+    echo "To keep watching: ./nanoc6-logs.sh (add -p <port> with several boards)"
   fi
 }
 
