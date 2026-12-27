@@ -51,9 +51,13 @@ fn firmware(app: &[u8], current: &str) -> String {
 }
 
 fn describe(rec: &[u8]) -> String {
-    // Current record, older room-only record, or erased flash.
+    // Current record, older room-only record, or erased flash. The firmware
+    // ignores anything else, and replaces it the first time a setting is saved.
     if !matches!(rec.get(..4), Some(b"HVS1" | b"HVR1" | [0xff, 0xff, 0xff, 0xff])) {
-        return "  not readable: this does not look like the scanner firmware's settings\n".into();
+        // ESP-IDF's own storage starts with a page state: active, full or freeing.
+        let idf = matches!(rec.get(..4), Some([0xfe | 0xfc | 0xf8, 0xff, 0xff, 0xff]));
+        let what = if idf { "left by other firmware, such as the factory's" } else { "it doesn't recognize" };
+        return format!("  nothing; the board uses its built-in values\n  (this area holds data {what}, which it ignores)\n");
     }
     let Settings { room, meathandler_url, token, rssi_offset, wifi_ssid, wifi_password, led } = settings::decode(rec);
     let hidden = |saved: bool| saved.then(|| "saved (hidden)".to_string());
@@ -120,8 +124,15 @@ mod tests {
     #[test]
     fn erased_and_foreign_flash() {
         assert_eq!(describe(&[0xff; 4096]).matches("not saved").count(), 7);
-        assert!(describe(&[0x42; 4096]).contains("not readable"));
-        assert!(describe(&[]).contains("not readable"));
+        let foreign = describe(&[0x42; 4096]);
+        assert!(foreign.contains("nothing;") && foreign.contains("doesn't recognize"));
+        let mut idf = [0xff; 4096];
+        idf[0] = 0xfe;
+        assert!(describe(&idf).contains("left by other firmware"));
+        // What --info says must match what the firmware does with such data.
+        assert_eq!(settings::decode(&idf), Settings::default());
+        assert_eq!(settings::decode(&[0x42; 4096]), Settings::default());
+        assert!(describe(&[]).contains("nothing;"));
     }
 
     #[test]
