@@ -440,27 +440,43 @@ pub struct FloorChoice {
     pub name: String,
     /// The floor the room is on now.
     pub current: bool,
-    /// The floor right above, whose stairs [height_m] measures. `None` on top.
-    pub above: Option<String>,
-    /// Metres up to the floor above, when measured or typed in.
-    pub height_m: Option<f64>,
 }
 
 /// Every floor of `room`'s house, top floor first (how people picture a
 /// house), marking the one the room is on. Empty when the room is unknown.
 pub fn floor_choices(home: &Home, room: i64) -> Vec<FloorChoice> {
     let Some(r) = home.rooms.iter().find(|r| r.id == room) else { return Vec::new() };
-    let order = floor_order(home, r.house_id);
+    floor_order(home, r.house_id)
+        .iter()
+        .rev()
+        .map(|f| FloorChoice { id: f.id, name: f.name.clone(), current: r.floor_id == Some(f.id) })
+        .collect()
+}
+
+/// One floor on the Floors and stairs page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FloorRow {
+    pub id: i64,
+    pub name: String,
+    /// The rooms on it, by name.
+    pub rooms: Vec<String>,
+    /// The floor right above, whose stairs `height_m` measures. `None` on top.
+    pub above: Option<String>,
+    /// Metres up to the floor above, when measured or typed in.
+    pub height_m: Option<f64>,
+}
+
+/// Every floor of a house, top floor first.
+pub fn floor_rows(home: &Home, house: i64) -> Vec<FloorRow> {
+    let order = floor_order(home, house);
     order
         .iter()
         .enumerate()
         .rev()
-        .map(|(i, f)| FloorChoice {
-            id: f.id,
-            name: f.name.clone(),
-            current: r.floor_id == Some(f.id),
-            above: order.get(i + 1).map(|a| a.name.clone()),
-            height_m: f.height_m,
+        .map(|(i, f)| {
+            let mut rooms: Vec<String> = home.rooms.iter().filter(|r| r.floor_id == Some(f.id)).map(|r| r.name.clone()).collect();
+            rooms.sort_by_key(|n| n.to_lowercase());
+            FloorRow { id: f.id, name: f.name.clone(), rooms, above: order.get(i + 1).map(|a| a.name.clone()), height_m: f.height_m }
         })
         .collect()
 }
@@ -492,7 +508,7 @@ fn floor_order(home: &Home, house: i64) -> Vec<&arbitrator_api::Floor> {
     floors
 }
 
-/// The level changes that put `floor` at row `row` of the room menu's list
+/// The level changes that put `floor` at row `row` of [`floor_rows`]
 /// (top floor first), as a drag and drop leaves it. Every floor of the house
 /// gets a distinct level, ground (0) being the lowest floor that was at 0 or
 /// above, so presence can tell up from down even when the source never said.
@@ -741,8 +757,8 @@ pub enum ControlKind {
     Believed { on: bool },
     /// White light from `warm` to `cool` kelvin (`set_color_temp`).
     Warmth { warm: i32, cool: i32 },
-    /// A hue (`set_color`).
-    Hue,
+    /// Any hue (`set_color`), and whites (`set_color_temp`) if it has them.
+    Color { whites: Option<(i32, i32)> },
 }
 
 fn text<'a>(e: &'a Entity, key: &str) -> Option<&'a str> {
@@ -910,14 +926,16 @@ fn light_rows(l: &Entity) -> Vec<ControlRow> {
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     let mut out = Vec::new();
-    if can("set_color_temp") && modes.iter().any(|m| matches!(*m, "color_temp" | "rgbww")) {
+    let whites = (can("set_color_temp") && modes.iter().any(|m| matches!(*m, "color_temp" | "rgbww"))).then(|| {
         let r = l.controls.ranges.get("set_color_temp");
         let warm = r.map(|r| r.min).or_else(|| num(l, "min_color_temp_kelvin")).unwrap_or(2700.0) as i32;
         let cool = r.map(|r| r.max).or_else(|| num(l, "max_color_temp_kelvin")).unwrap_or(6500.0) as i32;
-        out.push(row("set_color_temp", ControlKind::Warmth { warm: warm.min(cool), cool: cool.max(warm) }));
-    }
+        (warm.min(cool), cool.max(warm))
+    });
     if can("set_color") && modes.iter().any(|m| matches!(*m, "hs" | "xy" | "rgb" | "rgbw" | "rgbww")) {
-        out.push(row("set_color", ControlKind::Hue));
+        out.push(row("set_color", ControlKind::Color { whites }));
+    } else if let Some((warm, cool)) = whites {
+        out.push(row("set_color_temp", ControlKind::Warmth { warm, cool }));
     }
     if can("set_believed_on") {
         out.push(row("set_believed_on", ControlKind::Believed { on: l.state.as_ref().is_some_and(|s| s.value == "on") }));
@@ -1677,9 +1695,18 @@ mod tests {
         let names: Vec<&str> = c.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["Upstairs", "Main"]);
         assert!(c[0].current && !c[1].current);
-        assert_eq!((c[0].above.as_deref(), c[1].above.as_deref()), (None, Some("Upstairs")));
-        assert_eq!(c[1].height_m, Some(2.6));
         assert!(floor_choices(&h, 999).is_empty());
+    }
+
+    #[test]
+    fn floor_rows_have_their_rooms_and_stairs() {
+        let mut h = home();
+        h.floors.push(arbitrator_api::Floor { id: 9, house_id: 2, name: "Cabin".into(), level: Some(0), height_m: None });
+        let rows = floor_rows(&h, 1);
+        assert_eq!(rows.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Upstairs", "Main"], "the other house's stay out");
+        assert_eq!((rows[0].above.as_deref(), rows[1].above.as_deref()), (None, Some("Upstairs")));
+        assert_eq!((rows[0].height_m, rows[1].height_m), (None, Some(2.6)));
+        assert_eq!((rows[0].rooms.join(", "), rows[1].rooms.join(", ")), ("Bedroom".into(), "Kitchen, Living Room".into()));
     }
 
     #[test]
@@ -2165,6 +2192,23 @@ mod control_tests {
         let rows = controls(&dev(13));
         let fix = rows.iter().find(|r| r.action == "set_believed_on").unwrap();
         assert_eq!((fix.entity_id.as_str(), fix.part, &fix.kind), ("light.loft_fan_light", true, &ControlKind::Believed { on: true }));
+    }
+
+    #[test]
+    fn a_fan_lights_colors_and_whites_are_one_control() {
+        let mut fan = dev(13);
+        let modes = |d: &mut Device, m: &[&str]| {
+            let l = d.entities.iter_mut().find(|e| e.domain == "light").unwrap();
+            l.state.as_mut().unwrap().attributes.insert("supported_color_modes".into(), serde_json::json!(m));
+        };
+        let colors = |d: &Device| -> Vec<(String, ControlKind)> {
+            controls(d).into_iter().filter(|r| r.action.starts_with("set_color")).map(|r| (r.action, r.kind)).collect()
+        };
+        assert_eq!(colors(&fan), [("set_color_temp".to_string(), ControlKind::Warmth { warm: 2700, cool: 5000 })]);
+        modes(&mut fan, &["color_temp", "hs"]);
+        assert_eq!(colors(&fan), [("set_color".to_string(), ControlKind::Color { whites: Some((2700, 5000)) })]);
+        modes(&mut fan, &["hs"]);
+        assert_eq!(colors(&fan), [("set_color".to_string(), ControlKind::Color { whites: None })]);
     }
 
     #[test]

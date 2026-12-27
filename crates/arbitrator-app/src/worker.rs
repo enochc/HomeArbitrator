@@ -65,8 +65,8 @@ pub enum Command {
     PatchRoom { room: i64, patch: RoomPatch },
     /// Fold room `from` into room `into`, then reload.
     MergeRoom { into: i64, from: i64 },
-    /// Make a floor and put `room` on it, then reload.
-    AddFloor { name: String, house: i64, room: i64 },
+    /// Make a floor, put `room` on it if there is one, then reload.
+    AddFloor { name: String, house: i64, room: Option<i64> },
     /// Set several floors' levels (reordering), then reload.
     SetLevels(Vec<(i64, i64)>),
     /// Set (or with `None` forget) a floor's height to the next floor, then reload.
@@ -375,7 +375,8 @@ impl Worker {
                             Some(c) => c
                                 .add_floor(&FloorPatch { name: Some(Some(name)), house_id: Some(house), ..Default::default() })
                                 .and_then(|f| {
-                                    c.patch_room(room, &RoomPatch { floor_id: Some(Some(f.id)), ..Default::default() })
+                                    let Some(room) = room else { return Ok(()) };
+                                    c.patch_room(room, &RoomPatch { floor_id: Some(Some(f.id)), ..Default::default() }).map(|_| ())
                                 })
                                 .and_then(|_| load(Some(c), &live, &emit, &done.finished)),
                             None => Err(no_server()),

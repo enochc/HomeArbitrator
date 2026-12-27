@@ -112,7 +112,6 @@ export component EdgePanel inherits VerticalLayout {
     // The line was put somewhere: ask for the bars again.
     callback placed();
     callback save();
-    callback back();
 
     property <color> here-color: #3d6fa8;
     property <color> other-color: #a8702a;
@@ -128,12 +127,6 @@ export component EdgePanel inherits VerticalLayout {
     }
 
     spacing: 10px;
-    Text {
-        text: @tr("Room edge");
-        color: Theme.text;
-        font-size: 15px;
-        font-weight: 600;
-    }
     Text {
         text: @tr("Walk between the rooms, then drag the line to where one ends and the other begins.");
         color: Theme.muted;
@@ -336,33 +329,24 @@ export component EdgePanel inherits VerticalLayout {
         font-size: 12px;
         wrap: word-wrap;
     }
-    FlexboxLayout {
+    HorizontalLayout {
         spacing: 8px;
-        alignment: space-between;
+        alignment: end;
         ActionButton {
-            text: @tr("Back");
-            variant: "ghost";
+            text: @tr("Middle");
             compact: true;
-            clicked => { root.back(); }
+            enabled: root.db != 0;
+            clicked => {
+                root.put(0);
+                root.placed();
+            }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            ActionButton {
-                text: @tr("Middle");
-                compact: true;
-                enabled: root.db != 0;
-                clicked => {
-                    root.put(0);
-                    root.placed();
-                }
-            }
-            ActionButton {
-                text: @tr("Save edge");
-                variant: "primary";
-                compact: true;
-                enabled: !root.busy && root.db != root.edge.db;
-                clicked => { root.save(); }
-            }
+        ActionButton {
+            text: @tr("Save edge");
+            variant: "primary";
+            compact: true;
+            enabled: !root.busy && root.db != root.edge.db;
+            clicked => { root.save(); }
         }
     }
 }

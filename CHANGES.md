@@ -5,6 +5,26 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-27: Simpler device and room menus
+
+App only.
+
+- A device's "⋯" menu starts with its controls. Its name, room, "Reached
+  through", combining, "shown backwards" and hiding are one tap further, behind
+  "Device settings". A device with nothing to control, such as a plain lamp or a
+  sensor, opens on its settings.
+- A fan light's colors are behind the same color circle as a light's own tile,
+  instead of 11 dots in two rows.
+- A room's settings start with its lights and its scanner. Its floor, its name
+  and merging are one line each. "Manage floor" only picks the room's floor now.
+- Floor order and stair heights are about the whole house, so they have their own
+  page: More, "Floors and stairs" ("Set up" on the desktop). "Manage floor" links
+  to it. It shows which rooms are on each floor, and can add a floor without
+  putting a room on it. The page and the More list turn amber while some stairs
+  have no height.
+- The title of both menus, with Back and Close, stays in place while the rest
+  scrolls.
+
 ## 2026-12-27: Set where a room ends
 
 Server first, then the apps. An older app ignores the new part, and an app on an

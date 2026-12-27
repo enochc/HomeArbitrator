@@ -14,6 +14,7 @@ export enum Page {
     people,
     automations,
     devices,
+    floors,
     settings,
     tracking,
 }
@@ -279,7 +280,7 @@ export component BottomNav inherits Rectangle {
     }
 }
 
-component ListCard inherits Rectangle {
+export component ListCard inherits Rectangle {
     background: Theme.surface;
     border-radius: Theme.radius;
     border-width: 1px;
@@ -398,10 +399,12 @@ export component ScannerWarning inherits HorizontalLayout {
     }
 }
 
-component ListRow inherits Rectangle {
+export component ListRow inherits Rectangle {
     in property <string> icon;
     in property <string> title;
     in property <string> note;
+    // The note is about something worth filling in.
+    in property <bool> attention;
     in property <int> badge;
     // Not the first of its card.
     in property <bool> line: true;
@@ -443,7 +446,7 @@ component ListRow inherits Rectangle {
             }
             Text {
                 text: root.note;
-                color: Theme.muted;
+                color: root.attention ? Theme.active : Theme.muted;
                 font-size: 14px;
                 overflow: elide;
             }
@@ -488,6 +491,8 @@ export component MorePage inherits ScrollView {
     in property <int> automations-off;
     // Pairs of devices that look like one.
     in property <int> look-alikes;
+    // Some stairs have no height yet.
+    in property <bool> height-missing;
     callback open(Page);
     VerticalLayout {
         padding: Theme.gap;
@@ -524,6 +529,13 @@ export component MorePage inherits ScrollView {
                 note: @tr("Find new, look-alikes, hidden");
                 badge: root.look-alikes;
                 clicked => { root.open(Page.devices); }
+            }
+            ListRow {
+                icon: Icons.layers;
+                title: @tr("Floors and stairs");
+                note: root.height-missing ? @tr("Some stairs have no height yet") : @tr("Floor order, stair heights");
+                attention: root.height-missing;
+                clicked => { root.open(Page.floors); }
             }
             ListRow {
                 icon: Icons.settings;
@@ -667,7 +679,7 @@ export component Sidebar inherits Rectangle {
             SideRow {
                 icon: Icons.settings;
                 text: @tr("Set up");
-                active: root.page == Page.more || root.page == Page.devices || root.page == Page.settings || root.page == Page.tracking;
+                active: root.page == Page.more || root.page == Page.devices || root.page == Page.floors || root.page == Page.settings || root.page == Page.tracking;
                 badge: root.look-alikes;
                 clicked => { root.open(Page.more); }
             }

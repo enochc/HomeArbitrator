@@ -474,6 +474,7 @@ impl Screen {
         ui.set_hidden_devices(model(
             view::hidden(home).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
         ));
+        self.render_floor_rows(ui, home, house);
         self.render_presence_inner(ui, true);
         self.render_automations(ui);
         // Keep an open device menu current (a route change reloads the home).
@@ -980,28 +981,23 @@ impl Screen {
             return;
         };
         if !ui.get_room_menu_open() || ui.get_room_menu_room() != room as i32 {
-            ui.set_room_menu_edit_name(r.name.as_str().into());
+            ui.set_room_menu_renaming(false);
             ui.set_room_menu_new_floor("".into());
             ui.set_room_menu_merge_into(0);
             ui.set_room_menu_merging(false);
             ui.set_room_menu_flooring(false);
             ui.set_room_menu_edging(false);
             ui.set_room_menu_sensors(false);
-            ui.set_height_floor(0);
-            ui.set_height_note("".into());
         }
         ui.set_room_menu_room(room as i32);
         ui.set_room_menu_name(r.name.as_str().into());
         let home = self.home.as_ref().expect("checked above");
         let floors = view::floor_choices(home, room);
         ui.set_room_menu_floor_name(floors.iter().find(|f| f.current).map(|f| f.name.as_str()).unwrap_or_default().into());
-        ui.set_room_menu_height_missing(floors.iter().any(|f| f.above.is_some() && f.height_m.is_none()));
         ui.set_room_menu_floors(model(floors.into_iter().map(|f| FloorChoiceItem {
             id: f.id as i32,
             name: f.name.into(),
             current: f.current,
-            above: f.above.unwrap_or_default().into(),
-            height: f.height_m.map(view::height_text).unwrap_or_default().into(),
         })));
         ui.set_room_menu_merge_choices(model(
             view::merge_choices(home, room).into_iter().map(|(id, name)| HiddenItem { id: id as i32, name: name.into() }),
@@ -1009,6 +1005,35 @@ impl Screen {
         self.render_room_rule(ui, room);
         self.render_room_scanners(ui, room);
         ui.set_room_menu_open(true);
+    }
+
+    /// The Floors and stairs page: the house's floors, top first.
+    fn render_floor_rows(&self, ui: &AppWindow, home: &Home, house: i64) {
+        let rows = view::floor_rows(home, house);
+        ui.set_height_missing(rows.iter().any(|f| f.above.is_some() && f.height_m.is_none()));
+        // Stairs being set stay the same ones when the floors move, and close
+        // when there are none any more.
+        let editing = ui.get_height_floor() as i64;
+        if editing != 0 {
+            match rows.iter().position(|f| f.id == editing && f.above.is_some()) {
+                Some(i) => ui.set_height_index(i as i32),
+                None => ui.set_height_floor(0),
+            }
+        }
+        let items = rows
+            .into_iter()
+            .map(|f| FloorRowItem {
+                id: f.id as i32,
+                name: f.name.into(),
+                rooms: f.rooms.join(", ").into(),
+                above: f.above.unwrap_or_default().into(),
+                height: f.height_m.map(view::height_text).unwrap_or_default().into(),
+            })
+            .collect();
+        // In place, so a row being dragged stays under the finger.
+        if let Some(new) = update_rows(&ui.get_floor_rows(), items, |a, b| a.id == b.id) {
+            ui.set_floor_rows(new);
+        }
     }
 
     /// The room menu's "Lights follow people" part. Hidden until the rules
@@ -1036,7 +1061,7 @@ impl Screen {
         };
         if !ui.get_menu_open() || ui.get_menu_device() != device as i32 {
             ui.set_menu_edit_name(d.name.as_str().into());
-            ui.set_menu_moving(false);
+            ui.set_menu_part(DeviceMenuPart::Controls);
         }
         ui.set_menu_device(device as i32);
         ui.set_menu_name(d.name.as_str().into());
@@ -1049,8 +1074,13 @@ impl Screen {
                 .into_iter()
                 .map(|r| RoomChoiceItem { id: r.id as i32, name: r.name.into(), floor: r.floor.into() }),
         ));
+        ui.set_menu_room(d.room_id.and_then(|id| home.rooms.iter().find(|r| r.id == id)).map(|r| r.name.as_str()).unwrap_or_default().into());
         ui.set_menu_hidden(d.hidden);
         self.show_controls(ui, d);
+        // Nothing to control here: straight to the settings.
+        if ui.get_menu_part() == DeviceMenuPart::Controls && ui.get_menu_controls().row_count() == 0 {
+            ui.set_menu_part(DeviceMenuPart::Settings);
+        }
         ui.set_menu_routes(model(view::routes(d).into_iter().map(|r| RouteItem {
             entity: r.entity_id.into(),
             label: r.label.into(),
@@ -1109,9 +1139,14 @@ impl Screen {
         if let Some(req) = self.asked_of(d.id) {
             rows.iter_mut().for_each(|r| r.ask(&req));
         }
-        let rows = rows.into_iter().map(control_item).collect();
-        if let Some(new) = update_rows(&ui.get_menu_controls(), rows, |a, b| (&a.entity, &a.action) == (&b.entity, &b.action)) {
+        // Setting right what is shown wrong is no control: it sends nothing.
+        let (fixes, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| matches!(r.kind, view::ControlKind::Believed { .. }));
+        let same = |a: &ControlItem, b: &ControlItem| (&a.entity, &a.action) == (&b.entity, &b.action);
+        if let Some(new) = update_rows(&ui.get_menu_controls(), rows.into_iter().map(control_item).collect(), same) {
             ui.set_menu_controls(new);
+        }
+        if let Some(new) = update_rows(&ui.get_menu_fixes(), fixes.into_iter().map(control_item).collect(), same) {
+            ui.set_menu_fixes(new);
         }
     }
 
@@ -1387,7 +1422,13 @@ fn control_item(r: view::ControlRow) -> ControlItem {
             item.minimum = warm as f32;
             item.maximum = cool as f32;
         }
-        ControlKind::Hue => item.kind = "hue".into(),
+        ControlKind::Color { whites } => {
+            item.kind = "hue".into();
+            if let Some((warm, cool)) = whites {
+                item.minimum = warm as f32;
+                item.maximum = cool as f32;
+            }
+        }
         ControlKind::Believed { on } => {
             item.kind = "believed".into();
             item.on = on;
@@ -1959,7 +2000,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let (ui, worker) = (ui.as_weak(), worker.clone());
         move |device, room| {
             if let Some(ui) = ui.upgrade() {
-                ui.set_menu_moving(false);
                 ui.set_menu_open(false);
             }
             // The server writes the move back to the device's sources.
@@ -2026,17 +2066,19 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let (ui, worker, screen) = (ui.as_weak(), worker.clone(), screen.clone());
         move |room, name| {
             let name = name.trim().to_string();
-            let house = screen
-                .borrow()
-                .home
-                .as_ref()
-                .and_then(|h| h.rooms.iter().find(|r| r.id == room as i64))
-                .map(|r| r.house_id);
+            let room = (room != 0).then_some(room as i64);
+            let house = {
+                let s = screen.borrow();
+                s.home.as_ref().and_then(|h| match room {
+                    Some(id) => h.rooms.iter().find(|r| r.id == id).map(|r| r.house_id),
+                    None => s.house,
+                })
+            };
             let (Some(house), false) = (house, name.is_empty()) else { return };
             if let Some(ui) = ui.upgrade() {
                 ui.set_room_menu_new_floor("".into());
             }
-            worker.send(Command::AddFloor { name, house, room: room as i64 });
+            worker.send(Command::AddFloor { name, house, room });
         }
     });
     ui.on_save_floor_height({
@@ -2573,7 +2615,7 @@ const MODEL_MB: u32 = 0;
 /// The barometer measure in the stairs height editor: Start reads the height
 /// here, a timer shows the climb while walking (and how long it has held
 /// steady, for the half minute standing still), Done saves the difference as
-/// the floor's height without asking. Closing the editor or the room menu
+/// the floor's height without asking. Closing the editor or the page
 /// stops the barometer.
 fn wire_measure(ui: &AppWindow, worker: &Rc<Worker>) {
     /// A climb that moves less than this counts as standing still.
@@ -2607,7 +2649,7 @@ fn wire_measure(ui: &AppWindow, worker: &Rc<Worker>) {
             let (ui, steady, stop) = (ui.clone(), steady.clone(), stop.clone());
             timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
                 let Some(w) = ui.upgrade() else { return };
-                if !w.get_room_menu_open() || w.get_height_floor() == 0 {
+                if w.get_page() != Page::Floors || w.get_height_floor() == 0 {
                     stop(&w);
                     return;
                 }

@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use arbitrator_api::ActionRequest;
-use arbitrator_app::{sample, worker::Target, AppWindow, Page, Screen};
+use arbitrator_app::{sample, worker::Target, AppWindow, DeviceMenuPart, Page, Screen};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent, WindowEventDispatchResult};
 use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
@@ -46,6 +46,27 @@ fn tap(ui: &AppWindow, x: f32, y: f32) {
     settle();
 }
 
+/// Tap down a column until something happens; where that was.
+fn find(ui: &AppWindow, x: f32, mut ys: impl Iterator<Item = i32>, happened: impl Fn() -> bool) -> Option<i32> {
+    ys.find(|y| {
+        tap(ui, x, *y as f32);
+        happened()
+    })
+}
+
+/// Hold a finger down at `from`, move it to `to` and let go there.
+fn drag(ui: &AppWindow, from: (f32, f32), to: (f32, f32)) {
+    let (from, to, button) = (LogicalPosition::new(from.0, from.1), LogicalPosition::new(to.0, to.1), PointerEventButton::Left);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: from });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position: from, button });
+    // A finger's press only gets past a scrolling page after a moment.
+    std::thread::sleep(std::time::Duration::from_millis(110));
+    settle();
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: to });
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position: to, button });
+    settle();
+}
+
 /// Press a key; whether the app used it. Android leaves the app when Back isn't.
 fn press(ui: &AppWindow, key: impl Into<SharedString>) -> bool {
     let text = key.into();
@@ -58,19 +79,25 @@ fn press(ui: &AppWindow, key: impl Into<SharedString>) -> bool {
 #[test]
 fn back_closes_one_layer_at_a_time() {
     let (ui, screen) = phone();
-    screen.open_menu(&ui, 3);
-    ui.set_menu_moving(true);
+    // The fan has controls, so its settings are one page further.
+    screen.open_menu(&ui, 13);
+    ui.set_menu_part(DeviceMenuPart::Move);
     settle();
-    assert!(press(&ui, Key::Back));
-    assert!(ui.get_menu_open() && !ui.get_menu_moving());
+    for part in [DeviceMenuPart::Settings, DeviceMenuPart::Controls] {
+        assert!(press(&ui, Key::Back));
+        assert!(ui.get_menu_open() && ui.get_menu_part() == part);
+    }
     assert!(press(&ui, Key::Back));
     assert!(!ui.get_menu_open());
 
     screen.open_room_menu(&ui, 3);
-    ui.set_height_floor(1);
+    ui.set_room_menu_merging(true);
+    ui.set_room_menu_merge_into(1);
     settle();
     assert!(press(&ui, Key::Back));
-    assert!(ui.get_room_menu_open() && ui.get_height_floor() == 0);
+    assert!(ui.get_room_menu_merging() && ui.get_room_menu_merge_into() == 0);
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_room_menu_open() && !ui.get_room_menu_merging());
     assert!(press(&ui, Key::Back));
     assert!(!ui.get_room_menu_open());
 
@@ -89,18 +116,31 @@ fn back_closes_one_layer_at_a_time() {
 #[test]
 fn back_still_works_after_a_text_box_had_the_keyboard() {
     let (ui, screen) = phone();
-    // Find the name box by typing: it is the first thing down the dialog that
-    // takes a letter. (A tap above the dialog closes it.)
-    let found = (0..820).step_by(8).any(|y| {
-        if !ui.get_room_menu_open() {
-            screen.open_room_menu(&ui, 3);
-            settle();
-        }
-        tap(&ui, 100.0, y as f32);
-        ui.get_room_menu_open() && press(&ui, "x")
+    screen.open_room_menu(&ui, 3);
+    settle();
+    // "Rename" puts the keyboard in the box, with the old name selected.
+    assert!(!press(&ui, "x"), "nothing to type in yet");
+    let renaming = || {
+        // "Manage floor" is above it.
+        ui.set_room_menu_flooring(false);
+        ui.get_room_menu_renaming()
+    };
+    find(&ui, 330.0, (300..540).step_by(8), renaming).expect("no \"Rename\" button");
+    assert!(press(&ui, "x"));
+    assert_eq!(ui.get_room_menu_edit_name(), "x");
+    let renamed = Rc::new(std::cell::RefCell::new(None));
+    ui.on_rename_room({
+        let renamed = renamed.clone();
+        move |id, name| *renamed.borrow_mut() = Some((id, name.to_string()))
     });
-    assert!(found, "no text box in the room menu");
     assert!(press(&ui, Key::Back), "Back reaches the app from inside the text box");
+    assert!(ui.get_room_menu_open() && !ui.get_room_menu_renaming());
+    ui.set_room_menu_renaming(true);
+    settle();
+    assert!(press(&ui, "D") && press(&ui, "e") && press(&ui, "n") && press(&ui, Key::Return));
+    assert_eq!(renamed.borrow_mut().take(), Some((3, "Den".to_string())));
+    assert!(!ui.get_room_menu_renaming());
+    assert!(press(&ui, Key::Back), "Back works once that box is gone");
     assert!(!ui.get_room_menu_open());
 
     ui.set_page(Page::Settings);
@@ -248,16 +288,41 @@ fn room_tracking_scrolls_to_its_end_on_a_small_phone() {
 }
 
 #[test]
+fn a_device_menu_starts_with_its_controls() {
+    let (ui, screen) = phone();
+    let actions = |rows: slint::ModelRc<arbitrator_app::ControlItem>| rows.iter().map(|c| c.action.to_string()).collect::<Vec<_>>();
+    screen.open_menu(&ui, 13);
+    settle();
+    assert!(ui.get_menu_part() == DeviceMenuPart::Controls);
+    // Correcting a light shown backwards is no control: it waits in the settings.
+    assert!(!actions(ui.get_menu_controls()).contains(&"set_believed_on".to_string()));
+    assert_eq!(actions(ui.get_menu_fixes()), ["set_believed_on"]);
+    find(&ui, 200.0, (580..680).step_by(8), || ui.get_menu_part() == DeviceMenuPart::Settings).expect("no \"Device settings\"");
+    // The home changing underneath leaves it on the same page.
+    screen.open_menu(&ui, 13);
+    assert!(ui.get_menu_part() == DeviceMenuPart::Settings && ui.get_menu_room() == "Bedroom");
+    // Closed there, it opens on the controls again.
+    ui.set_menu_open(false);
+    screen.open_menu(&ui, 13);
+    assert!(ui.get_menu_part() == DeviceMenuPart::Controls);
+
+    // Nothing to control: its settings at once, and Back closes them.
+    ui.set_menu_open(false);
+    screen.open_menu(&ui, 2);
+    settle();
+    assert!(ui.get_menu_part() == DeviceMenuPart::Settings);
+    assert!(press(&ui, Key::Back));
+    assert!(!ui.get_menu_open());
+}
+
+#[test]
 fn the_floors_wait_behind_a_button_in_the_room_settings() {
     let (ui, screen) = phone();
     screen.open_room_menu(&ui, 3);
     settle();
     assert_eq!((ui.get_room_menu_floor_name().as_str(), ui.get_room_menu_flooring()), ("Upstairs", false));
-    let opened = (290..560).step_by(8).any(|y| {
-        tap(&ui, 308.0, y as f32);
-        ui.get_room_menu_flooring()
-    });
-    assert!(opened && ui.get_room_menu_open(), "no \"Manage floor\" button");
+    find(&ui, 308.0, (290..560).step_by(8), || ui.get_room_menu_flooring()).expect("no \"Manage floor\" button");
+    assert!(ui.get_room_menu_open());
 
     // A change to the home keeps the floors open. Back goes to the room, then closes.
     screen.open_room_menu(&ui, 3);
@@ -276,6 +341,76 @@ fn the_floors_wait_behind_a_button_in_the_room_settings() {
     assert!(!ui.get_dialog_open());
     screen.open_room_menu(&ui, 3);
     assert!(!ui.get_room_menu_flooring());
+
+    // From there to the whole house's floors and stairs, and Back to the room.
+    ui.set_room_menu_flooring(true);
+    settle();
+    find(&ui, 340.0, (330..560).step_by(8), || ui.get_page() == Page::Floors).expect("no way to Floors and stairs");
+    settle();
+    assert!(!ui.get_room_menu_open());
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_page() == Page::Home && !ui.get_all_rooms());
+}
+
+#[test]
+fn floors_are_dragged_into_order_on_their_own_page() {
+    let (ui, mut screen) = phone();
+    let placed = Rc::new(std::cell::RefCell::new(Vec::new()));
+    ui.on_place_floor({
+        let placed = placed.clone();
+        move |floor, row| placed.borrow_mut().push((floor, row))
+    });
+    ui.set_page(Page::Floors);
+    settle();
+    let rows = |ui: &AppWindow| ui.get_floor_rows().iter().map(|f| (f.name.to_string(), f.rooms.to_string(), f.height.to_string())).collect::<Vec<_>>();
+    let row = |name: &str, rooms: &str, height: &str| (name.to_string(), rooms.to_string(), height.to_string());
+    assert_eq!(rows(&ui), [row("Upstairs", "Bedroom", ""), row("Main", "Kitchen, Living Room", "2.60")]);
+    assert!(!ui.get_height_missing());
+
+    // Upstairs, by its name, one row down.
+    drag(&ui, (100.0, 172.0), (100.0, 236.0));
+    assert_eq!(placed.borrow_mut().split_off(0), [(2, 1)]);
+    // Let go where it was: nothing.
+    drag(&ui, (100.0, 172.0), (100.0, 190.0));
+    assert!(placed.borrow().is_empty());
+
+    // The rows stay the same ones while the home changes under a finger.
+    let before = ui.get_floor_rows();
+    let mut home = sample::home();
+    home.floors.iter_mut().find(|f| f.id == 1).unwrap().height_m = None;
+    screen.set_home(home, 0);
+    screen.render(&ui);
+    assert!(ui.get_floor_rows() == before && ui.get_height_missing());
+}
+
+#[test]
+fn stairs_are_measured_on_the_floors_page() {
+    let (ui, mut screen) = phone();
+    let cancelled = Rc::new(std::cell::Cell::new(0));
+    ui.on_measure_cancel({
+        let cancelled = cancelled.clone();
+        move || cancelled.set(cancelled.get() + 1)
+    });
+    ui.set_page(Page::Floors);
+    settle();
+    find(&ui, 340.0, (140..300).step_by(8), || ui.get_height_floor() != 0).expect("no stairs button");
+    assert_eq!((ui.get_height_floor(), ui.get_height_edit().as_str()), (1, "2.60"));
+    // Another floor on top: still the same stairs.
+    let mut home = sample::home();
+    home.floors.push(arbitrator_api::Floor { id: 3, house_id: 1, name: "Attic".into(), level: Some(2), height_m: None });
+    screen.set_home(home, 0);
+    screen.render(&ui);
+    assert_eq!((ui.get_height_floor(), ui.get_height_index()), (1, 2));
+
+    // Back to the floors, then to More. Leaving stops the barometer.
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_page() == Page::Floors && ui.get_height_floor() == 0);
+    assert_eq!(cancelled.get(), 1);
+    ui.set_height_floor(1);
+    settle();
+    ui.set_page(Page::Talk);
+    settle();
+    assert_eq!((ui.get_height_floor(), cancelled.get()), (0, 2));
 }
 
 #[test]
@@ -567,19 +702,11 @@ fn a_room_edge_is_dragged_and_outlives_the_next_reading() {
         let placed = placed.clone();
         move || placed.set(placed.get() + 1)
     });
-    let drag = |y: f32| {
-        let (from, to, button) = (LogicalPosition::new(200.0, y), LogicalPosition::new(240.0, y), PointerEventButton::Left);
-        ui.window().dispatch_event(WindowEvent::PointerMoved { position: from });
-        ui.window().dispatch_event(WindowEvent::PointerPressed { position: from, button });
-        // A finger's press only gets past the scrolling menu after a moment.
-        std::thread::sleep(std::time::Duration::from_millis(110));
-        settle();
-        ui.window().dispatch_event(WindowEvent::PointerMoved { position: to });
-        ui.window().dispatch_event(WindowEvent::PointerReleased { position: to, button });
-        settle();
+    let found = (280..500).step_by(20).any(|y| {
+        drag(&ui, (200.0, y as f32), (240.0, y as f32));
         ui.get_edge_db() != -3.0
-    };
-    assert!((200..500).step_by(25).any(|y| drag(y as f32)), "no line to drag");
+    });
+    assert!(found, "no line to drag");
     let set = ui.get_edge_db();
     assert!(set > 0.0 && set <= 20.0, "{set}");
     assert_eq!(placed.get(), 1, "asked about once, when let go");

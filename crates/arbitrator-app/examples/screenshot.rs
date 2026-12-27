@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use arbitrator_app::{sample, AppWindow, Page, Screen};
+use arbitrator_app::{sample, AppWindow, DeviceMenuPart, Page, Screen};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
@@ -123,7 +123,7 @@ fn main() {
     shot(&window, &ui, 1000, 760, &dir.join("choose-name.png"));
     ui.set_dup_choosing(false);
     ui.set_dup_reviewing(false);
-    for (page, name) in [(Page::More, "more"), (Page::Devices, "devices")] {
+    for (page, name) in [(Page::More, "more"), (Page::Devices, "devices"), (Page::Floors, "floors")] {
         ui.set_page(page);
         shot(&window, &ui, 1000, 640, &dir.join(format!("{name}.png")));
         shot(&window, &ui, 400, 820, &dir.join(format!("{name}-phone.png")));
@@ -136,6 +136,29 @@ fn main() {
     screen.open_menu(&ui, 13);
     shot(&window, &ui, 1000, 640, &dir.join("controls-fan.png"));
     shot(&window, &ui, 400, 820, &dir.join("controls-fan-phone.png"));
+    shot(&window, &ui, 320, 560, &dir.join("controls-fan-narrow.png"));
+    ui.set_menu_part(DeviceMenuPart::Settings);
+    shot(&window, &ui, 1000, 640, &dir.join("device-settings-fan.png"));
+    shot(&window, &ui, 400, 820, &dir.join("device-settings-fan-phone.png"));
+    shot(&window, &ui, 320, 560, &dir.join("device-settings-fan-narrow.png"));
+    ui.set_menu_part(DeviceMenuPart::Combine);
+    shot(&window, &ui, 400, 820, &dir.join("device-combine-phone.png"));
+    // A fan whose light has colors: they open from the circle.
+    let mut colored = sample::home();
+    let light = colored.devices.iter_mut().find(|d| d.id == 13).unwrap().entities.iter_mut().find(|e| e.domain == "light").unwrap();
+    light.state.as_mut().unwrap().attributes.insert("supported_color_modes".into(), serde_json::json!(["color_temp", "hs"]));
+    let mut colored = Screen { home: Some(colored), room: Some(3), ..Default::default() };
+    colored.render(&ui);
+    ui.set_menu_part(DeviceMenuPart::Controls);
+    shot(&window, &ui, 360, 700, &dir.join("controls-colors-closed-phone.png"));
+    let (position, button) = (LogicalPosition::new(311.0, 478.0), PointerEventButton::Left);
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    shot(&window, &ui, 360, 700, &dir.join("controls-colors-phone.png"));
+    screen.render(&ui);
+    // A device with nothing but its switch opens on its settings.
+    screen.open_menu(&ui, 2);
+    shot(&window, &ui, 360, 700, &dir.join("device-settings-plain-phone.png"));
     screen.open_menu(&ui, 7);
     shot(&window, &ui, 1000, 640, &dir.join("controls-blinds.png"));
     ui.set_menu_open(false);
@@ -172,10 +195,9 @@ fn main() {
     after.render(&ui);
     after.open_menu(&ui, 3);
     shot(&window, &ui, 1000, 640, &dir.join("menu.png"));
-    ui.set_menu_moving(true);
+    ui.set_menu_part(DeviceMenuPart::Move);
     shot(&window, &ui, 1000, 760, &dir.join("menu-move.png"));
     shot(&window, &ui, 400, 820, &dir.join("menu-move-phone.png"));
-    ui.set_menu_moving(false);
     ui.set_menu_open(false);
 
     screen.render(&ui);
@@ -197,29 +219,30 @@ fn main() {
     // "Manage floor".
     ui.set_room_menu_flooring(true);
     shot(&window, &ui, 400, 820, &dir.join("room-menu-floors-phone.png"));
+    ui.set_room_menu_open(false);
+    ui.set_page(Page::More);
+    shot(&window, &ui, 360, 700, &dir.join("more-height-missing-phone.png"));
+    ui.set_page(Page::Floors);
+    shot(&window, &ui, 320, 560, &dir.join("floors-narrow.png"));
     // Dragging Basement up a row.
     ui.set_drag_index(2);
-    ui.set_drag_dy(-40.0);
-    shot(&window, &ui, 360, 780, &dir.join("room-menu-drag-phone.png"));
+    ui.set_drag_dy(-50.0);
+    shot(&window, &ui, 360, 780, &dir.join("floors-drag-phone.png"));
     ui.set_drag_index(-1);
     ui.set_drag_dy(0.0);
     // Basement's stairs saved: Next moves on to Main's.
     ui.set_height_index(2);
     ui.set_height_floor(3);
-    ui.set_height_floor_label("Stairs from Basement up to Main".into());
     ui.set_height_edit("2.43".into());
     ui.set_height_note("Measured 2.43 m and saved.".into());
     ui.set_can_measure_height(true);
     shot(&window, &ui, 400, 820, &dir.join("floor-height-next-phone.png"));
     ui.set_height_floor(0);
     ui.set_height_note("".into());
-    ui.set_room_menu_open(false);
     screen.render(&ui);
-    screen.open_room_menu(&ui, 3);
     // The stairs height editor, measuring on a phone.
     ui.set_height_index(1);
     ui.set_height_floor(1);
-    ui.set_height_floor_label("Stairs from Main up to Upstairs".into());
     ui.set_height_edit("2.60".into());
     ui.set_can_measure_height(true);
     shot(&window, &ui, 1000, 640, &dir.join("floor-height.png"));
@@ -233,7 +256,7 @@ fn main() {
     ui.set_height_note("".into());
     ui.set_height_floor(0);
     ui.set_can_measure_height(false);
-    ui.set_room_menu_open(false);
+    ui.set_page(Page::Home);
 
     // Where the room ends, and the values behind it in a debug build.
     ui.set_person_name("Alex".into());

@@ -217,6 +217,14 @@ export struct FloorChoiceItem {
     id: int,
     name: string,
     current: bool,
+}
+
+// A floor on the Floors and stairs page (view.rs FloorRow).
+export struct FloorRowItem {
+    id: int,
+    name: string,
+    // The rooms on it: "Kitchen, Living Room".
+    rooms: string,
     // The floor right above (empty on top), and the stairs' height up to it
     // in metres ("" when not known).
     above: string,
@@ -500,10 +508,13 @@ export component ActionButton inherits Rectangle {
     in property <bool> compact: false;
     in property <bool> badge-dot: false;
     in property <color> badge-color: Theme.ok;
+    // What a short text such as "Choose" is about, for screen readers.
+    in property <string> about;
     callback clicked();
 
     accessible-role: button;
     accessible-label: root.text;
+    accessible-description: root.about;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
@@ -940,6 +951,44 @@ component ColorButton inherits Rectangle {
     }
 }
 
+// Warm, soft and cool white.
+component Whites inherits HorizontalLayout {
+    in property <bool> enabled: true;
+    // From 0, the warmest the light has, to 1, the coolest.
+    callback chosen(float);
+    spacing: 14px;
+    Swatch { size: 30px; fill: #ffc078; label: @tr("Warm white"); enabled: root.enabled; clicked => { root.chosen(0); } }
+    Swatch { size: 30px; fill: #fff1dc; label: @tr("Soft white"); enabled: root.enabled; clicked => { root.chosen(0.5); } }
+    Swatch { size: 30px; fill: #dfeaff; label: @tr("Cool white"); enabled: root.enabled; clicked => { root.chosen(1); } }
+}
+
+// What a light's color circle opens: eight hues and three whites, or
+// whichever of the two the light has.
+component ColorChoices inherits VerticalLayout {
+    in property <bool> hues;
+    in property <bool> whites;
+    in property <bool> enabled: true;
+    callback hue(float);
+    callback white(float);
+    spacing: 10px;
+    if root.hues: HorizontalLayout {
+        spacing: 6px;
+        alignment: space-between;
+        for hue in [0, 30, 55, 120, 190, 230, 280, 320]: Swatch {
+            size: 30px;
+            fill: hsv(hue, 0.85, 1.0);
+            label: Labels.hue(hue);
+            enabled: root.enabled;
+            clicked => { root.hue(hue); }
+        }
+    }
+    if root.whites: Whites {
+        alignment: start;
+        enabled: root.enabled;
+        chosen(t) => { root.white(t); }
+    }
+}
+
 // The next white of a light that only cycles through them: half warm, half cool.
 component NextWhite inherits Rectangle {
     in property <bool> enabled: true;
@@ -1234,45 +1283,13 @@ export component DeviceTile inherits Rectangle {
                 }
             }
         }
-        if root.colors-open && (device.can-color || device.can-warmth): VerticalLayout {
-            spacing: 10px;
+        if root.colors-open && (device.can-color || device.can-warmth): ColorChoices {
             padding-right: 4px;
-            if device.can-color: HorizontalLayout {
-                spacing: 6px;
-                alignment: space-between;
-                for hue in [0, 30, 55, 120, 190, 230, 280, 320]: Swatch {
-                    size: 30px;
-                    fill: hsv(hue, 0.85, 1.0);
-                    label: Labels.hue(hue);
-                    enabled: root.can-press;
-                    clicked => { root.action("", "set_color", hue); }
-                }
-            }
-            if device.can-warmth: HorizontalLayout {
-                spacing: 14px;
-                alignment: start;
-                Swatch {
-                    size: 30px;
-                    fill: #ffc078;
-                    label: @tr("Warm white");
-                    enabled: root.can-press;
-                    clicked => { root.action("", "set_color_temp", device.warm-kelvin); }
-                }
-                Swatch {
-                    size: 30px;
-                    fill: #fff1dc;
-                    label: @tr("Soft white");
-                    enabled: root.can-press;
-                    clicked => { root.action("", "set_color_temp", (device.warm-kelvin + device.cool-kelvin) / 2); }
-                }
-                Swatch {
-                    size: 30px;
-                    fill: #dfeaff;
-                    label: @tr("Cool white");
-                    enabled: root.can-press;
-                    clicked => { root.action("", "set_color_temp", device.cool-kelvin); }
-                }
-            }
+            hues: device.can-color;
+            whites: device.can-warmth;
+            enabled: root.can-press;
+            hue(h) => { root.action("", "set_color", h); }
+            white(t) => { root.action("", "set_color_temp", device.warm-kelvin + t * (device.cool-kelvin - device.warm-kelvin)); }
         }
 
         // Fan speed, blinds position or media volume. A fan's zero would
@@ -1416,9 +1433,9 @@ export component ReadingRow inherits Rectangle {
     }
 }
 
-// Every control the device's main entity offers, for the device menu: speed,
-// position and setpoint sliders, mode and preset choices, playback. Rows come
-// from view.rs `controls`, so this knows no source's vocabulary.
+// The device menu's controls: speed, position and setpoint sliders, mode and
+// preset choices, playback. Rows come from view.rs `controls`, so this knows
+// no source's vocabulary.
 export component DeviceControls inherits VerticalLayout {
     in property <[ControlItem]> controls;
     in property <bool> busy;
@@ -1426,7 +1443,8 @@ export component DeviceControls inherits VerticalLayout {
     callback control(string, string, float, string);
     spacing: 12px;
 
-    for c in root.controls: VerticalLayout {
+    for c in root.controls: row := VerticalLayout {
+        property <bool> colors-open;
         spacing: 6px;
         HorizontalLayout {
             spacing: 8px;
@@ -1451,6 +1469,22 @@ export component DeviceControls inherits VerticalLayout {
                 enabled: !root.busy;
                 toggled(on) => { root.control(c.entity, c.action, on ? 1 : 0, ""); }
             }
+            if c.kind == "warmth": Whites {
+                enabled: !root.busy;
+                chosen(t) => { root.control(c.entity, c.action, c.minimum + t * (c.maximum - c.minimum), ""); }
+            }
+            if c.kind == "hue": ColorButton {
+                any-color: true;
+                open: row.colors-open;
+                clicked => { row.colors-open = !row.colors-open; }
+            }
+        }
+        if c.kind == "hue" && row.colors-open: ColorChoices {
+            hues: true;
+            whites: c.maximum > 0;
+            enabled: !root.busy;
+            hue(h) => { root.control(c.entity, c.action, h, ""); }
+            white(t) => { root.control(c.entity, "set_color_temp", c.minimum + t * (c.maximum - c.minimum), ""); }
         }
         if c.kind == "slider": DimmerSlider {
             label: Labels.control(c);
@@ -1492,52 +1526,11 @@ export component DeviceControls inherits VerticalLayout {
                 }
             }
         }
-        // The hub only assumes the state (it sends remote codes and hears
-        // nothing back), so a wall switch or the remote can leave it wrong.
-        // Flipping corrects what is shown without touching the light.
-        if c.kind == "believed": HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: c.on ? @tr("Shown as on. If it's really off, fix it here; nothing is sent to the light.")
-                    : @tr("Shown as off. If it's really on, fix it here; nothing is sent to the light.");
-                color: Theme.muted;
-                font-size: 13px;
-                wrap: word-wrap;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            VerticalLayout {
-                alignment: center;
-                ActionButton {
-                    text: c.on ? @tr("It's off") : @tr("It's on");
-                    compact: true;
-                    enabled: !root.busy;
-                    clicked => { root.control(c.entity, c.action, c.on ? 0 : 1, ""); }
-                }
-            }
-        }
         if c.kind == "speeds": SpeedButtons {
             count: c.maximum;
             current: c.value;
             enabled: !root.busy;
             chosen(p) => { root.control(c.entity, c.action, p, ""); }
-        }
-        if c.kind == "warmth": HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-            Swatch { fill: #ffc078; label: @tr("Warm white"); enabled: !root.busy; clicked => { root.control(c.entity, c.action, c.minimum, ""); } }
-            Swatch { fill: #fff1dc; label: @tr("Soft white"); enabled: !root.busy; clicked => { root.control(c.entity, c.action, (c.minimum + c.maximum) / 2, ""); } }
-            Swatch { fill: #dfeaff; label: @tr("Cool white"); enabled: !root.busy; clicked => { root.control(c.entity, c.action, c.maximum, ""); } }
-        }
-        if c.kind == "hue": HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-            for hue in [0, 30, 55, 120, 190, 230, 280, 320]: Swatch {
-                fill: hsv(hue, 0.85, 1.0);
-                label: Labels.hue(hue);
-                enabled: !root.busy;
-                clicked => { root.control(c.entity, c.action, hue, ""); }
-            }
         }
         if c.kind == "transport": HorizontalLayout {
             spacing: 8px;
