@@ -14,9 +14,13 @@ Usage: ./flash.sh [options]
   ./flash.sh --port /dev/cu.usbmodem1101   pick the board when several are plugged in
   ROOM="Family Room" ./flash.sh            starting room for this board
   RSSI_OFFSET=5 ./flash.sh                 this board reads 5 dB weak
+  ./flash.sh --info                        show the connected board's settings
 
 Options:
   -h, --help, help, man   show this help; nothing is built or flashed
+  --info                  show the settings of the board on USB, without building
+                          firmware or flashing; needs no nanoc6.env or Wi-Fi.
+                          Restarts the board twice; takes up to half a minute
   -p, --port <port>       USB port of the board (ls /dev/cu.usbmodem*)
   -B, --baud <rate>       flashing speed
   Other options go to espflash as they are: espflash flash --help
@@ -47,6 +51,89 @@ for arg in "$@"; do
 done
 case "${1:-}" in help|man|-help) usage; exit 0 ;; esac
 
+need_espflash() {
+  command -v espflash >/dev/null || { echo "Install espflash first: cargo install espflash --locked" >&2; exit 1; }
+}
+
+# Show the board's settings: the saved ones from its flash, then what it says it
+# uses when it starts. Values built into the firmware can't be read from flash.
+# Arguments go to espflash.
+info() {
+  need_espflash
+  local host reader i
+  tmp="$(mktemp -d)"
+  tty="$(stty -g 2>/dev/null || true)"
+  pid=""
+  # The copy holds the token and Wi-Fi password, so it never outlives this.
+  trap 'cleanup' EXIT
+  trap 'exit 130' INT TERM
+
+  # Built first, so a problem here doesn't restart the board.
+  host="$(rustc -vV | sed -n 's/^host: //p')"
+  (cd beacon-tests && cargo build -q --bin saved-settings --target "$host")
+  reader="beacon-tests/target/$host/debug/saved-settings"
+
+  echo "== Reading the board over USB"
+  # The nvs partition of espflash's default partition table.
+  if ! espflash read-flash --non-interactive --chip esp32c6 "$@" 0x9000 0x1000 "$tmp/nvs" </dev/null >"$tmp/out" 2>&1; then
+    cat "$tmp/out" >&2
+    echo "Could not read the board. Close any open log (Ctrl+C) and check the cable; with several boards, add --port. If the board stays quiet afterwards, unplug it and plug it back in." >&2
+    exit 1
+  fi
+  echo
+  echo "Saved on the board (kept when flashing; wins over built-in values):"
+  "$reader" "$tmp/nvs"
+  rm -f "$tmp/nvs"
+
+  echo
+  echo "In use, from its startup log:"
+  espflash monitor --non-interactive --chip esp32c6 "$@" </dev/null >"$tmp/log" 2>"$tmp/err" &
+  pid=$!
+  for ((i = 0; i < 40; i++)); do
+    grep -aq 'Got IP' "$tmp/log" && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.5
+  done
+  stop_log
+  if ! grep -aq 'nanoc6-ble starting' "$tmp/log"; then
+    echo "  unknown: the board printed no startup line"
+    cat "$tmp/err" >&2
+    exit 1
+  fi
+  LC_ALL=C tr -d '\r' <"$tmp/log" | LC_ALL=C sed -nE \
+    -e 's/^.*(INFO|WARN|ERROR) - nanoc6-ble starting:? ?/  /p' \
+    -e 's/^.*(INFO|WARN|ERROR) - Wi-Fi connected:.*ssid: ("[^"]*").*/  Wi-Fi connected to \2/p' \
+    -e 's/^.*(INFO|WARN|ERROR) - (Wi-Fi connect failed.*|Wi-Fi connect gave.*|Got IP.*)/  \2/p'
+  if grep -aq 'Got IP' "$tmp/log"; then
+    echo
+    echo "Every setting in use, over Wi-Fi: ./nanoc6-config.sh <address without the /24>"
+  else
+    echo "  no Wi-Fi address within 20 seconds"
+  fi
+}
+
+stop_log() {
+  [ -n "$pid" ] || return 0
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  pid=""
+  # espflash puts the terminal in raw mode and can't undo that when stopped.
+  [ -z "$tty" ] || stty "$tty" 2>/dev/null || true
+}
+
+cleanup() {
+  stop_log
+  rm -rf "$tmp"
+}
+
+# --info may stand anywhere; the other arguments still go to espflash.
+want_info=""
+for arg in "$@"; do
+  shift
+  if [ "$arg" = "--info" ]; then want_info=1; else set -- "$@" "$arg"; fi
+done
+if [ -n "$want_info" ]; then info "$@"; exit 0; fi
+
 . ./lib.sh
 : "${WIFI_SSID:?Set WIFI_SSID in nanoc6.env}"
 : "${WIFI_PASSWORD:?Set WIFI_PASSWORD in nanoc6.env}"
@@ -57,7 +144,7 @@ case "$MEATHANDLER_URL" in
 esac
 load_token
 
-command -v espflash >/dev/null || { echo "Install espflash first: cargo install espflash --locked" >&2; exit 1; }
+need_espflash
 
 export WIFI_SSID WIFI_PASSWORD MH_VOICE_TOKEN MEATHANDLER_URL RSSI_OFFSET ROOM
 echo "== Building"

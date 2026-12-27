@@ -11,5 +11,10 @@ publish = false
 [lib]
 path = "lib.rs"
 
+# Used by ../flash.sh --info.
+[[bin]]
+name = "saved-settings"
+path = "saved-settings.rs"
+
 [dependencies]
 heapless = "0.9"

@@ -105,9 +105,15 @@ To watch a board's log without building or flashing:
 - Over Wi-Fi: `./nanoc6-logs.sh --wifi <address>`. The board keeps its last
   4 KB of log in memory and serves it at `GET /log`; the script shows that and
   then new lines every 2 s. The board keeps running.
-- Over USB: `./nanoc6-logs.sh` (it is `espflash monitor --chip esp32c6`; add
-  `-p <port>` when several boards are plugged in). Opening the port restarts
-  the board, so the log starts from boot.
+- Over USB: `./nanoc6-logs.sh` (add `-p <port>` when several boards are plugged
+  in). It restarts the board, so the log starts from boot. It runs `espflash
+  monitor --non-interactive`; without that option espflash 4 leaves the board
+  stopped in its bootloader until you press `Ctrl+R` or replug it.
+
+To see the settings of a board on USB, even one that can't join Wi-Fi, run
+`./flash.sh --info`. It shows what is saved on the board, and the room,
+MeatHandler address and Wi-Fi it uses when it starts. It never shows the token
+or Wi-Fi password, only whether they are saved. It restarts the board twice.
 
 A healthy board logs a `last minute ...` line every 60 s. Without an IP address
 it logs `No IP address for ...` every 30 s instead (saying whether Wi-Fi joined),
