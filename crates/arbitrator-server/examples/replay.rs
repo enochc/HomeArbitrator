@@ -7,8 +7,9 @@
 //! and for each mark how long each took to reach that room. Change a limit in
 //! tracker.rs and run it again to see what it does to a real walk.
 //!
-//! The engine starts with every room mark in the recording, also those saved
-//! during it. `replay -- walk.log --no-marks` leaves them out, to compare.
+//! Marks are only the answers. `replay -- walk.log --by-marks` lets them pick
+//! the room too, to compare: every mark in the recording, also those saved
+//! during it, so that looks better than it would have been.
 
 use std::time::{Duration, Instant};
 
@@ -38,8 +39,9 @@ fn main() -> anyhow::Result<()> {
         p.set_floors(serde_json::from_value::<Floors>(f["floors"].clone())?);
     }
 
-    if !std::env::args().any(|a| a == "--no-marks") {
+    if std::env::args().any(|a| a == "--by-marks") {
         p.set_marks(marks(&events));
+        p.decide_by_marks(true);
     }
 
     let (mut then, mut now) = (Vec::new(), Vec::new());

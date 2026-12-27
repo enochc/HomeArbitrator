@@ -5,6 +5,22 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-26: Rooms next door while the phone says "still"
+
+Server; the app only words one line differently.
+
+- Walking back and forth between the View Room and the Master Bedroom, the phone
+  said "still" for four minutes and the room didn't follow once. The scanners
+  had seen it: what they hear together changed by far more than noise. Such a
+  change now counts as walking for 15 s, whatever the phone says, for rooms on
+  the same floor. On that recording all four changes come through, from 4 s
+  before the tap to 9 s after it.
+- Room marks no longer decide the room. They were the wrong guide on that walk:
+  made before the Master Bedroom's scanner was swapped and raised, they expect it
+  to be hardly heard there. A tap still saves the recording and a mark to compare
+  with. `replay -- walk.log --by-marks` tries a recording with the marks
+  deciding (it was the other way round, with `--no-marks`).
+
 ## 2026-12-26: Lights can wait before they go off
 
 Server first, then the apps. An older app ignores the new part.

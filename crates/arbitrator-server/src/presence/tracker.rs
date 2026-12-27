@@ -47,10 +47,16 @@
 //! when that skips a floor) wins anyway, and [Presence::set_room_at] ("I'm here") sets
 //! the room by hand and restarts the stairs count from there.
 //!
-//! Marks: once someone has marked rooms ("I just walked in", see [marks]), a
-//! marked room is picked by how close all the readings are to its marks, not
-//! by which scanner is loudest. The gates and holds above stay the same, with
-//! the lead in dB being how much better one room fits than the other.
+//! The scanners themselves also show a phone being carried: what they hear
+//! together changes by more than noise ([SHIFT_SIGMA]). Then a room on the same
+//! floor changes as if walking, whatever the phone says.
+//!
+//! Marks (see [marks]) are the answers to compare with on a recorded walk. They
+//! don't decide the room, as people don't tap in normal use and a mark no
+//! longer fits once its scanner is moved. [Presence::decide_by_marks] makes them
+//! decide, to try that on a recording: a marked room is then picked by how close
+//! all the readings are to its marks, with the lead in dB being how much better
+//! one room fits than the other. The gates and holds above stay the same.
 //!
 //! Only phone names and marks are saved (the `phones` and `room_marks`
 //! tables), and a mark doesn't say whose phone it was. This module queues a
@@ -141,6 +147,18 @@ const STILL_FOR: Duration = Duration::from_secs(15);
 /// After saying "still" this long without a break, the phone really is: its room
 /// then only changes by stairs or [OVERRIDE_DB].
 const STILL_SURE: Duration = Duration::from_secs(5 * 60);
+/// A phone carried off changes what several scanners hear at once, by more than
+/// the noise of one lying still. When the last [SHIFT_NEW] differs that much
+/// ([SHIFT_SIGMA]) from what was heard in [SHIFT_OLD] before, the phone moves
+/// whatever it says itself, for [SHIFT_FOR].
+const SHIFT_NEW: Duration = Duration::from_secs(6);
+const SHIFT_OLD: (Duration, Duration) = (Duration::from_secs(8), Duration::from_secs(24));
+const SHIFT_SIGMA: f64 = 5.0;
+/// What readings of a phone lying still spread by, at least.
+const NOISE_DB: f64 = 4.0;
+const SHIFT_FOR: Duration = Duration::from_secs(15);
+/// Reports in each of the two for a scanner to count.
+const SHIFT_REPORTS: usize = 3;
 /// A climb counts as stairs once it has stayed that far for this long. A phone
 /// that is squeezed or pocketed reports metres up and down within a second.
 pub const FLIGHT_FOR: Duration = Duration::from_secs(2);
@@ -287,6 +305,10 @@ struct BeaconTracker {
     /// The phone's climb when it entered its current room (0 at walk start), so
     /// stairs are measured from the floor it is on now.
     climb_at_room: f64,
+    /// What each scanner heard in the last [SHIFT_OLD], to notice a move.
+    heard: HashMap<String, VecDeque<(Instant, f64)>>,
+    /// Until when the scanners say the phone is being carried.
+    shifted_until: Option<Instant>,
     /// The climb since `climb_at_room` is a flight up (or down), since when
     /// (see [FLIGHT_FOR]).
     flight: Option<(bool, Instant)>,
@@ -310,6 +332,40 @@ struct BeaconTracker {
 }
 
 impl BeaconTracker {
+    /// Remember a reading, and whether the readings together now differ from
+    /// those before (see [SHIFT_NEW]).
+    fn note_shift(&mut self, room: &str, rssi: f64, now: Instant) {
+        let age = |at: Instant| now.saturating_duration_since(at);
+        self.heard.entry(room.to_string()).or_default().push_back((now, rssi));
+        self.heard.retain(|_, h| {
+            while h.front().is_some_and(|(at, _)| age(*at) > SHIFT_OLD.1) {
+                h.pop_front();
+            }
+            !h.is_empty()
+        });
+        let shift: f64 = self
+            .heard
+            .values()
+            .filter_map(|h| {
+                let part = |keep: &dyn Fn(Duration) -> bool| {
+                    let of: Vec<f64> = h.iter().filter(|(at, _)| keep(age(*at))).map(|(_, r)| *r).collect();
+                    let n = of.len() as f64;
+                    let mean = of.iter().sum::<f64>() / n;
+                    let spread = (of.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n).sqrt();
+                    (of.len() >= SHIFT_REPORTS).then_some((mean, spread, n))
+                };
+                let (new, _, n_new) = part(&|a| a <= SHIFT_NEW)?;
+                let (old, spread, n_old) = part(&|a| a >= SHIFT_OLD.0)?;
+                // The noisier and the fewer the reports, the more of the
+                // difference can be luck.
+                Some((new - old).powi(2) / (spread.max(NOISE_DB).powi(2) * (1.0 / n_new + 1.0 / n_old)))
+            })
+            .sum();
+        if shift.sqrt() >= SHIFT_SIGMA {
+            self.shifted_until = Some(now + SHIFT_FOR);
+        }
+    }
+
     /// Metres climbed since entering the current room.
     fn climbed(&self) -> Option<f64> {
         Some(self.motion?.climb? - self.climb_at_room)
@@ -330,6 +386,8 @@ struct StateInner {
     floors: Floors,
     /// What the scanners hear in each marked room.
     marks: Marks,
+    /// See [Presence::decide_by_marks].
+    by_marks: bool,
     /// Name changes not saved yet (see [Presence::take_writes]).
     writes: Vec<PhoneWrite>,
     /// Recent room changes, oldest first.
@@ -410,7 +468,7 @@ impl Presence {
         }
         let now = Instant::now();
         let t = st.beacons.entry(b.clone()).or_default();
-        let (room, _, scanners) = Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now);
+        let (room, _, scanners) = Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now);
         t.announced = room.clone();
         let person_opt = st.names.get(&b).cloned();
         let others_in_room = Self::others_in_room(st, &b, room.as_deref(), now);
@@ -484,6 +542,7 @@ impl Presence {
             }
             entry.seen = now;
             tracker.last_any = Some(now);
+            tracker.note_shift(room, adjusted, now);
             if let Some(m) = &mut tracker.marking {
                 m.hear(room, adjusted, now);
             }
@@ -503,7 +562,7 @@ impl Presence {
     fn update(st: &mut StateInner, b: String, now: Instant) -> Update {
         let tracker = st.beacons.entry(b.clone()).or_default();
         let before = tracker.announced.clone();
-        let (resolved_room, _, scanners) = Self::resolve_beacon(tracker, &st.floors, &st.marks, &st.scanners, now);
+        let (resolved_room, _, scanners) = Self::resolve_beacon(tracker, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now);
         tracker.announced = resolved_room.clone();
         let changed = resolved_room != before;
         if changed {
@@ -684,7 +743,7 @@ impl Presence {
         let st = &mut *st;
         if let Some(b) = beacon.map(norm_beacon).filter(|s| !s.is_empty()) {
             let t = st.beacons.get_mut(&b)?;
-            return Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now).0;
+            return Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now).0;
         }
         let latest_key = st
             .beacons
@@ -693,7 +752,7 @@ impl Presence {
             .max_by_key(|(_, ts)| *ts)
             .map(|(k, _)| k)?;
         let t = st.beacons.get_mut(&latest_key)?;
-        Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now).0
+        Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now).0
     }
 
     pub fn room_for(&self, beacon: Option<&str>) -> Option<String> {
@@ -719,7 +778,7 @@ impl Presence {
 
         let (room, scanners, person, motion) = match target_key.as_ref().and_then(|k| st.beacons.get_mut(k).map(|t| (k.clone(), t))) {
             Some((k, t)) => {
-                let (rm, _, _) = Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now);
+                let (rm, _, _) = Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now);
                 let sc: serde_json::Map<String, Value> = t
                     .rooms
                     .iter()
@@ -768,7 +827,7 @@ impl Presence {
         for k in keys {
             let person = st.names.get(&k).cloned();
             let Some(t) = st.beacons.get_mut(&k) else { continue };
-            let room = Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now).0;
+            let room = Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now).0;
             let heard: HashMap<String, f64> = t
                 .rooms
                 .iter()
@@ -851,7 +910,7 @@ impl Presence {
         let mut out = HashMap::new();
         for k in keys {
             if let Some(t) = st.beacons.get_mut(&k) {
-                if let Some(rm) = Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now).0 {
+                if let Some(rm) = Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now).0 {
                     let label = st.names.get(&k).cloned().unwrap_or_else(|| k.clone());
                     out.insert(label, rm);
                 }
@@ -866,7 +925,7 @@ impl Presence {
         let mut others = Vec::new();
         for k in keys {
             if let Some(t) = st.beacons.get_mut(&k) {
-                if Self::resolve_beacon(t, &st.floors, &st.marks, &st.scanners, now).0.as_deref() == Some(target_room) {
+                if Self::resolve_beacon(t, &st.floors, st.marks.deciding(st.by_marks), &st.scanners, now).0.as_deref() == Some(target_room) {
                     others.push(st.names.get(&k).cloned().unwrap_or_else(|| k.clone()));
                 }
             }
@@ -1020,19 +1079,20 @@ impl Presence {
         // Only the override gets past that.
         let sure = st.still_since.is_some_and(|t| now.saturating_duration_since(t) >= STILL_SURE);
         let unheard = |cur: &str| !candidates.keys().any(|r| same_room(r, cur));
-        if still && st.current.as_deref().is_some_and(|cur| sure || unheard(cur)) {
+        let settled = still && !st.shifted_until.is_some_and(|t| now < t);
+        if still && st.current.as_deref().is_some_and(|cur| settled && sure || unheard(cur)) {
             st.pending = None;
             return (st.current.clone(), st.current != prev, fresh);
         }
 
-        let (margin, hold) = match (st.unsure, still) {
+        let (margin, hold) = match (st.unsure, settled) {
             (true, _) => (UNSURE_DB, UNSURE_FOR),
             (_, true) => (STILL_DB, STILL_FOR),
             _ => (HYSTERESIS_DB, HOLD_FOR),
         };
         st.why = if took_stairs {
             "stairs"
-        } else if still {
+        } else if settled {
             "clearly ahead for a while, phone says still"
         } else if closest.is_some() {
             "closest match"
@@ -1190,6 +1250,11 @@ impl Presence {
     /// Forget what was saved for `room`. False when nothing was.
     pub fn forget_marks(&self, room: &str) -> bool {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).marks.forget(room)
+    }
+
+    /// Pick marked rooms by their marks instead of the loudest scanner.
+    pub fn decide_by_marks(&self, on: bool) {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).by_marks = on;
     }
 
     pub fn set_marks(&self, marks: impl IntoIterator<Item = RoomMark>) {
@@ -1666,7 +1731,7 @@ mod tests {
         // 10 dB, but not for long, twice.
         for from in [201, 241] {
             assert_eq!(hear_both(&p, b, cur, ("Loft", -60.0), at(from), 12).as_deref(), Some("Master Bedroom"));
-            assert_eq!(hear_both(&p, b, cur, ("Loft", -80.0), at(from + 13), 20).as_deref(), Some("Master Bedroom"));
+            assert_eq!(hear_both(&p, b, cur, ("Loft", -66.0), at(from + 13), 20).as_deref(), Some("Master Bedroom"));
         }
     }
 
@@ -1683,6 +1748,62 @@ mod tests {
         // The room below comes through the floor just as loud: that takes stairs.
         let below = hear_both(&p, b, ("Master Bedroom", -80.0), ("Family Room", -70.0), t0 + Duration::from_secs(120), 120);
         assert_eq!(below.as_deref(), Some("Master Bedroom"));
+    }
+
+    /// Going back and forth between the View Room and the bedroom next door, as
+    /// recorded: 20 s in each, and the phone in the hand said "still".
+    #[test]
+    fn the_scanners_notice_a_phone_that_says_still_being_carried() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        p.set_floors(parse_room_floors("View Room=2,Master Bedroom=2,Family Room=1,Office=0").unwrap());
+        let b = "1111-2222";
+        p.record_at(b, "View Room", -70.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), Some(0.0), t0);
+        // Even when it has been still for long.
+        let start = t0 + STILL_SURE;
+        let noise = [3.0, -4.0, 0.0, 5.0, -2.0, -3.0, 1.0];
+        let mut wrong = Vec::new();
+        for s in 0..200u64 {
+            let bedroom = s >= 40 && (s / 20) % 2 == 0;
+            let levels = if bedroom {
+                [("View Room", -80.0), ("Master Bedroom", -72.0), ("Family Room", -85.0)]
+            } else {
+                [("View Room", -70.0), ("Master Bedroom", -85.0), ("Family Room", -71.0)]
+            };
+            let mut room = None;
+            for (i, (scanner, level)) in levels.into_iter().enumerate() {
+                let at = start + Duration::from_millis(s * 1000 + i as u64 * 100);
+                room = p.record_at(b, scanner, level + noise[(s as usize + 2 * i) % 7], 0.0, at).room;
+            }
+            let want = if bedroom { "Master Bedroom" } else { "View Room" };
+            if room.as_deref() != Some(want) {
+                wrong.push(s);
+            }
+        }
+        // Up to 10 s after each of the 8 changes, and never in between.
+        assert!(wrong.iter().all(|s| *s >= 40 && s % 20 < 10), "{wrong:?}");
+    }
+
+    /// Two scanners that hear a phone on a table equally well, for an hour.
+    #[test]
+    fn noise_is_not_a_phone_being_carried() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        p.set_floors(parse_room_floors("View Room=2,Master Bedroom=2").unwrap());
+        let b = "1111-2222";
+        p.record_at(b, "Master Bedroom", -78.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), None, t0);
+        // A plain pseudo-random walk through -8..=8 dB.
+        let mut x = 7u32;
+        for s in 0..3600u64 {
+            for room in ["Master Bedroom", "View Room"] {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let off = f64::from((x >> 16) % 17) - 8.0;
+                let u = p.record_at(b, room, -78.0 + off, 0.0, t0 + Duration::from_secs(s));
+                assert_eq!(u.room.as_deref(), Some("Master Bedroom"), "{s} s");
+            }
+        }
     }
 
     #[test]
@@ -2300,6 +2421,7 @@ mod tests {
     fn upstairs() -> Presence {
         let p = Presence::new_for_test();
         p.set_floors(parse_room_floors("Master Bedroom=2,View Room=2,Family Room=1").unwrap());
+        p.decide_by_marks(true);
         p.set_marks([
             mark("Master Bedroom", &[("Master Bedroom", -66.0), ("View Room", -61.0)]),
             mark("View Room", &[("Master Bedroom", -84.0), ("View Room", -50.0)]),
@@ -2341,10 +2463,11 @@ mod tests {
         let at = |s: u64| t0 + Duration::from_secs(s);
         assert_eq!(hear(&p, at(0), 10, -83.0, -51.0).as_deref(), Some("View Room"));
         p.set_motion_at("p", Some(false), Some(0.0), at(10));
-        // Halfway between the two: a still phone stays.
-        assert_eq!(hear(&p, at(11), 30, -73.0, -57.0).as_deref(), Some("View Room"));
+        // A little nearer to the next room: a still phone stays.
+        assert_eq!(hear(&p, at(11), 30, -79.0, -54.0).as_deref(), Some("View Room"));
 
         // A mark downstairs that fits exactly doesn't count without stairs.
+        p.decide_by_marks(true);
         p.set_marks([
             mark("View Room", &[("Master Bedroom", -84.0), ("View Room", -50.0)]),
             mark("Family Room", &[("Master Bedroom", -78.0), ("View Room", -57.0)]),

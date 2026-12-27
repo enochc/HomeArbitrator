@@ -3,11 +3,13 @@
 //! The loudest scanner isn't always the one in the room: a doorway, a wall or
 //! the way someone holds their phone can put the next room's ahead. The whole
 //! set of readings says more. Someone marks a room as they walk in, the engine
-//! averages what each scanner hears for the next [LISTEN_FOR], and from then
-//! on that room is recognised by how close the readings are to its marks.
+//! averages what each scanner hears for the next [LISTEN_FOR], and the room can
+//! be recognised by how close the readings are to its marks. That only decides
+//! the room when a recording is tried that way (see
+//! [super::tracker::Presence::decide_by_marks]).
 //!
 //! Only marked rooms are compared this way. While the loudest scanner's room
-//! has no mark, the loudest one wins as before.
+//! has no mark, the loudest one wins.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -52,7 +54,18 @@ pub struct Fit {
     pub off_db: f64,
 }
 
+static NONE: Marks = Marks(Vec::new());
+
 impl Marks {
+    /// The marks that decide the room: none unless `on`.
+    pub fn deciding(&self, on: bool) -> &Marks {
+        if on {
+            self
+        } else {
+            &NONE
+        }
+    }
+
     pub fn new(saved: impl IntoIterator<Item = RoomMark>) -> Self {
         let mut out = Marks::default();
         for m in saved {
