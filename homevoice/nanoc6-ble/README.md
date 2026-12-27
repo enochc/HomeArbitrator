@@ -57,6 +57,8 @@ Every unit gets the same firmware. Plug a NanoC6 into USB-C and run:
 ./flash.sh
 ```
 
+`./flash.sh --help` lists the options and the `nanoc6.env` settings.
+
 It builds, flashes and then shows the serial log. You want:
 
 ```
