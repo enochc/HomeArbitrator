@@ -114,6 +114,38 @@ fn back_closes_one_layer_at_a_time() {
 }
 
 #[test]
+fn a_touch_beside_a_tall_menu_does_not_close_it() {
+    let (ui, screen) = phone();
+    let beside = 6.0;
+    // Room settings are taller than a phone on its side: a drag beside them scrolls
+    // them, and neither that nor a tap closes them.
+    ui.window().set_size(PhysicalSize::new(780, 336));
+    screen.open_room_menu(&ui, 2);
+    settle();
+    tap(&ui, beside, 180.0);
+    assert!(ui.get_room_menu_open());
+    let before = ui.window().take_snapshot().unwrap();
+    drag(&ui, (beside, 250.0), (beside, 150.0));
+    assert!(ui.get_room_menu_open());
+    assert!(ui.window().take_snapshot().unwrap().as_bytes() != before.as_bytes(), "it scrolled");
+    assert!(press(&ui, Key::Back));
+    assert!(!ui.get_room_menu_open());
+
+    // A small menu still closes that way.
+    ui.window().set_size(PhysicalSize::new(400, 820));
+    screen.open_menu(&ui, 13);
+    settle();
+    tap(&ui, beside, 240.0);
+    assert!(!ui.get_menu_open());
+
+    // The automation editor holds unsaved work.
+    ui.set_auto_editor_open(true);
+    settle();
+    tap(&ui, beside, 240.0);
+    assert!(ui.get_auto_editor_open());
+}
+
+#[test]
 fn back_still_works_after_a_text_box_had_the_keyboard() {
     let (ui, screen) = phone();
     screen.open_room_menu(&ui, 3);

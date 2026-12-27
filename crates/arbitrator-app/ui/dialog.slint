@@ -4,7 +4,8 @@ import { Theme } from "theme.slint";
 import { ActionButton, IconButton } from "widgets.slint";
 
 // A dialog over the page. Its title and the ways out of it stay put; the rest
-// scrolls when the screen is too short for it.
+// scrolls when the screen is too short for it. A touch beside it closes a small
+// one. Beside a tall one that is a finger that wanted to scroll, so it scrolls.
 export component MenuDialog inherits Rectangle {
     in property <string> title;
     // Which part of it shows, under the title. Empty for its first page.
@@ -22,9 +23,22 @@ export component MenuDialog inherits Rectangle {
     property <length> free: self.height - self.inset-top - self.inset-bottom;
     // Another page starts at its top.
     changed part => { body.content-y = 0; }
+    property <bool> tall: head.height + content.preferred-height > root.free * 2 / 3;
+    // Where the page was when a finger came down beside it.
+    property <length> scrolled-from;
 
     background: #000000a8;
-    TouchArea { clicked => { root.close(); } }
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.scrolled-from = body.content-y; }
+        }
+        moved => {
+            if root.scrolls {
+                body.content-y = Math.clamp(root.scrolled-from + self.mouse-y - self.pressed-y, Math.min(body.height - content.preferred-height, 0px), 0px);
+            }
+        }
+        clicked => { if !root.tall { root.close(); } }
+    }
     Rectangle {
         width: Math.min(parent.width - 32px, 430px);
         height: Math.min(root.free - 32px, head.height + content.preferred-height);

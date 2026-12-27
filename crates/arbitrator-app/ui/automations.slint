@@ -694,7 +694,8 @@ export component AutomationEditorModal inherits Rectangle {
     callback save();
 
     background: #000000b4;
-    TouchArea { clicked => { root.close(); } }
+    // It fills the screen and holds unsaved work: a touch beside it does nothing.
+    TouchArea { }
 
     Rectangle {
         width: Math.min(parent.width - 20px, 640px);

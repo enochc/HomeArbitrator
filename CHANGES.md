@@ -5,6 +5,16 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-27: Tall menus stay open when touched beside
+
+App only.
+
+- A device or room menu that takes most of the screen closes only with its close
+  button, Back or Esc. A finger beside it scrolls it instead of closing it. A
+  small menu still closes when you touch beside it.
+- The automation editor never closes on a touch beside it, so a half-written
+  rule isn't lost.
+
 ## 2026-12-27: Simpler device and room menus
 
 App only.
