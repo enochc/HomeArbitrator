@@ -111,7 +111,8 @@ To watch a board's log without building or flashing:
   stopped in its bootloader until you press `Ctrl+R` or replug it.
 
 To see the settings of a board on USB, even one that can't join Wi-Fi, run
-`./flash.sh --info`. It shows what is saved on the board, and the room,
+`./flash.sh --info`. It shows the firmware version and whether that is what this
+folder would flash now, what is saved on the board, and the room,
 MeatHandler address and Wi-Fi it uses when it starts. It never shows the token
 or Wi-Fi password, only whether they are saved. It restarts the board twice.
 

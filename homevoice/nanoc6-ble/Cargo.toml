@@ -1,6 +1,6 @@
 [package]
 name         = "nanoc6-ble"
-version      = "0.1.0"
+version      = "0.2.0"
 edition      = "2024"
 rust-version = "1.95"
 description  = "HomeVoice BLE room scanner firmware for the M5Stack NanoC6 (ESP32-C6)"

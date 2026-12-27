@@ -14,12 +14,12 @@ Usage: ./flash.sh [options]
   ./flash.sh --port /dev/cu.usbmodem1101   pick the board when several are plugged in
   ROOM="Family Room" ./flash.sh            starting room for this board
   RSSI_OFFSET=5 ./flash.sh                 this board reads 5 dB weak
-  ./flash.sh --info                        show the connected board's settings
+  ./flash.sh --info                        show the connected board's version and settings
 
 Options:
   -h, --help, help, man   show this help; nothing is built or flashed
-  --info                  show the settings of the board on USB, without building
-                          firmware or flashing; needs no nanoc6.env or Wi-Fi.
+  --info                  show the firmware version and settings of the board on
+                          USB, without building firmware or flashing; needs no nanoc6.env or Wi-Fi.
                           Restarts the board twice; takes up to half a minute
   -p, --port <port>       USB port of the board (ls /dev/cu.usbmodem*)
   -B, --baud <rate>       flashing speed
@@ -55,7 +55,20 @@ need_espflash() {
   command -v espflash >/dev/null || { echo "Install espflash first: cargo install espflash --locked" >&2; exit 1; }
 }
 
-# Show the board's settings: the saved ones from its flash, then what it says it
+# What a build from this folder is called: the version in Cargo.toml and the
+# commit that last changed the firmware, plus "changed" for uncommitted edits.
+firmware_version() {
+  local files="src build.rs Cargo.toml Cargo.lock rust-toolchain.toml .cargo" number commit
+  number="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+  # shellcheck disable=SC2086  # a list of paths
+  commit="$(git log -1 --format=%h --abbrev=7 -- $files 2>/dev/null || true)"
+  [ -n "$commit" ] || { echo "$number"; return; }
+  # shellcheck disable=SC2086
+  [ -z "$(git status --porcelain -- $files)" ] || commit="$commit changed"
+  echo "$number ($commit)"
+}
+
+# Show the board's firmware and settings: the saved ones from its flash, then what it says it
 # uses when it starts. Values built into the firmware can't be read from flash.
 # Arguments go to espflash.
 info() {
@@ -64,7 +77,7 @@ info() {
   tmp="$(mktemp -d)"
   tty="$(stty -g 2>/dev/null || true)"
   pid=""
-  # The copy holds the token and Wi-Fi password, so it never outlives this.
+  # The copy may hold the token and Wi-Fi password, so it never outlives this.
   trap 'cleanup' EXIT
   trap 'exit 130' INT TERM
 
@@ -74,16 +87,16 @@ info() {
   reader="beacon-tests/target/$host/debug/saved-settings"
 
   echo "== Reading the board over USB"
-  # The nvs partition of espflash's default partition table.
-  if ! espflash read-flash --non-interactive --chip esp32c6 "$@" 0x9000 0x1000 "$tmp/nvs" </dev/null >"$tmp/out" 2>&1; then
+  # espflash's default partition table: settings at 0x9000 (nvs), then the
+  # firmware at 0x10000, of which this reads the version and the texts.
+  if ! espflash read-flash --non-interactive --chip esp32c6 "$@" 0x9000 0x38000 "$tmp/flash" </dev/null >"$tmp/out" 2>&1; then
     cat "$tmp/out" >&2
     echo "Could not read the board. Close any open log (Ctrl+C) and check the cable; with several boards, add --port. If the board stays quiet afterwards, unplug it and plug it back in." >&2
     exit 1
   fi
   echo
-  echo "Saved on the board (kept when flashing; wins over built-in values):"
-  "$reader" "$tmp/nvs"
-  rm -f "$tmp/nvs"
+  "$reader" "$tmp/flash" "$(firmware_version)"
+  rm -f "$tmp/flash"
 
   echo
   echo "In use, from its startup log:"
@@ -146,7 +159,8 @@ load_token
 
 need_espflash
 
-export WIFI_SSID WIFI_PASSWORD MH_VOICE_TOKEN MEATHANDLER_URL RSSI_OFFSET ROOM
-echo "== Building"
+FIRMWARE_VERSION="$(firmware_version)"
+export FIRMWARE_VERSION WIFI_SSID WIFI_PASSWORD MH_VOICE_TOKEN MEATHANDLER_URL RSSI_OFFSET ROOM
+echo "== Building $FIRMWARE_VERSION"
 cargo build --release
 espflash flash --chip esp32c6 --monitor "$@" target/riscv32imac-unknown-none-elf/release/nanoc6-ble

@@ -1632,7 +1632,7 @@ checksum = "3929f2b5633d29cf7b6624992e5f3c1e9334f1193423e12d17be4faf678cde3f"
 
 [[package]]
 name = "nanoc6-ble"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bt-hci",
  "critical-section",

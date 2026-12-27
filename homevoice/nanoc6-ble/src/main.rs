@@ -67,7 +67,26 @@ use trouble_host::prelude::*;
 
 extern crate alloc;
 
-esp_bootloader_esp_idf::esp_app_desc!();
+/// Shown at startup, in `GET /` and by `flash.sh --info`. `flash.sh` adds the
+/// commit that last changed the firmware, as in `0.2.0 (1a2b3c4)`.
+const VERSION: &str = match option_env!("FIRMWARE_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+// The defaults of `esp_app_desc!()`, except for the version. Its build date is
+// when the dependency was compiled, so it doesn't tell builds apart.
+esp_bootloader_esp_idf::esp_app_desc!(
+    VERSION,
+    env!("CARGO_PKG_NAME"),
+    esp_bootloader_esp_idf::BUILD_TIME,
+    esp_bootloader_esp_idf::BUILD_DATE,
+    esp_bootloader_esp_idf::ESP_IDF_COMPATIBLE_VERSION,
+    esp_bootloader_esp_idf::MMU_PAGE_SIZE,
+    0,
+    u16::MAX,
+    esp_bootloader_esp_idf::SECURE_VERSION
+);
 
 // Build-time settings. `flash.sh` sets these from `nanoc6.env`.
 const WIFI_SSID: &str = env!("WIFI_SSID");
@@ -288,6 +307,7 @@ async fn main(spawner: Spawner) -> ! {
     let mut flash = FlashStorage::new(peripherals.FLASH, Default::default()).expect("flash init");
     let stored = load_settings(&mut flash);
     critical_section::with(|cs| *SETTINGS.borrow_ref_mut(cs) = stored.clone());
+    info!("Firmware version {VERSION}");
     match current_room() {
         Some(r) => info!("nanoc6-ble starting: room={r:?} -> {}/api/voice/presence", current_url(&stored)),
         None => warn!("nanoc6-ble starting with no room set; reports wait until one is set"),
@@ -833,7 +853,7 @@ fn handle_settings(req: &http::Request<'_>, flash: &mut FlashStorage<'_>, mac: [
             s,
             ",\"restarting\":{restart},\"mac\":\"{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}\",\"version\":\"{}\"",
             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-            env!("CARGO_PKG_VERSION")
+            VERSION
         )?;
         let up = Instant::now().as_secs() as u32;
         let ago = |at: &AtomicU32| match at.load(Ordering::Relaxed) {
