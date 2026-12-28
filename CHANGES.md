@@ -5,6 +5,32 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-27: Simpler People, Automations, Settings and Room tracking
+
+App only. Nothing was taken out; what isn't needed at a glance is one tap
+further.
+
+- **People** is one line per person: name, when last heard, room. Tapping someone
+  offers the other rooms ("Wrong room? Pick the right one", which was "Here"),
+  Rename, "Signal details" with every scanner's reading, and Remove. A phone in no
+  room and not heard for a day or more is folded at the end of the list. The last
+  four moves show, the rest behind "Show all". A link leads to Room tracking.
+- **Automations** is one line and a switch per rule. Tapping one shows its When /
+  If / Then, when it last ran, and Run now, Edit and Delete. "Lights follow
+  people" says where it is on, and opens to its rooms and its wait. Home
+  Assistant's own rules, and any left over from MeatHandler, are folded. The
+  starter templates moved into New automation.
+- Scripts and scenes in no room moved from the room lists to the Automations page.
+- **Settings** starts with you, voice and this phone; the server is last. Your
+  name, volume and voice, the beacon's options and the server are one line each
+  with "Change". One that is empty is open already, and so is the server when the
+  app can't get in.
+- **Room tracking** starts with the walk test. The update speed (with Pause and
+  "Update now"), and on a phone the scanners, the phones and the event log, open
+  from a line each. What is open stays open after a look at another page.
+- The update speed and Pause only apply to Room tracking now. They also slowed or
+  stopped the People page before, which updates every 5 seconds.
+
 ## 2026-12-27: Tall menus stay open when touched beside
 
 App only.

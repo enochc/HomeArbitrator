@@ -1,7 +1,8 @@
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { Icons, VectorIcon } from "icons.slint";
+import { ListCaption, ListCard, ListRow } from "nav.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, IconButton, ToggleSwitch } from "widgets.slint";
+import { ActionButton, DeviceItem, DeviceTile, IconButton, ToggleSwitch } from "widgets.slint";
 
 export struct AutomationCardItem {
     id: string,
@@ -35,37 +36,14 @@ export struct RuleLightItem {
 export struct RoomRuleGroup {
     rule: string, // "lights_follow"
     rooms: [RoomRuleItem],
+    // How many rooms have it on, and the first of those.
+    on: int,
+    on-in: string,
 }
 
 export struct DraftListItem {
     index: int,
     label: string,
-}
-
-component OriginPill inherits Rectangle {
-    in property <string> origin;
-    height: 20px;
-    width: pill-txt.preferred-width + 14px;
-    border-radius: 10px;
-    background: origin == "arbitrator" ? Theme.accent.with-alpha(0.16)
-        : origin == "legacy_homevoice" ? Theme.active.with-alpha(0.18)
-        : Theme.surface-alt;
-    border-width: 1px;
-    border-color: origin == "arbitrator" ? Theme.accent.with-alpha(0.35)
-        : origin == "legacy_homevoice" ? Theme.active.with-alpha(0.45)
-        : Theme.border;
-    pill-txt := Text {
-        text: origin == "arbitrator" ? @tr("Arbitrator")
-            : origin == "legacy_homevoice" ? @tr("Legacy")
-            : @tr("Home Assistant");
-        color: origin == "arbitrator" ? Theme.accent
-            : origin == "legacy_homevoice" ? Theme.active
-            : Theme.muted;
-        font-size: 12px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
 }
 
 component RuleLine inherits HorizontalLayout {
@@ -131,251 +109,327 @@ component TemplateChip inherits Rectangle {
     }
 }
 
-component AutomationCard inherits Rectangle {
+// What a rule does in full, when it last ran, and what you can do with it.
+component AutomationDetails inherits VerticalLayout {
     in property <AutomationCardItem> item;
     in property <bool> busy;
-    callback toggle(string, bool);
-    callback run(string);
-    callback edit(string);
-    callback remove(string);
+    callback run();
+    callback edit();
+    callback remove();
+    property <bool> confirming;
+    // Home Assistant's own rules can only be changed there.
+    property <bool> ours: item.origin == "arbitrator";
+    property <bool> old: item.origin == "legacy_homevoice";
 
-    property <bool> confirming-delete: false;
-
-    background: item.enabled ? Theme.surface-active : Theme.surface;
-    border-radius: Theme.radius;
-    border-width: 1px;
-    border-color: item.enabled ? Theme.active.with-alpha(0.32) : Theme.border;
-    height: card-layout.preferred-height;
-
-    card-layout := VerticalLayout {
-        padding: 14px;
-        spacing: 9px;
-
-        HorizontalLayout {
-            spacing: 10px;
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: 34px;
-                    height: 34px;
-                    border-radius: 10px;
-                    background: item.enabled ? Theme.active.with-alpha(0.18) : Theme.surface-alt;
-                    border-width: 1px;
-                    border-color: item.enabled ? Theme.active.with-alpha(0.35) : Theme.border;
-                    VectorIcon {
-                        commands: Icons.automation;
-                        tint: item.enabled ? Theme.active : Theme.muted;
-                        icon-size: 17px;
-                    }
-                }
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 3px;
-                Text {
-                    text: item.name;
-                    color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 700;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    alignment: start;
-                    OriginPill { origin: item.origin; }
-                    if item.last-triggered != "": Text {
-                        text: @tr("Ran {}", item.last-triggered);
-                        color: Theme.muted;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 0;
-                ToggleSwitch {
-                    label: item.name;
-                    checked: item.enabled;
-                    controlled: true;
-                    enabled: !root.busy;
-                    active-color: Theme.accent;
-                    toggled(on) => { root.toggle(item.id, on); }
-                }
-            }
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-bottom: 14px;
+    spacing: 10px;
+    if item.description != "": Text {
+        text: item.description;
+        color: Theme.text-secondary;
+        font-size: 14px;
+        wrap: word-wrap;
+    }
+    if item.when-text != "" || item.if-text != "" || item.then-text != "": Rectangle {
+        background: Theme.bg.with-alpha(0.55);
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        height: rules-box.preferred-height;
+        rules-box := VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            if item.when-text != "": RuleLine { tag: @tr("WHEN"); value: item.when-text; tag-color: Theme.accent; }
+            if item.if-text != "": RuleLine { tag: @tr("IF"); value: item.if-text; tag-color: Theme.model; }
+            if item.then-text != "": RuleLine { tag: @tr("THEN"); value: item.then-text; tag-color: Theme.active; }
         }
-
-        if item.description != "": Text {
-            text: item.description;
+    }
+    Text {
+        text: item.last-triggered != "" ? @tr("Last ran {}", item.last-triggered) : @tr("Hasn't run yet");
+        color: Theme.muted;
+        font-size: 13px;
+    }
+    if !root.confirming: FlexboxLayout {
+        spacing: 8px;
+        ActionButton {
+            text: @tr("Run now");
+            icon: Icons.play;
+            compact: true;
+            enabled: !root.busy;
+            clicked => { root.run(); }
+        }
+        if root.ours: ActionButton {
+            text: @tr("Edit");
+            icon: Icons.edit;
+            compact: true;
+            enabled: !root.busy;
+            clicked => { root.edit(); }
+        }
+        if root.ours || root.old: ActionButton {
+            text: root.old ? @tr("Remove") : @tr("Delete");
+            variant: root.old ? "danger" : "ghost";
+            compact: true;
+            enabled: !root.busy;
+            clicked => { root.confirming = true; }
+        }
+    }
+    if root.confirming: HorizontalLayout {
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: @tr("Delete this rule?");
             color: Theme.text-secondary;
-            font-size: 13px;
+            font-size: 14px;
             wrap: word-wrap;
+            vertical-alignment: center;
         }
-
-        if item.when-text != "" || item.if-text != "" || item.then-text != "": Rectangle {
-            background: Theme.bg.with-alpha(0.55);
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: Theme.border-subtle;
-            height: rules-box.preferred-height;
-            rules-box := VerticalLayout {
-                padding: 10px;
-                spacing: 6px;
-                if item.when-text != "": RuleLine { tag: @tr("WHEN"); value: item.when-text; tag-color: Theme.accent; }
-                if item.if-text != "": RuleLine { tag: @tr("IF"); value: item.if-text; tag-color: Theme.model; }
-                if item.then-text != "": RuleLine { tag: @tr("THEN"); value: item.then-text; tag-color: Theme.active; }
-            }
+        ActionButton {
+            text: @tr("Cancel");
+            variant: "ghost";
+            compact: true;
+            clicked => { root.confirming = false; }
         }
-
-        HorizontalLayout {
-            spacing: 8px;
-            ActionButton {
-                text: @tr("Run");
-                icon: Icons.play;
-                compact: true;
-                enabled: !root.busy;
-                clicked => { root.run(item.id); }
-            }
-            if item.origin == "arbitrator" && !root.confirming-delete: ActionButton {
-                text: @tr("Edit");
-                icon: Icons.edit;
-                compact: true;
-                enabled: !root.busy;
-                clicked => { root.edit(item.id); }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            if (item.origin == "arbitrator" || item.origin == "legacy_homevoice") && !root.confirming-delete: ActionButton {
-                text: item.origin == "legacy_homevoice" ? @tr("Remove") : @tr("Delete");
-                variant: item.origin == "legacy_homevoice" ? "danger" : "ghost";
-                compact: true;
-                enabled: !root.busy;
-                clicked => { root.confirming-delete = true; }
-            }
-            if root.confirming-delete: HorizontalLayout {
-                spacing: 6px;
-                ActionButton {
-                    text: @tr("Cancel");
-                    variant: "ghost";
-                    compact: true;
-                    clicked => { root.confirming-delete = false; }
-                }
-                ActionButton {
-                    text: @tr("Confirm remove");
-                    variant: "danger";
-                    compact: true;
-                    enabled: !root.busy;
-                    clicked => {
-                        root.confirming-delete = false;
-                        root.remove(item.id);
-                    }
-                }
+        ActionButton {
+            text: @tr("Delete");
+            variant: "danger";
+            compact: true;
+            enabled: !root.busy;
+            clicked => {
+                root.confirming = false;
+                root.remove();
             }
         }
     }
 }
 
-// A ready-made rule with a switch for every room.
-component RoomRuleCard inherits Rectangle {
+// One rule: its name, when it runs and its switch. Tapping it opens the rest.
+component AutomationRow inherits Rectangle {
+    in property <AutomationCardItem> item;
+    in property <bool> open;
+    in property <bool> busy;
+    // Not the first of its card.
+    in property <bool> line;
+    callback clicked();
+    callback toggle(bool);
+    callback run();
+    callback edit();
+    callback remove();
+
+    height: entry.preferred-height;
+    if root.line: Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border-subtle;
+    }
+    entry := VerticalLayout {
+        Rectangle {
+            border-radius: Theme.radius - 1px;
+            background: touch.pressed || touch.has-hover ? Theme.surface-hover.with-alpha(0.6) : transparent;
+            height: Math.max(64px, row.preferred-height);
+            touch := TouchArea {
+                accessible-role: button;
+                accessible-label: item.name;
+                accessible-description: item.when-text;
+                accessible-expandable: true;
+                accessible-expanded: root.open;
+                accessible-action-default => { root.clicked(); }
+                accessible-action-expand => { root.clicked(); }
+                mouse-cursor: pointer;
+                clicked => { root.clicked(); }
+            }
+            row := HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 12px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: item.name;
+                        color: Theme.text;
+                        font-size: 16px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    if item.when-text != "": Text {
+                        text: item.when-text;
+                        color: Theme.muted;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ToggleSwitch {
+                        label: item.name;
+                        checked: item.enabled;
+                        controlled: true;
+                        enabled: !root.busy;
+                        active-color: Theme.accent;
+                        toggled(on) => { root.toggle(on); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    VectorIcon {
+                        commands: root.open ? Icons.chevron-down : Icons.chevron-right;
+                        tint: Theme.muted;
+                        icon-size: 20px;
+                    }
+                }
+            }
+        }
+        if root.open: AutomationDetails {
+            item: root.item;
+            busy: root.busy;
+            run => { root.run(); }
+            edit => { root.edit(); }
+            remove => { root.remove(); }
+        }
+    }
+}
+
+// Lines of rules, one of them open at most.
+component Rules inherits VerticalLayout {
+    in property <[AutomationCardItem]> items;
+    // Something stands above the first line.
+    in property <bool> line;
+    in property <bool> busy;
+    // The rule whose details show, by its id.
+    in-out property <string> open;
+    callback toggle(string, bool);
+    callback run(string);
+    callback edit(string);
+    callback remove(string);
+    for a[i] in root.items: AutomationRow {
+        item: a;
+        line: root.line || i > 0;
+        busy: root.busy;
+        open: root.open == a.id;
+        clicked => { root.open = root.open == a.id ? "" : a.id; }
+        toggle(on) => { root.toggle(a.id, on); }
+        run => { root.run(a.id); }
+        edit => { root.edit(a.id); }
+        remove => { root.remove(a.id); }
+    }
+}
+
+// What a ready-made rule does, how long it waits, and a switch for every room.
+component RoomRule inherits VerticalLayout {
     in property <RoomRuleGroup> group;
     in property <bool> busy;
     in property <int> off-after; // minutes, -1 when the server has no such setting
     callback set(int, bool);
     callback set-off-after(int);
 
-    background: Theme.surface;
-    border-radius: Theme.radius;
-    border-width: 1px;
-    border-color: Theme.border;
-    height: rule-col.preferred-height;
-
-    rule-col := VerticalLayout {
-        padding: 14px;
-        spacing: 4px;
-        Text {
-            text: root.group.rule == "lights_follow" ? @tr("Lights follow people") : root.group.rule;
-            color: Theme.text;
-            font-size: 15px;
-            font-weight: 700;
-            wrap: word-wrap;
-        }
-        if root.group.rule == "lights_follow": Text {
-            text: @tr("From sunset to sunrise, the room's lights turn on when someone comes in, and off when they leave and no one else is there. Only people whose phone Arbitrator tracks count. Choose which lights in the room's settings (the pencil).");
-            color: Theme.text-secondary;
-            font-size: 13px;
-            wrap: word-wrap;
-        }
-        if root.group.rule == "lights_follow" && root.off-after >= 0: VerticalLayout {
-            padding-top: 8px;
-            padding-bottom: 4px;
-            spacing: 6px;
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-bottom: 14px;
+    spacing: 4px;
+    if root.group.rule == "lights_follow": Text {
+        text: @tr("From sunset to sunrise, the room's lights turn on when someone comes in, and off when they leave and no one else is there. Only people whose phone Arbitrator tracks count. Choose which lights in the room's settings (the pencil).");
+        color: Theme.text-secondary;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    for r in root.group.rooms: HorizontalLayout {
+        padding-top: 8px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
             Text {
-                text: root.off-after == 0 ? @tr("Wait to turn off: none")
-                    : @tr("Wait to turn off: {n} minute" | "Wait to turn off: {n} minutes" % root.off-after);
-                color: Theme.text;
+                text: r.room;
+                color: r.controls != "" ? Theme.text : Theme.muted;
                 font-size: 14px;
                 font-weight: 600;
+                overflow: elide;
             }
             Text {
-                text: @tr("How long lights stay on after the last person leaves any room. Coming back in time keeps them on.");
+                text: r.controls != "" ? r.controls : r.has-lights ? @tr("No lights chosen. Choose them in the room's settings.") : @tr("No lights in this room");
                 color: Theme.muted;
                 font-size: 12px;
                 wrap: word-wrap;
             }
-            FlexboxLayout {
-                spacing: 6px;
-                for m in [0, 1, 2, 5, 10, 15, 30]: TemplateChip {
-                    label: m == 0 ? @tr("Right away") : @tr("{} min", m);
-                    active: root.off-after == m;
-                    clicked => { if !root.busy && root.off-after != m { root.set-off-after(m); } }
-                }
+            if r.controls != "" && !r.sensor: Text {
+                text: @tr("No room sensor heard here yet");
+                color: Theme.active;
+                font-size: 12px;
+                wrap: word-wrap;
             }
         }
-        for r in root.group.rooms: HorizontalLayout {
-            padding-top: 8px;
-            spacing: 10px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 1px;
-                Text {
-                    text: r.room;
-                    color: r.controls != "" ? Theme.text : Theme.muted;
-                    font-size: 14px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-                Text {
-                    text: r.controls != "" ? r.controls : r.has-lights ? @tr("No lights chosen. Choose them in the room's settings.") : @tr("No lights in this room");
-                    color: Theme.muted;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                if r.controls != "" && !r.sensor: Text {
-                    text: @tr("No room sensor heard here yet");
-                    color: Theme.active;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            ToggleSwitch {
+                label: r.room;
+                checked: r.enabled;
+                controlled: true;
+                enabled: !root.busy && (r.enabled || r.controls != "");
+                active-color: Theme.accent;
+                toggled(on) => { root.set(r.room-id, on); }
             }
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 0;
-                ToggleSwitch {
-                    label: r.room;
-                    checked: r.enabled;
-                    controlled: true;
-                    enabled: !root.busy && (r.enabled || r.controls != "");
-                    active-color: Theme.accent;
-                    toggled(on) => { root.set(r.room-id, on); }
-                }
+        }
+    }
+    if root.group.rule == "lights_follow" && root.off-after >= 0: VerticalLayout {
+        padding-top: 14px;
+        spacing: 6px;
+        Text {
+            text: root.off-after == 0 ? @tr("Wait to turn off: none")
+                : @tr("Wait to turn off: {n} minute" | "Wait to turn off: {n} minutes" % root.off-after);
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+        }
+        Text {
+            text: @tr("How long lights stay on after the last person leaves any room. Coming back in time keeps them on.");
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        FlexboxLayout {
+            spacing: 6px;
+            for m in [0, 1, 2, 5, 10, 15, 30]: TemplateChip {
+                label: m == 0 ? @tr("Right away") : @tr("{} min", m);
+                active: root.off-after == m;
+                clicked => { if !root.busy && root.off-after != m { root.set-off-after(m); } }
             }
         }
     }
 }
 
+component Notice inherits Rectangle {
+    in property <string> text;
+    background: Theme.active.with-alpha(0.12);
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.active.with-alpha(0.40);
+    height: notice.preferred-height + 16px;
+    notice := Text {
+        x: 12px;
+        width: parent.width - 24px;
+        text: root.text;
+        color: Theme.text;
+        font-size: 13px;
+        wrap: word-wrap;
+        vertical-alignment: center;
+    }
+}
+
+component Caption inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 4px;
+    ListCaption { text: root.text; }
+}
+
+// Your rules, one line and a switch each. The ready-made rule, Home Assistant's
+// own rules and old ones open from a line of their own.
 export component AutomationsView inherits ScrollView {
-    in property <bool> narrow;
     in property <bool> busy;
     in property <string> note;
     in property <bool> ha-configured;
@@ -383,209 +437,167 @@ export component AutomationsView inherits ScrollView {
     in property <[AutomationCardItem]> legacy-items;
     in property <[AutomationCardItem]> ha-items;
     in property <[RoomRuleGroup]> room-rules;
+    // Scripts and scenes in no room.
+    in property <[DeviceItem]> routines;
 
     in property <int> off-after: -1;
     callback set-room-rule(string, int, bool);
     callback set-off-after(string, int);
-    callback open-new(string);
+    callback open-new();
     callback edit-item(string);
     callback remove-item(string);
     callback toggle-item(string, bool);
     callback run-item(string);
+    // (device, entity, action, value), as on a room's tiles.
+    callback action(int, string, string, float);
+    callback menu(int);
+
+    property <string> open-rule;
+    property <bool> follow-open;
+    property <bool> ha-open;
+    property <bool> legacy-open;
 
     content-width: self.visible-width;
+    content-height: column.preferred-height;
 
-    VerticalLayout {
-        padding-left: Theme.gap;
-        padding-right: Theme.gap;
-        padding-top: root.narrow ? 4px : 6px;
-        padding-bottom: Theme.gap;
-        spacing: 12px;
+    // A width of its own, so nothing in it can widen the page.
+    column := VerticalLayout {
+        x: 0;
+        y: 0;
+        width: Math.min(root.visible-width, 660px);
+        padding: Theme.gap;
+        padding-top: 0px;
+        spacing: 10px;
         alignment: start;
 
+        if root.note != "": Notice {
+            text: root.note == "server_outdated"
+                ? @tr("Update Arbitrator on the Pi to manage automations.")
+                : root.note == "automations_off"
+                ? @tr("Home Assistant REST access isn't configured on the server.")
+                : @tr("Couldn't load automations ({}).", root.note);
+        }
+        if !root.ha-configured && root.note == "": Notice {
+            text: @tr("Read-only for now: the server can't change automations in Home Assistant yet.");
+        }
+
+        if root.ha-configured: VerticalLayout {
+            spacing: 10px;
+            for g in root.room-rules: ListCard {
+                ListRow {
+                    line: false;
+                    folds: true;
+                    open: root.follow-open;
+                    icon: Icons.light;
+                    title: g.rule == "lights_follow" ? @tr("Lights follow people") : g.rule;
+                    note: g.on == 0 ? @tr("Off in every room") : g.on == 1 ? @tr("On in {}", g.on-in) : @tr("On in {} rooms", g.on);
+                    clicked => { root.follow-open = !root.follow-open; }
+                }
+                if root.follow-open: RoomRule {
+                    group: g;
+                    busy: root.busy;
+                    off-after: root.off-after;
+                    set(room, on) => { root.set-room-rule(g.rule, room, on); }
+                    set-off-after(m) => { root.set-off-after(g.rule, m); }
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 4px;
+            Caption { text: @tr("Yours"); }
+            ListCard {
+                if root.arbitrator-items.length == 0: VerticalLayout {
+                    padding: 16px;
+                    Text {
+                        text: @tr("None yet. A rule does something by itself, such as turning a light on when you come home.");
+                        color: Theme.muted;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+                Rules {
+                    items: root.arbitrator-items;
+                    busy: root.busy;
+                    open <=> root.open-rule;
+                    toggle(id, on) => { root.toggle-item(id, on); }
+                    run(id) => { root.run-item(id); }
+                    edit(id) => { root.edit-item(id); }
+                    remove(id) => { root.remove-item(id); }
+                }
+            }
+        }
         HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: @tr("Managed in Home Assistant using When / If / Then rules.");
-                color: Theme.muted;
-                font-size: 13px;
-                wrap: word-wrap;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
+            alignment: start;
+            ActionButton {
+                text: @tr("New automation");
+                icon: Icons.plus;
+                variant: "primary";
+                enabled: !root.busy && root.ha-configured;
+                clicked => { root.open-new(); }
             }
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 0;
-                ActionButton {
-                    text: @tr("New automation");
-                    icon: Icons.plus;
-                    variant: "primary";
-                    compact: root.narrow;
-                    enabled: !root.busy && root.ha-configured;
-                    clicked => { root.open-new("blank"); }
+        }
+
+        if root.legacy-items.length > 0: ListCard {
+            ListRow {
+                line: false;
+                folds: true;
+                open: root.legacy-open;
+                title: @tr("Left over from MeatHandler");
+                note: @tr("{n} old rule to replace" | "{n} old rules to replace" % root.legacy-items.length);
+                attention: true;
+                clicked => { root.legacy-open = !root.legacy-open; }
+            }
+            if root.legacy-open: VerticalLayout {
+                VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-bottom: 12px;
+                    Text {
+                        text: @tr("Make each one again with New automation, then remove the old one here.");
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+                Rules {
+                    items: root.legacy-items;
+                    line: true;
+                    busy: root.busy;
+                    open <=> root.open-rule;
+                    toggle(id, on) => { root.toggle-item(id, on); }
+                    run(id) => { root.run-item(id); }
+                    remove(id) => { root.remove-item(id); }
                 }
             }
         }
 
-        // Quick starts, on as many lines as they need.
-        if root.ha-configured: FlexboxLayout {
-            spacing: 6px;
-            Text {
-                height: 34px;
-                text: @tr("Templates:");
-                color: Theme.muted;
-                font-size: 12px;
-                font-weight: 600;
-                vertical-alignment: center;
+        if root.ha-items.length > 0: ListCard {
+            ListRow {
+                line: false;
+                folds: true;
+                open: root.ha-open;
+                title: @tr("From Home Assistant");
+                note: @tr("{n} rule, managed there" | "{n} rules, managed there" % root.ha-items.length);
+                clicked => { root.ha-open = !root.ha-open; }
             }
-            TemplateChip { label: @tr("Arrive home"); clicked => { root.open-new("arrive_home"); } }
-            TemplateChip { label: @tr("Leave home"); clicked => { root.open-new("leave_home"); } }
-            TemplateChip { label: @tr("Room light on"); clicked => { root.open-new("room_light_on"); } }
-            TemplateChip { label: @tr("Room light off"); clicked => { root.open-new("room_light_off"); } }
-        }
-
-        if root.note != "": Rectangle {
-            background: Theme.active.with-alpha(0.14);
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: Theme.active.with-alpha(0.45);
-            height: note-txt.preferred-height + 16px;
-            note-txt := Text {
-                x: 12px;
-                width: parent.width - 24px;
-                text: root.note == "server_outdated"
-                    ? @tr("Update Arbitrator on the Pi to manage automations.")
-                    : root.note == "automations_off"
-                    ? @tr("Home Assistant REST access isn't configured on the server.")
-                    : @tr("Couldn't load automations ({}).", root.note);
-                color: Theme.text;
-                font-size: 13px;
-                wrap: word-wrap;
-                vertical-alignment: center;
-            }
-        }
-
-        if !root.ha-configured && root.note == "": Rectangle {
-            background: Theme.active.with-alpha(0.10);
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: Theme.active.with-alpha(0.32);
-            height: ha-off-txt.preferred-height + 16px;
-            ha-off-txt := Text {
-                x: 12px;
-                width: parent.width - 24px;
-                text: @tr("Read-only for now: the server can't change automations in Home Assistant yet.");
-                color: Theme.text-secondary;
-                font-size: 13px;
-                wrap: word-wrap;
-                vertical-alignment: center;
-            }
-        }
-
-        if root.ha-configured && root.room-rules.length > 0: VerticalLayout {
-            spacing: 8px;
-            Text {
-                text: @tr("Ready-made rules");
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 700;
-            }
-            for g in root.room-rules: RoomRuleCard {
-                group: g;
+            if root.ha-open: Rules {
+                items: root.ha-items;
+                line: true;
                 busy: root.busy;
-                off-after: root.off-after;
-                set(room, on) => { root.set-room-rule(g.rule, room, on); }
-                set-off-after(m) => { root.set-off-after(g.rule, m); }
-            }
-        }
-
-        if root.legacy-items.length > 0: VerticalLayout {
-            spacing: 8px;
-            Rectangle {
-                background: Theme.active.with-alpha(0.10);
-                border-radius: 10px;
-                border-width: 1px;
-                border-color: Theme.active.with-alpha(0.32);
-                height: leg-banner.preferred-height + 16px;
-                leg-banner := Text {
-                    x: 12px;
-                    width: parent.width - 24px;
-                    text: @tr("Legacy MeatHandler automations found in Home Assistant. Recreate them with the templates above, then remove the old copies here.");
-                    color: Theme.text;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                }
-            }
-            for a in root.legacy-items: AutomationCard {
-                item: a;
-                busy: root.busy;
+                open <=> root.open-rule;
                 toggle(id, on) => { root.toggle-item(id, on); }
                 run(id) => { root.run-item(id); }
-                edit(id) => { root.edit-item(id); }
-                remove(id) => { root.remove-item(id); }
             }
         }
 
-        Text {
-            text: @tr("Arbitrator automations");
-            color: Theme.text;
-            font-size: 15px;
-            font-weight: 700;
-        }
-        if root.arbitrator-items.length == 0: Rectangle {
-            background: Theme.surface;
-            border-radius: Theme.radius;
-            border-width: 1px;
-            border-color: Theme.border;
-            height: empty-col.preferred-height;
-            empty-col := VerticalLayout {
-                padding: 16px;
-                spacing: 4px;
-                Text {
-                    text: @tr("No Arbitrator automations yet.");
-                    color: Theme.text;
-                    font-size: 14px;
-                    font-weight: 600;
-                }
-                Text {
-                    text: @tr("Pick a template above or tap New automation to build a When / If / Then rule.");
-                    color: Theme.muted;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
-            }
-        }
-        for a in root.arbitrator-items: AutomationCard {
-            item: a;
-            busy: root.busy;
-            toggle(id, on) => { root.toggle-item(id, on); }
-            run(id) => { root.run-item(id); }
-            edit(id) => { root.edit-item(id); }
-            remove(id) => { root.remove-item(id); }
-        }
-
-        if root.ha-items.length > 0: VerticalLayout {
+        if root.routines.length > 0: VerticalLayout {
             spacing: 8px;
-            Text {
-                text: @tr("Other Home Assistant automations");
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 700;
-            }
-            Text {
-                text: @tr("Managed directly in Home Assistant. You can turn them on, off, or run them here.");
-                color: Theme.muted;
-                font-size: 13px;
-                wrap: word-wrap;
-            }
-            for a in root.ha-items: AutomationCard {
-                item: a;
-                busy: root.busy;
-                toggle(id, on) => { root.toggle-item(id, on); }
-                run(id) => { root.run-item(id); }
-                edit(id) => { root.edit-item(id); }
-                remove(id) => { root.remove-item(id); }
+            Caption { text: @tr("Scripts and scenes"); }
+            for d in root.routines: DeviceTile {
+                device: d;
+                action(entity, name, value) => { root.action(d.id, entity, name, value); }
+                menu => { root.menu(d.id); }
             }
         }
     }

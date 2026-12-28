@@ -71,6 +71,8 @@ const TRIGGER_KINDS: &[&str] = &[
 const EDGE_TRAIL: usize = 12;
 /// Seconds between readings while a room's signals show.
 const SIGNALS_EVERY_S: u64 = 2;
+/// How often the People page updates.
+const PEOPLE_EVERY_S: u64 = 5;
 
 const SUN_EVENTS: &[&str] = &["Sunset", "Sunrise"];
 
@@ -275,7 +277,6 @@ impl Screen {
                 ui.set_floors(model(floors.iter().map(|f| FloorItem {
                     id: f.id.unwrap_or(0) as i32,
                     name: f.name.as_str().into(),
-                    routines: f.routines,
                     rooms: model(f.rooms.iter().map(|r| {
                         let (people, people_n) = here(r.id);
                         RoomItem {
@@ -305,15 +306,29 @@ impl Screen {
         self.last_by_room = Some(by_room);
 
         let p = self.presence.as_ref();
-        let people = self
+        let shown = ui.get_people();
+        let people: Vec<(PersonItem, bool)> = self
             .presence
             .iter()
-            .flat_map(view::people_list)
-            .map(|person| person_item(self.home.as_ref(), person, &self.telemetry))
+            .flat_map(|p| view::people_list(p).into_iter().map(move |person| (p, person)))
+            .map(|(p, person)| {
+                let old = shown.iter().find(|o| o.beacon == person.beacon.as_str());
+                (person_item(self.home.as_ref(), p, person, &self.telemetry, old), view::quiet(person))
+            })
             .collect();
-        // In place, so a name being typed on a card outlives the next reading.
-        if let Some(new) = update_rows(&ui.get_people(), people, |a, b| a.beacon == b.beacon && a.name == b.name) {
+        let (quiet, around): (Vec<_>, Vec<_>) = people.iter().cloned().partition(|(_, quiet)| *quiet);
+        // In place, so what is open or being typed on a card outlives the next
+        // reading.
+        let same = |a: &PersonItem, b: &PersonItem| a.beacon == b.beacon && a.name == b.name;
+        let items = |of: Vec<(PersonItem, bool)>| of.into_iter().map(|(item, _)| item).collect();
+        if let Some(new) = update_rows(&shown, items(people), same) {
             ui.set_people(new);
+        }
+        if let Some(new) = update_rows(&ui.get_people_around(), items(around), same) {
+            ui.set_people_around(new);
+        }
+        if let Some(new) = update_rows(&ui.get_people_quiet(), items(quiet), same) {
+            ui.set_people_quiet(new);
         }
         let around = |p: &&arbitrator_api::PersonPresence| p.last_heard_s.is_some_and(|s| s < STALE_PHONE_S);
         ui.set_people_count(p.map(|p| p.people.iter().filter(around).count() as i32).unwrap_or(0));
@@ -441,6 +456,10 @@ impl Screen {
         if let Some(new) = update_rows(&ui.get_devices(), tiles, |a, b| a.id == b.id) {
             ui.set_devices(new);
         }
+        let routines = view::tiles(home, view::ROUTINES).into_iter().map(|t| self.device_item(t)).collect();
+        if let Some(new) = update_rows(&ui.get_routines(), routines, |a, b| a.id == b.id) {
+            ui.set_routines(new);
+        }
         match view::duplicate_in(home, &self.duplicates, room) {
             Some(d) => {
                 if !ui.get_dup_shown() || ui.get_dup_keep() != d.keep as i32 || ui.get_dup_from() != d.from as i32 {
@@ -541,6 +560,8 @@ impl Screen {
         };
         ui.set_room_rules(model(rules.into_iter().map(|(rule, rooms)| RoomRuleGroup {
             rule: rule.into(),
+            on: rooms.iter().filter(|r| r.enabled).count() as i32,
+            on_in: rooms.iter().find(|r| r.enabled).map(|r| r.room.as_str()).unwrap_or_default().into(),
             rooms: model(rooms.into_iter().map(|r| RoomRuleItem {
                 room_id: r.room_id as i32,
                 room: r.room.into(),
@@ -1155,11 +1176,12 @@ impl Screen {
     /// Draw one device again, and nothing else.
     fn show_device(&self, ui: &AppWindow, device: i64) {
         let Some(d) = self.home.as_ref().and_then(|h| h.devices.iter().find(|d| d.id == device)) else { return };
-        let tiles = ui.get_devices();
-        if let Some(i) = tiles.iter().position(|t| t.id as i64 == device) {
-            let item = self.device_item(view::tile(d));
-            if tiles.row_data(i).as_ref() != Some(&item) {
-                tiles.set_row_data(i, item);
+        for tiles in [ui.get_devices(), ui.get_routines()] {
+            if let Some(i) = tiles.iter().position(|t| t.id as i64 == device) {
+                let item = self.device_item(view::tile(d));
+                if tiles.row_data(i).as_ref() != Some(&item) {
+                    tiles.set_row_data(i, item);
+                }
             }
         }
         if ui.get_menu_device() as i64 == device {
@@ -1270,10 +1292,14 @@ fn model<T: Clone + 'static>(items: impl Iterator<Item = T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(items.collect::<Vec<T>>())))
 }
 
+/// `old` is the same phone as it shows now, if it does: its lists stay, so a
+/// button in them keeps the finger that is on it.
 fn person_item(
     home: Option<&Home>,
+    presence: &Presence,
     p: &arbitrator_api::PersonPresence,
     telemetry: &debug::PresenceTelemetry,
+    old: Option<PersonItem>,
 ) -> PersonItem {
     let label = view::person_label(p);
     let metrics = debug::person_signal_metrics(p);
@@ -1284,31 +1310,37 @@ fn person_item(
         (Some(lead), Some(other)) => format!("Lead +{lead:.1} dB over {other}"),
         _ => String::new(),
     };
+    let named = p.name.as_deref().is_some_and(|n| !n.is_empty());
+    let scanners = view::scanner_order(home, &p.scanners, |s| &s.room).into_iter().map(|s| {
+        let delta_text = telemetry
+            .reading_delta(&p.beacon, &label, &s.room)
+            .map(|d| format!("{d:+.1}"))
+            .unwrap_or_default();
+        ScannerItem {
+            room: s.room.as_str().into(),
+            rssi: s.rssi.round() as i32,
+            rssi_text: format!("{:.1} dBm", s.rssi).into(),
+            delta_text: delta_text.into(),
+            strength: debug::rssi_strength(s.rssi),
+            winner: p.room.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(&s.room)),
+            age_s: s.age_s.min(i32::MAX as u64) as i32,
+            fresh: s.fresh,
+        }
+    });
+    let other_rooms = view::other_rooms(home, presence, p).into_iter().map(SharedString::from);
+    let (old_scanners, old_rooms) = old.map(|o| (o.scanners, o.other_rooms)).unwrap_or_default();
     PersonItem {
         name: label.as_str().into(),
-        named: p.name.as_deref().is_some_and(|n| !n.is_empty()),
+        initial: label.trim().chars().next().filter(|_| named).map_or("?".into(), |c| c.to_uppercase().collect::<String>()).into(),
+        named,
         beacon: p.beacon.as_str().into(),
         room: p.room.as_deref().unwrap_or("").into(),
         known_room: p.room.as_deref().is_some_and(|r| home.is_none_or(|h| view::match_room(h, r).is_some())),
         margin_text: margin_text.into(),
         flapping_risk: metrics.flapping_risk,
         heard_s: p.last_heard_s.map(|s| s.min(i32::MAX as u64) as i32).unwrap_or(-1),
-        scanners: model(view::scanner_order(home, &p.scanners, |s| &s.room).into_iter().map(|s| {
-            let delta_text = telemetry
-                .reading_delta(&p.beacon, &label, &s.room)
-                .map(|d| format!("{d:+.1}"))
-                .unwrap_or_default();
-            ScannerItem {
-                room: s.room.as_str().into(),
-                rssi: s.rssi.round() as i32,
-                rssi_text: format!("{:.1} dBm", s.rssi).into(),
-                delta_text: delta_text.into(),
-                strength: debug::rssi_strength(s.rssi),
-                winner: p.room.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(&s.room)),
-                age_s: s.age_s.min(i32::MAX as u64) as i32,
-                fresh: s.fresh,
-            }
-        })),
+        scanners: update_rows(&old_scanners, scanners.collect(), |a, b| a.room == b.room).unwrap_or(old_scanners),
+        other_rooms: update_rows(&old_rooms, other_rooms.collect(), |a, b| a == b).unwrap_or(old_rooms),
     }
 }
 
@@ -1589,7 +1621,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             screen.clone(),
             live.clone(),
             clock.clone(),
-            Rc::new(RefCell::new((false, 5u64, false))),
+            Rc::new(RefCell::new((false, PEOPLE_EVERY_S))),
         );
         move || {
             let Some(ui) = ui_w.upgrade() else { return };
@@ -1599,10 +1631,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let active_view = (people_open || debug_open || signals_open) && ui.get_on_screen();
             worker.ask_why(signals_open && ui.get_debug_build());
             let mut st = live_state.borrow_mut();
-            if debug_open && !st.2 && ui.get_poll_interval_s() == 5 {
-                ui.set_poll_interval_s(2);
-            }
-            st.2 = debug_open;
 
             if !active_view {
                 live.stop();
@@ -1621,9 +1649,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 });
             }
 
-            // Pause and the interval belong to the page they are on.
-            let paused = ui.get_live_paused() && !signals_open;
-            let secs = if signals_open { SIGNALS_EVERY_S } else { ui.get_poll_interval_s().clamp(1, 30) as u64 };
+            // Pause and the interval belong to Room tracking, where they are set.
+            let paused = ui.get_live_paused() && debug_open && !signals_open;
+            let secs = if signals_open {
+                SIGNALS_EVERY_S
+            } else if debug_open {
+                ui.get_poll_interval_s().clamp(1, 30) as u64
+            } else {
+                PEOPLE_EVERY_S
+            };
             if paused {
                 live.stop();
                 ui.set_live_active(false);

@@ -302,20 +302,25 @@ fn room_tracking_scrolls_to_its_end_on_a_small_phone() {
     ui.window().set_size(PhysicalSize::new(360, 700));
     ui.set_page(Page::Tracking);
     settle();
-    // "Poll now", the last button of the top row, is inside the screen.
-    tap(&ui, 260.0, 144.0);
-    assert_eq!(polled.get(), 1);
+    // The log is the last list. Opened first, it leaves the lines above in place.
+    let page = |ui: &AppWindow| ui.window().take_snapshot().unwrap().as_bytes().to_vec();
+    let folded = page(&ui);
+    tap(&ui, 100.0, 560.0);
+    assert!(page(&ui) != folded, "the event log opened");
+    // "Update now", its button on the line of its own below, is inside the screen.
+    tap(&ui, 100.0, 356.0);
+    find(&ui, 80.0, (400..480).step_by(8), || polled.get() == 1).expect("no \"Update now\"");
 
-    // The feed is the end of the page. "Errors" is its last filter.
+    // "Errors" is the last filter of the log, at the end of the page.
     let position = LogicalPosition::new(180.0, 400.0);
     for _ in 0..30 {
         ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -200.0 });
     }
     settle();
-    // The next poll leaves the page where it is.
+    // The next reading leaves the page where it is, with the log still open.
     screen.render(&ui);
     settle();
-    tap(&ui, 253.0, 568.0);
+    tap(&ui, 253.0, 531.0);
     assert_eq!(filter.borrow().as_str(), "error");
 }
 
@@ -518,6 +523,89 @@ fn a_new_reading_keeps_the_people_cards() {
     }
     screen.render_presence(&ui);
     assert_eq!((ui.get_people_count(), ui.get_people().row_count()), (0, all));
+}
+
+#[test]
+fn a_person_in_the_wrong_room_is_put_right_after_one_tap() {
+    let (ui, mut screen) = phone();
+    let here = Rc::new(std::cell::RefCell::new(None));
+    ui.on_set_presence_room({
+        let here = here.clone();
+        move |beacon, room| *here.borrow_mut() = Some((beacon.to_string(), room.to_string()))
+    });
+    ui.set_page(Page::People);
+    settle();
+    // Folded, a line only says who and where: no buttons to hit by accident.
+    let first = ui.get_people_around().iter().next().unwrap();
+    assert_eq!((first.name.as_str(), first.initial.as_str(), first.room.as_str()), ("Alex", "A", "Living Room"));
+    assert_eq!(first.other_rooms.iter().map(|r| r.to_string()).collect::<Vec<_>>(), ["Bedroom", "Kitchen", "Office"]);
+    tap(&ui, 100.0, 120.0);
+    // The next reading leaves them open, on the same buttons.
+    screen.presence.as_mut().unwrap().people[0].last_heard_s = Some(3);
+    screen.render_presence(&ui);
+    settle();
+    assert!(ui.get_people_around().iter().next().unwrap().other_rooms == first.other_rooms);
+    assert!(here.borrow().is_none());
+    find(&ui, 60.0, (170..240).step_by(8), || here.borrow().is_some()).expect("no room to pick");
+    assert_eq!(here.borrow_mut().take(), Some((first.beacon.to_string(), "Bedroom".to_string())));
+
+    // A phone not heard for a day is out of the way, but nothing is lost.
+    assert_eq!(ui.get_people_around().row_count() + ui.get_people_quiet().row_count(), ui.get_people().row_count());
+    assert_eq!(ui.get_people_quiet().row_count(), 1);
+}
+
+#[test]
+fn a_rule_is_switched_from_its_line_and_opens_with_a_tap() {
+    let (ui, mut screen) = phone();
+    let (switched, ran) = (Rc::new(std::cell::RefCell::new(None)), Rc::new(std::cell::RefCell::new(String::new())));
+    ui.on_toggle_automation({
+        let switched = switched.clone();
+        move |id, on| *switched.borrow_mut() = Some((id.to_string(), on))
+    });
+    ui.on_run_automation({
+        let ran = ran.clone();
+        move |id| *ran.borrow_mut() = id.to_string()
+    });
+    screen.automations = Some(sample::automations());
+    screen.render(&ui);
+    screen.render_automations(&ui);
+    ui.set_page(Page::Automations);
+    settle();
+    let mine = ui.get_arbitrator_automations().iter().next().unwrap();
+    // The switch, at the end of the line.
+    let y = find(&ui, 330.0, (180..260).step_by(8), || switched.borrow().is_some()).expect("no switch") as f32;
+    assert_eq!(switched.borrow_mut().take(), Some((mine.id.to_string(), !mine.enabled)));
+    let run = |ui: &AppWindow| find(ui, 80.0, (y as i32 + 170..y as i32 + 260).step_by(8), || !ran.borrow().is_empty());
+    // That didn't open it; its name does.
+    tap(&ui, 100.0, y);
+    assert!(switched.borrow().is_none());
+    run(&ui).expect("no \"Run now\"");
+    assert_eq!(ran.borrow().as_str(), mine.id.as_str());
+
+    // Scripts and scenes in no room are here, not among the rooms.
+    assert_eq!(ui.get_routines().iter().map(|d| d.name.to_string()).collect::<Vec<_>>(), ["Good Night"]);
+    assert!(ui.get_floors().iter().flat_map(|f| f.rooms.iter().collect::<Vec<_>>()).all(|r| r.id >= 0));
+}
+
+#[test]
+fn what_is_set_once_waits_behind_a_button_in_settings() {
+    let (ui, _screen) = phone();
+    ui.set_person_name("Enoch".into());
+    ui.set_server_url("https://arbitrator.example.net".into());
+    ui.set_token("sample".into());
+    ui.set_page(Page::Settings);
+    settle();
+    // Folded, the name can't be typed over by accident.
+    tap(&ui, 100.0, 160.0);
+    press(&ui, "x");
+    assert_eq!(ui.get_person_name().as_str(), "Enoch");
+    // "Change", at the end of its line, opens it.
+    tap(&ui, 340.0, 158.0);
+    find(&ui, 100.0, (180..230).step_by(8), || {
+        press(&ui, "x");
+        ui.get_person_name().as_str() != "Enoch"
+    })
+    .expect("no box for the name");
 }
 
 #[test]

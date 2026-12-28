@@ -297,7 +297,24 @@ fn main() {
     ui.set_page(Page::Automations);
     screen.render(&ui);
     shot(&window, &ui, 1000, 720, &dir.join("automations.png"));
-    shot(&window, &ui, 400, 820, &dir.join("automations-phone.png"));
+    shot(&window, &ui, 360, 700, &dir.join("automations-phone.png"));
+    // Tap, on the page as it was last drawn.
+    let tap = |x: f32, y: f32| {
+        let (position, button) = (LogicalPosition::new(x, y), PointerEventButton::Left);
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    // Everything on it that opens, from the bottom up so the lines above stay.
+    shot(&window, &ui, 360, 1500, &dir.join("automations-tall-phone.png"));
+    for y in [520.0, 446.0, 234.0, 120.0] {
+        tap(100.0, y);
+    }
+    shot(&window, &ui, 360, 1500, &dir.join("automations-open-phone.png"));
+    shot(&window, &ui, 320, 1500, &dir.join("automations-open-narrow.png"));
+    shot(&window, &ui, 1000, 1200, &dir.join("automations-open.png"));
+    ui.set_page(Page::Home);
+    shot(&window, &ui, 360, 700, &dir.join("phone-small.png"));
+    ui.set_page(Page::Automations);
     let tpl = arbitrator_app::view::automation_template(
         "room_light_on",
         screen.home.as_ref().unwrap(),
@@ -320,8 +337,22 @@ fn main() {
     screen.render(&ui);
     ui.set_page(Page::People);
     shot(&window, &ui, 1000, 640, &dir.join("people.png"));
-    shot(&window, &ui, 400, 820, &dir.join("people-phone.png"));
-    shot(&window, &ui, 1000, 1200, &dir.join("people-tall.png"));
+    shot(&window, &ui, 320, 560, &dir.join("people-narrow.png"));
+    shot(&window, &ui, 360, 700, &dir.join("people-phone.png"));
+    // The phone not heard lately, then someone in a room the app doesn't have.
+    shot(&window, &ui, 360, 900, &dir.join("people-tall-phone.png"));
+    tap(100.0, 337.0);
+    tap(100.0, 260.0);
+    shot(&window, &ui, 360, 1100, &dir.join("people-open-phone.png"));
+    shot(&window, &ui, 320, 1100, &dir.join("people-open-narrow.png"));
+    // Someone the app knows: rename, readings, remove.
+    tap(100.0, 120.0);
+    for (x, name) in [(60.0, "rename"), (160.0, "signals"), (270.0, "remove")] {
+        shot(&window, &ui, 360, 900, &dir.join("people-tall-phone.png"));
+        tap(x, 262.0);
+        shot(&window, &ui, 360, 700, &dir.join(format!("people-{name}-phone.png")));
+    }
+    shot(&window, &ui, 1000, 640, &dir.join("people-open.png"));
 
     // A room scanner with a problem: on Home, on People, and in its room's menu.
     let mut trouble = Screen { home: Some(sample::home()), room: Some(2), presence: Some(sample::presence()), presence_fresh: true, ..Default::default() };
@@ -352,13 +383,20 @@ fn main() {
     shot(&window, &ui, 1280, 760, &dir.join("debug-wide.png"));
     shot(&window, &ui, 400, 820, &dir.join("debug-phone.png"));
     shot(&window, &ui, 360, 700, &dir.join("debug-short-phone.png"));
+    // Its lists, from the bottom up.
+    for y in [560.0, 496.0, 430.0, 356.0] {
+        tap(100.0, y);
+    }
+    shot(&window, &ui, 360, 2300, &dir.join("debug-open-phone.png"));
+    for y in [356.0, 430.0, 496.0, 560.0] {
+        tap(100.0, y);
+        shot(&window, &ui, 360, 700, &dir.join("debug-short-phone.png"));
+    }
     ui.set_mark_state("listening".into());
     ui.set_mark_room("Bedroom".into());
     // "Choose rooms".
-    let (position, button) = (LogicalPosition::new(306.0, 279.0), PointerEventButton::Left);
     shot(&window, &ui, 400, 820, &dir.join("debug-marking-phone.png"));
-    window.dispatch_event(WindowEvent::PointerPressed { position, button });
-    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    tap(340.0, 148.0);
     shot(&window, &ui, 400, 820, &dir.join("debug-choose-phone.png"));
     ui.set_mark_state("".into());
     ui.set_person_name("".into());
@@ -378,13 +416,18 @@ fn main() {
     ui.set_voice_names(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from("System default"), "Samantha (en-US)".into()])));
     ui.set_gate_known(true);
     ui.set_model_answers_all(true);
-    shot(&window, &ui, 1000, 1250, &dir.join("settings.png"));
+    ui.set_token("sample".into());
+    ui.set_page(Page::More);
+    shot(&window, &ui, 1000, 640, &dir.join("more.png"));
+    ui.set_page(Page::Settings);
+    shot(&window, &ui, 1000, 900, &dir.join("settings.png"));
     ui.set_model_downloading(true);
     ui.set_model_done_mb(61);
     ui.set_is_android(true);
-    shot(&window, &ui, 360, 1750, &dir.join("settings-phone.png"));
+    shot(&window, &ui, 360, 1500, &dir.join("settings-downloading-phone.png"));
     ui.set_model_downloading(false);
     ui.set_model_ready(true);
+    shot(&window, &ui, 360, 1500, &dir.join("settings-phone.png"));
 
     // Push-to-talk: the conversation.
     ui.set_can_listen(true);

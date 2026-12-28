@@ -1,0 +1,583 @@
+// Room tracking: the walk test, and behind one tap each the update speed, every
+// scanner, every phone with all its readings, and the event log.
+import { ScrollView } from "std-widgets.slint";
+import { ListCard, ListRow } from "nav.slint";
+import { PersonCard } from "people.slint";
+import { Theme } from "theme.slint";
+import { ActionButton, DebugEventItem, Labels, PersonItem, ScannerStatusItem, SignalBar, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
+
+// What is unfolded, so it still is after a look at another page.
+global Unfolded {
+    in-out property <bool> updates;
+    in-out property <bool> scanners;
+    in-out property <bool> phones;
+    in-out property <bool> log;
+}
+
+component FilterPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 34px;
+    min-width: label.preferred-width + 22px;
+    preferred-width: self.min-width;
+    border-radius: self.height / 2;
+    background: root.active ? Theme.accent.with-alpha(0.22)
+        : touch.pressed ? Theme.border
+        : touch.has-hover ? Theme.surface-hover
+        : Theme.surface-alt;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : Theme.border;
+    opacity: root.enabled ? 1 : 0.45;
+    label := Text {
+        text: root.text;
+        color: root.active ? Theme.text : Theme.muted;
+        font-size: 13px;
+        font-weight: root.active ? 600 : 400;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ScannerStatusRow inherits Rectangle {
+    in property <ScannerStatusItem> sc;
+    background: Theme.surface-alt;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    height: row-layout.preferred-height;
+    row-layout := VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: sc.ago-s <= 15 ? Theme.ok : sc.ago-s <= 60 ? Theme.accent : Theme.muted;
+                }
+            }
+            Text {
+                text: sc.room;
+                color: sc.ago-s <= 60 ? Theme.text : Theme.muted;
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Text {
+                text: @tr("{} reports", sc.reports);
+                color: Theme.muted;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            if sc.delta-reports > 0: Text {
+                text: @tr("(+{})", sc.delta-reports);
+                color: Theme.ok;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                width: 68px;
+                horizontal-alignment: right;
+                text: Labels.ago(sc.ago-s);
+                color: sc.ago-s <= 15 ? Theme.ok : sc.ago-s <= 60 ? Theme.accent : Theme.muted;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: @tr("Last heard {}", sc.who);
+                color: Theme.muted;
+                font-size: 13px;
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                SignalBar {
+                    strength: sc.strength;
+                    fresh: sc.ago-s <= 30;
+                    winner: false;
+                }
+            }
+            Text {
+                text: sc.rssi-text != "" ? sc.rssi-text : @tr("{} dBm", sc.rssi);
+                color: sc.ago-s <= 30 ? Theme.text-secondary : Theme.muted;
+                font-size: 13px;
+                min-width: 64px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+        if !sc.known-room: Text {
+            text: @tr("No room in the app is called “{}”.", sc.room);
+            color: Theme.active;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component DebugEventRow inherits Rectangle {
+    in property <DebugEventItem> item;
+    background: Theme.surface-alt;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    height: ev-layout.preferred-height;
+    ev-layout := VerticalLayout {
+        padding: 9px;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                width: 48px;
+                height: 18px;
+                border-radius: 5px;
+                background: item.kind == "move" ? Theme.active.with-alpha(0.20)
+                    : item.kind == "scanner" ? Theme.accent.with-alpha(0.20)
+                    : item.kind == "error" ? Theme.danger.with-alpha(0.22)
+                    : Theme.ok.with-alpha(0.20);
+                Text {
+                    text: item.kind == "move" ? @tr("MOVE")
+                        : item.kind == "scanner" ? @tr("SCAN")
+                        : item.kind == "error" ? @tr("ERR")
+                        : @tr("POLL");
+                    color: item.kind == "move" ? Theme.active
+                        : item.kind == "scanner" ? Theme.accent
+                        : item.kind == "error" ? Theme.danger
+                        : Theme.ok;
+                    font-size: 12px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: item.stamp;
+                color: Theme.muted;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            Text {
+                text: item.summary;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+        }
+        if item.detail != "": Text {
+            text: item.detail;
+            color: Theme.muted;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component Panel inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+}
+
+component PanelTitle inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+    spacing: 2px;
+    Text { text: root.title; color: Theme.text; font-size: 16px; font-weight: 600; }
+    Text { text: root.note; color: Theme.muted; font-size: 13px; overflow: elide; }
+}
+
+component Scanners inherits VerticalLayout {
+    in property <[ScannerStatusItem]> scanners;
+    spacing: 8px;
+    Text {
+        text: root.scanners.length == 0
+            ? @tr("No scanner has reported since the server started. A scanner reports only while it hears a phone.")
+            : @tr("A scanner missing here has not reported since the server started.");
+        color: Theme.muted;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    for sc in root.scanners: ScannerStatusRow { sc: sc; }
+}
+
+component Phones inherits VerticalLayout {
+    in property <[PersonItem]> people;
+    in property <bool> narrow;
+    in property <bool> busy;
+    callback here(string, string);
+    callback forget(string);
+    callback rename(string, string);
+    spacing: 8px;
+    for p in root.people: PersonCard {
+        person: p;
+        narrow: root.narrow;
+        busy: root.busy;
+        here(beacon, room) => { root.here(beacon, room); }
+        forget(beacon) => { root.forget(beacon); }
+        rename(beacon, name) => { root.rename(beacon, name); }
+    }
+}
+
+component LogFilters inherits FlexboxLayout {
+    in property <string> filter;
+    callback chosen(string);
+    callback clear();
+    spacing: 6px;
+    FilterPill { text: @tr("All"); active: root.filter == "all"; clicked => { root.chosen("all"); } }
+    FilterPill { text: @tr("Moves"); active: root.filter == "move"; clicked => { root.chosen("move"); } }
+    FilterPill { text: @tr("Scanners"); active: root.filter == "scanner"; clicked => { root.chosen("scanner"); } }
+    FilterPill { text: @tr("Errors"); active: root.filter == "error"; clicked => { root.chosen("error"); } }
+    ActionButton { text: @tr("Clear"); variant: "ghost"; compact: true; clicked => { root.clear(); } }
+}
+
+component Log inherits VerticalLayout {
+    in property <[DebugEventItem]> events;
+    spacing: 6px;
+    if root.events.length == 0: Text {
+        text: @tr("No events matching this filter yet.");
+        color: Theme.muted;
+        font-size: 14px;
+        wrap: word-wrap;
+    }
+    for ev in root.events: DebugEventRow { item: ev; }
+}
+
+// Narrow, it all scrolls as one page of folded lists; wide, the lists show side
+// by side and each scrolls on its own.
+export component TrackingPage inherits ScrollView {
+    in property <bool> narrow;
+    in property <bool> busy;
+    in property <bool> live-active;
+    in property <bool> live-paused;
+    in property <int> poll-interval-s;
+    in property <int> poll-count;
+    in property <int> poll-errors;
+    in property <int> moves-seen;
+    in property <int> last-latency-ms;
+    in property <int> avg-latency-ms;
+    in property <int> last-updated-s;
+    in property <int> active-scanners-count;
+    in property <string> presence-note;
+    in property <string> debug-filter;
+    in property <[PersonItem]> people;
+    in property <[ScannerStatusItem]> scanners;
+    in property <[DebugEventItem]> events;
+
+    callback set-poll-interval(int);
+    callback toggle-pause();
+    callback poll-now();
+    callback clear-log();
+    callback set-filter(string);
+    // Rooms with a mark button, and every room for "Choose rooms".
+    in property <[TrackingRoomItem]> mark-rooms;
+    in property <[TrackingRoomItem]> tracking-rooms;
+    // How the last mark went: "" | "listening" | "saved" | "unheard" | "logged".
+    in property <string> mark-state;
+    in property <string> mark-room;
+    // The best matching rooms now, ready to show.
+    in property <string> mark-fits;
+    // Your phone is known, so a mark can be saved.
+    in property <bool> mark-ready;
+    callback mark(string);
+    callback unmark(string);
+    callback show-room(string, bool);
+    property <bool> choosing;
+    callback here(string, string);
+    callback forget(string);
+    callback rename(string, string);
+
+    property <string> scanners-note: root.scanners.length == 0 ? @tr("None has reported yet") : @tr("{} of {} heard a phone lately", root.active-scanners-count, root.scanners.length);
+    property <string> phones-note: @tr("{n} phone, with every scanner's reading" | "{n} phones, with every scanner's reading" % root.people.length);
+    property <string> log-note: root.poll-errors > 0
+        ? @tr("{} moves and {} errors since the app opened", root.moves-seen, root.poll-errors)
+        : @tr("{n} move since the app opened" | "{n} moves since the app opened" % root.moves-seen);
+
+    content-width: self.visible-width;
+    content-height: root.narrow ? page.preferred-height : Math.max(self.visible-height, page.min-height);
+
+    page := VerticalLayout {
+        padding: Theme.gap;
+        padding-top: 0px;
+        spacing: 10px;
+
+        if root.presence-note != "": Rectangle {
+            background: Theme.active.with-alpha(0.14);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.active.with-alpha(0.45);
+            height: warn-txt.preferred-height + 14px;
+            warn-txt := Text {
+                x: 12px;
+                width: parent.width - 24px;
+                text: Labels.presence-note(root.presence-note)
+                    + (Labels.error-hint(root.presence-note) != "" ? "\n" + Labels.error-hint(root.presence-note) : "");
+                color: Theme.text;
+                font-size: 14px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+
+        // Marks: say when you walk in, and the room is recognised from then on by
+        // what every scanner hears there. Also logs the walk.
+        if root.tracking-rooms.length > 0: Rectangle {
+            background: Theme.surface;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.border;
+            height: marks.preferred-height;
+            marks := VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
+                Text { text: @tr("Walk test"); color: Theme.text; font-size: 16px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        text: root.choosing ? @tr("Rooms to show here. Forget a room's marks after moving its scanner.")
+                            : root.mark-state == "listening" ? @tr("Listening in {}. Stay there for 15 seconds.", root.mark-room)
+                            : root.mark-state == "saved" ? @tr("{} saved, with the last 10 minutes of readings.", root.mark-room)
+                            : root.mark-state == "unheard" ? @tr("{} not saved: the scanners hardly heard your phone. Tap it again.", root.mark-room)
+                            : !root.mark-ready ? @tr("To save a room, set your name in Settings and have a scanner hear your phone.")
+                            : @tr("Tap a room as you walk into it, then stay for 15 seconds.");
+                        color: root.choosing ? Theme.text
+                            : root.mark-state == "listening" ? Theme.accent
+                            : root.mark-state == "saved" ? Theme.ok
+                            : root.mark-state == "unheard" ? Theme.active
+                            : Theme.text;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ActionButton {
+                            text: root.choosing ? @tr("Done") : @tr("Choose rooms");
+                            variant: "ghost";
+                            compact: true;
+                            clicked => { root.choosing = !root.choosing; }
+                        }
+                    }
+                }
+                // Two to a row: names have to fit a phone.
+                if !root.choosing: VerticalLayout {
+                    spacing: 8px;
+                    for row in Math.ceil(root.mark-rooms.length / 2): HorizontalLayout {
+                        spacing: 8px;
+                        for col in 2: Rectangle {
+                            horizontal-stretch: 1;
+                            height: 40px;
+                            if row * 2 + col < root.mark-rooms.length: ActionButton {
+                                property <TrackingRoomItem> item: root.mark-rooms[row * 2 + col];
+                                width: parent.width;
+                                height: parent.height;
+                                text: self.item.saved > 0 ? @tr("{} ({})", self.item.room, self.item.saved) : self.item.room;
+                                clicked => { root.mark(self.item.room); }
+                            }
+                        }
+                    }
+                }
+                if !root.choosing && root.mark-fits != "": Text {
+                    text: @tr("Closest match now: {}", root.mark-fits);
+                    color: Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                if root.choosing: ScrollView {
+                    height: root.narrow ? root.tracking-rooms.length * 44px : Math.min(root.tracking-rooms.length * 44px, 264px);
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        alignment: start;
+                        for item in root.tracking-rooms: HorizontalLayout {
+                            height: 44px;
+                            spacing: 10px;
+                            padding-right: 12px;
+                            Text {
+                                text: item.room;
+                                color: Theme.text;
+                                font-size: 14px;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            if item.saved > 0: VerticalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    text: @tr("Forget {}", item.saved);
+                                    variant: "danger";
+                                    compact: true;
+                                    clicked => { root.unmark(item.room); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ToggleSwitch {
+                                    checked: item.shown;
+                                    controlled: true;
+                                    label: item.room;
+                                    toggled(on) => { root.show-room(item.room, on); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // How often it updates, and how that goes.
+        ListCard {
+            ListRow {
+                line: false;
+                folds: true;
+                open: Unfolded.updates;
+                title: root.live-active ? @tr("Updating every {} s", root.poll-interval-s) : @tr("Updates are paused");
+                note: root.last-updated-s < 0 ? @tr("Waiting for the first readings") : @tr("Last one {}", Labels.ago(root.last-updated-s));
+                attention: !root.live-active;
+                clicked => { Unfolded.updates = !Unfolded.updates; }
+            }
+            if Unfolded.updates: VerticalLayout {
+                padding: 14px;
+                padding-top: 2px;
+                spacing: 8px;
+                FlexboxLayout {
+                    spacing: 6px;
+                    FilterPill { text: @tr("{} s", 1); active: root.poll-interval-s == 1; clicked => { root.set-poll-interval(1); } }
+                    FilterPill { text: @tr("{} s", 2); active: root.poll-interval-s == 2; clicked => { root.set-poll-interval(2); } }
+                    FilterPill { text: @tr("{} s", 5); active: root.poll-interval-s == 5; clicked => { root.set-poll-interval(5); } }
+                    ActionButton { text: root.live-paused ? @tr("Resume") : @tr("Pause"); compact: true; clicked => { root.toggle-pause(); } }
+                    ActionButton { text: @tr("Update now"); compact: true; clicked => { root.poll-now(); } }
+                }
+                Text {
+                    text: @tr("{} updates, {} errors. The last took {} ms, {} ms on average.", root.poll-count, root.poll-errors, root.last-latency-ms, root.avg-latency-ms);
+                    color: Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.narrow: ListCard {
+            ListRow {
+                line: false;
+                folds: true;
+                open: Unfolded.scanners;
+                title: @tr("Scanners");
+                note: root.scanners-note;
+                clicked => { Unfolded.scanners = !Unfolded.scanners; }
+            }
+            if Unfolded.scanners: VerticalLayout {
+                padding: 10px;
+                padding-top: 0px;
+                Scanners { scanners: root.scanners; }
+            }
+            ListRow {
+                folds: true;
+                open: Unfolded.phones;
+                title: @tr("Phones");
+                note: root.phones-note;
+                clicked => { Unfolded.phones = !Unfolded.phones; }
+            }
+            if Unfolded.phones: VerticalLayout {
+                padding: 10px;
+                padding-top: 0px;
+                Phones {
+                    people: root.people;
+                    narrow: true;
+                    busy: root.busy;
+                    here(beacon, room) => { root.here(beacon, room); }
+                    forget(beacon) => { root.forget(beacon); }
+                    rename(beacon, name) => { root.rename(beacon, name); }
+                }
+            }
+            ListRow {
+                folds: true;
+                open: Unfolded.log;
+                title: @tr("Event log");
+                note: root.log-note;
+                clicked => { Unfolded.log = !Unfolded.log; }
+            }
+            if Unfolded.log: VerticalLayout {
+                padding: 10px;
+                padding-top: 0px;
+                spacing: 8px;
+                LogFilters {
+                    filter: root.debug-filter;
+                    chosen(f) => { root.set-filter(f); }
+                    clear => { root.clear-log(); }
+                }
+                Log { events: root.events; }
+            }
+        }
+
+        if !root.narrow: HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+            Panel {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    PanelTitle { title: @tr("Scanners"); note: root.scanners-note; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Scanners { scanners: root.scanners; }
+                            if root.people.length > 0: PanelTitle { title: @tr("Phones"); note: root.phones-note; }
+                            Phones {
+                                people: root.people;
+                                busy: root.busy;
+                                here(beacon, room) => { root.here(beacon, room); }
+                                forget(beacon) => { root.forget(beacon); }
+                                rename(beacon, name) => { root.rename(beacon, name); }
+                            }
+                        }
+                    }
+                }
+            }
+            Panel {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    PanelTitle { title: @tr("Event log"); note: root.log-note; }
+                    LogFilters {
+                        filter: root.debug-filter;
+                        chosen(f) => { root.set-filter(f); }
+                        clear => { root.clear-log(); }
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: start;
+                            Log { events: root.events; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
