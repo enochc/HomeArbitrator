@@ -18,7 +18,7 @@ the [main README](../README.md).
 | `nanoc6-ble/` | BLE room scanner firmware for the M5Stack NanoC6. See its [README](nanoc6-ble/README.md). |
 | `pi-ble/` | The same scanner for a Raspberry Pi. See its [README](pi-ble/README.md). |
 | `home-assistant/arrive-leave.yaml` | The old `homevoice_*` automations, kept for reference. Arbitrator's rules replaced them. |
-| `tools/make-icon.py` | Regenerates the launcher icon and mic drawables from one set of shapes. |
+| `tools/make-icon.py` | Regenerates the EVK app's launcher icon and the mic drawable from one set of shapes. |
 
 The Gradle files here build `evk/` only.
 

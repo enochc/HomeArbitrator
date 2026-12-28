@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(target_os = "macos")]
+mod dock;
 pub mod altimeter;
 pub mod client;
 pub mod debug;
@@ -2388,6 +2390,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let _ = &ui_w;
         }
     });
+
+    #[cfg(target_os = "macos")]
+    dock::set_icon();
 
     let res = ui.run();
     flush_prefs();

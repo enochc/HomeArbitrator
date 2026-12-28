@@ -75,6 +75,7 @@ BLE scanners ---HTTP------------+                    +--> Home Assistant ---> Co
 | `crates/arbitrator-server` | The `arbitrator` binary: HTTP API and connector runtime. |
 | `crates/arbitrator-app` | The Slint app for desktop and (M5) Android. See [The app](#the-app). |
 | `deploy/` | systemd unit and an example environment file for the Pi. |
+| `scripts/make-app-icon.py` | Generates the app icon for Android and desktop from one set of shapes. |
 | `scripts/llm-build.sh` | Builds llama.cpp (llama-server, llama-bench) for the EVK or this machine and fetches the model. See [The voice LLM](#the-voice-llm). |
 | `homevoice/` | The EVK LLM app and the BLE scanners (Kotlin, Rust, Python). See [homevoice/README.md](homevoice/README.md). |
 

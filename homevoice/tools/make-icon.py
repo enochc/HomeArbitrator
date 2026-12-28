@@ -1,12 +1,13 @@
-"""Generate the app launcher icon (Arbitrator and HomeVoice LLM) as Android vector drawables and as an
-SVG preview, from one set of shapes so the two never drift apart.
+"""Generate the HomeVoice LLM launcher icon and the mic drawable as Android vector drawables and as an
+SVG preview, from one set of shapes so the two never drift apart. The Arbitrator app has its own icon:
+see scripts/make-app-icon.py.
 
 Canvas is the adaptive-icon 108x108; launchers show the middle 72 and may
 mask to a circle of radius 33, so everything important stays inside that.
 """
 import os, sys
 
-# Usage: python3 tools/make-icon.py ../android/app/src/main/res/drawable
+# Usage: python3 tools/make-icon.py evk/src/main/res/drawable
 # Writes the vector drawables there, and icon-preview.svg (all masks plus the
 # themed version) in the current folder to check by eye.
 OUT = sys.argv[1]

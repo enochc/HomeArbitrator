@@ -15,6 +15,18 @@ App only.
 - The automation editor never closes on a touch beside it, so a half-written
   rule isn't lost.
 
+## 2026-12-28: The app has its own icon
+
+App only.
+
+- The launcher icon is Enoch's mark (the rectangle, oval, bar and diagonal that
+  hold every letter of ENOCH) as a neon sign, instead of a microphone. Android's
+  themed icons get a one-color version.
+- The desktop app has the same icon, in the macOS Dock and on the window and
+  taskbar on Windows and Linux. It had none before.
+- `scripts/make-app-icon.py` generates it. The microphone stays on the Talk
+  button, the widget and the notification.
+
 ## 2026-12-27: Simpler device and room menus
 
 App only.
