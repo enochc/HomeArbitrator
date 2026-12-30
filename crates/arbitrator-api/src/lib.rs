@@ -566,6 +566,48 @@ pub struct PresenceName {
     pub name: String,
 }
 
+/// `GET /v1/people`: whether the people Arbitrator tracks are home, as the
+/// source that follows their phones says (Home Assistant).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HomePeople {
+    /// Everyone with a name in presence.
+    pub people: Vec<HomePerson>,
+    /// Every phone one of them could be followed by.
+    pub phones: Vec<HomePhone>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HomePerson {
+    pub name: String,
+    /// `None`: the source doesn't know them, or not where they are.
+    #[serde(default)]
+    pub home: Option<bool>,
+    /// The ids of the phones they are followed by.
+    #[serde(default)]
+    pub phones: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HomePhone {
+    pub id: String,
+    pub name: String,
+    /// `None`: the phone doesn't say where it is.
+    #[serde(default)]
+    pub home: Option<bool>,
+    /// Whose phone it is already, by the source's name for them.
+    #[serde(default)]
+    pub of: Option<String>,
+}
+
+/// `PUT /v1/people/phone`: follow `name` by this phone from now on, or with
+/// no `phone` by none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersonPhone {
+    pub name: String,
+    #[serde(default)]
+    pub phone: Option<String>,
+}
+
 /// One scanner's last report.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScannerStatus {
@@ -910,6 +952,8 @@ pub mod codes {
     pub const BAD_HEIGHT: &str = "bad_height";
     /// `GET /v1/presence` on an older server with no presence source set up.
     pub const PRESENCE_OFF: &str = "presence_off";
+    /// No source knows who is home.
+    pub const PEOPLE_OFF: &str = "people_off";
     /// Automation changes require Home Assistant REST access on the server.
     pub const AUTOMATIONS_OFF: &str = "automations_off";
     /// A ready-made light rule for a room with no lights.

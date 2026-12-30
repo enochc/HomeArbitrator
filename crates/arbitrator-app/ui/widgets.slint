@@ -207,6 +207,27 @@ export struct PersonItem {
     other-rooms: [string],
 }
 
+// A phone Home Assistant could follow someone by.
+export struct HomePhoneItem {
+    id: string,
+    name: string,
+    // Someone else's already; empty when free or this person's.
+    of: string,
+    chosen: bool,
+}
+
+// Whether the person whose details are open is home, and by which phone.
+export struct HomeAwayItem {
+    // Whose this is, by their name.
+    name: string,
+    // "loading" | "ready" | what went wrong
+    state: string,
+    // 1 home, 0 away, -1 when Home Assistant can't say.
+    home: int,
+    linked: bool,
+    phones: [HomePhoneItem],
+}
+
 export struct FloorItem {
     // 0 for rooms on no floor.
     id: int,

@@ -345,14 +345,26 @@ fn main() {
     tap(100.0, 260.0);
     shot(&window, &ui, 360, 1100, &dir.join("people-open-phone.png"));
     shot(&window, &ui, 320, 1100, &dir.join("people-open-narrow.png"));
-    // Someone the app knows: rename, readings, remove.
+    // Which phone says whether someone is home.
+    ui.on_ask_home({
+        let ui = ui.as_weak();
+        move |name| ui.unwrap().set_home_away(arbitrator_app::home_away_item(&name, Ok(sample::home_people())))
+    });
+    // Someone the app knows: rename, home and away, readings, remove.
     tap(100.0, 120.0);
-    for (x, name) in [(60.0, "rename"), (160.0, "signals"), (270.0, "remove")] {
+    for (x, y, name) in [(60.0, 250.0, "rename"), (160.0, 250.0, "home"), (80.0, 292.0, "signals"), (180.0, 292.0, "remove")] {
         shot(&window, &ui, 360, 900, &dir.join("people-tall-phone.png"));
-        tap(x, 262.0);
+        tap(x, y);
         shot(&window, &ui, 360, 700, &dir.join(format!("people-{name}-phone.png")));
     }
     shot(&window, &ui, 1000, 640, &dir.join("people-open.png"));
+    // Someone whose phone doesn't say where it is.
+    let mut quiet = sample::home_people();
+    (quiet.people[0].home, quiet.phones[0].home) = (None, None);
+    shot(&window, &ui, 360, 900, &dir.join("people-tall-phone.png"));
+    tap(160.0, 250.0);
+    ui.set_home_away(arbitrator_app::home_away_item("Alex", Ok(quiet)));
+    shot(&window, &ui, 360, 900, &dir.join("people-home-unknown-phone.png"));
 
     // A room scanner with a problem: on Home, on People, and in its room's menu.
     let mut trouble = Screen { home: Some(sample::home()), room: Some(2), presence: Some(sample::presence()), presence_fresh: true, ..Default::default() };

@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
     ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Changes, Device,
-    DevicePair, DevicePatch, Duplicate, EdgeTried, EdgeTry, Floor, FloorPatch, Home, MergeRequest, Presence, PresenceForget, PresenceMark, PresenceName,
+    DevicePair, DevicePatch, Duplicate, EdgeTried, EdgeTry, Floor, FloorPatch, Home, HomePeople, MergeRequest, PersonPhone, Presence, PresenceForget, PresenceMark, PresenceName,
     PresenceRoom, PresenceUnmark, Room, RoomEdge, RoomLightsReply, RoomPatch, RoomRulePatch, RuleOptions, ScannerDismiss, ScannerLed,
 };
 
@@ -229,6 +229,16 @@ impl Client {
     pub fn rename_person(&self, beacon: &str, name: &str) -> Result<(), ClientError> {
         self.send("POST", "/v1/presence/name", &PresenceName { beacon: beacon.into(), name: name.into() })?;
         Ok(())
+    }
+
+    /// `GET /v1/people`: who is home, and by which phone.
+    pub fn people(&self) -> Result<HomePeople, ClientError> {
+        read_json(self.request("GET", "/v1/people").call().map_err(error)?)
+    }
+
+    /// `PUT /v1/people/phone`: the phone that says whether someone is home.
+    pub fn set_person_phone(&self, name: &str, phone: Option<&str>) -> Result<HomePeople, ClientError> {
+        read_json(self.send("PUT", "/v1/people/phone", &PersonPhone { name: name.into(), phone: phone.map(Into::into) })?)
     }
 
     /// `GET /v1/automations`: Arbitrator, legacy HomeVoice, and Home Assistant automations.

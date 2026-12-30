@@ -144,6 +144,7 @@ BLE scanners (NanoC6 boards and Pi Zeros) hear each phone's beacon and post sigh
 - **A room's edge can be moved.** Between two rooms on one floor the line is where both scanners hear a phone equally well, which may be some steps from the door. The room's settings have a slider for it: so many dB are added to one of the two when they are compared. The lead and the time a change needs stay the same, stairs still decide between floors, and it is off (in the middle) until someone sets it. It no longer fits once a scanner is moved.
 - **The phone hears at once.** While its owner walks, the phone holds one request open (`GET /v1/presence/watch`) that answers when the room changes. No always-on connection and no Google push service: the room can't change while the phone is still, so nothing is open then.
 - **Faster beacon while walking.** Ten a second instead of one, because the scanners listen only a quarter of the time and otherwise took 5 to 15 seconds to notice a move.
+- **Home Assistant says who left.** Its phone app knows by GPS when someone leaves home, and Home Assistant pushes that. They are taken out of their room once no scanner hears their phone. Each person's phone is picked on the People page and saved in Home Assistant. Only home or away is used, never a location.
 - **People can correct it.** "I'm here" in the app overrides the scanners, and phones can be renamed or removed.
 - **Voice uses it.** "Turn off the lights" acts on the speaker's room, looked up from the phone's beacon.
 

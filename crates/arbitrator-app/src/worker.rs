@@ -18,11 +18,11 @@ use std::thread;
 use std::time::Instant;
 
 use arbitrator_api::{
-    ActionRequest, AutomationSpec, AutomationsResponse, Device, DevicePatch, Duplicate, EdgeTried, EdgeTry, FloorPatch, Home,
+    ActionRequest, AutomationSpec, AutomationsResponse, Device, DevicePatch, Duplicate, EdgeTried, EdgeTry, FloorPatch, Home, HomePeople,
     Presence, RoomEdge, RoomPatch,
 };
 
-use crate::client::{Client, HomeReply};
+use crate::client::{Client, ClientError, HomeReply};
 use crate::live::{Live, Next};
 use crate::secrets::Login;
 use crate::voice::{self, Exchange};
@@ -88,6 +88,10 @@ pub enum Command {
     ForgetPerson { beacon: String },
     /// Rename a phone by hand.
     RenamePerson { beacon: String, name: String },
+    /// Ask whether `name` is home and by which phone. Quiet.
+    AskHome { name: String },
+    /// Follow `name` by this phone, or by none.
+    PickPhone { name: String, phone: Option<String> },
     /// A push-to-talk command. Runs on its own thread, so a slow LLM answer
     /// never holds up a tap on a light. With `person` set, the scanners'
     /// room for that person goes along (one small presence request).
@@ -136,6 +140,8 @@ pub enum Event {
     Devices(Vec<Device>, u64),
     /// Devices that changed on the server, as they are now.
     Changed(Vec<Device>),
+    /// Who is home, asked for this person, or why that can't be said.
+    HomePeople(String, Result<HomePeople, String>),
     /// Who is where, after someone changed rooms.
     People(Box<Presence>),
     /// Who is in which room, or the machine code and detail saying why that is
@@ -308,6 +314,10 @@ impl Worker {
                         }
                         continue;
                     }
+                    if let Command::AskHome { name } = cmd {
+                        emit(home_people(name, client.as_ref().ok_or_else(no_server).and_then(Client::people)));
+                        continue;
+                    }
                     if let Command::Gate(set) = cmd {
                         let result = client.as_ref().ok_or_else(no_server).and_then(|c| match set {
                             Some(open) => c.set_gate(open),
@@ -321,7 +331,7 @@ impl Worker {
                     }
                     emit(Event::Busy(true));
                     let result = match cmd {
-                        Command::Presence | Command::Follow | Command::Gate(_) | Command::TryEdge(_) => unreachable!("handled above"),
+                        Command::Presence | Command::Follow | Command::Gate(_) | Command::TryEdge(_) | Command::AskHome { .. } => unreachable!("handled above"),
                         Command::Action { .. } => unreachable!("sent to its own thread"),
                         Command::Voice { .. } | Command::VoiceRefreshRetry { .. } => unreachable!("sent to the voice thread"),
                         Command::SetLogin(login) => {
@@ -413,6 +423,12 @@ impl Worker {
                             Some(c) => c.rename_person(&beacon, &name).map(|_| emit_presence(c, &emit, false)),
                             None => Err(no_server()),
                         },
+                        Command::PickPhone { name, phone } => {
+                            // What went wrong shows next to the phones.
+                            let picked = client.as_ref().ok_or_else(no_server).and_then(|c| c.set_person_phone(&name, phone.as_deref()));
+                            emit(home_people(name, picked));
+                            Ok(())
+                        }
                         Command::SetLevels(levels) => match &client {
                             Some(c) => levels
                                 .iter()
@@ -636,6 +652,13 @@ fn emit_presence(client: &Client, emit: &impl Fn(Event), log_err: bool) {
     });
     let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
     emit(Event::Presence { result, latency_ms });
+}
+
+fn home_people(name: String, res: Result<HomePeople, ClientError>) -> Event {
+    if let Err(e) = &res {
+        log::warn!("home and away: {} ({})", e.code, e.detail);
+    }
+    Event::HomePeople(name, res.map_err(|e| e.code))
 }
 
 fn emit_automations(c: &Client, emit: &impl Fn(Event)) {

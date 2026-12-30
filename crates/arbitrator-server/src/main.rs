@@ -198,7 +198,6 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
     }
     arbitrator_server::push::spawn(app.clone());
     arbitrator_server::presence::load_floors(&app).await;
-    arbitrator_server::presence::spawn_away_check(app.clone());
     arbitrator_server::voice::spawn_keep_warm(app.clone());
 
     let listener = tokio::net::TcpListener::bind(listen).await?;

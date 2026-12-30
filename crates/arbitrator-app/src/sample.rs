@@ -1,7 +1,7 @@
 //! A small made-up home for tests and the screenshot example. Not real entity
 //! IDs from any house.
 
-use arbitrator_api::{Controls, Device, Entity, Floor, Home, House, MarkedRoom, PersonPresence, Presence, Room, RoomChange, RoomChoice, RoomEdge, RoomFit, RoomLead, RoomLight, ScannerReading, ScannerStatus, State};
+use arbitrator_api::{Controls, Device, Entity, Floor, Home, HomePeople, HomePerson, HomePhone, House, MarkedRoom, PersonPresence, Presence, Room, RoomChange, RoomChoice, RoomEdge, RoomFit, RoomLead, RoomLight, ScannerReading, ScannerStatus, State};
 use serde_json::{json, Map, Value};
 
 fn routed(mut e: Entity, via: &[&str]) -> Entity {
@@ -230,6 +230,18 @@ pub fn home() -> Home {
 
 /// Made-up room presence for the screenshot example: two people placed, one
 /// phone with no name yet and a scanner name the home doesn't have.
+pub fn home_people() -> HomePeople {
+    let phone = |id: &str, name: &str, home, of: Option<&str>| HomePhone { id: id.into(), name: name.into(), home, of: of.map(Into::into) };
+    HomePeople {
+        people: vec![HomePerson { name: "Alex".into(), home: Some(true), phones: vec!["device_tracker.pixel".into()] }],
+        phones: vec![
+            phone("device_tracker.pixel", "Pixel 9", Some(true), Some("Alex")),
+            phone("device_tracker.galaxy", "Galaxy S25", None, Some("Sam")),
+            phone("device_tracker.old", "Old phone", None, None),
+        ],
+    }
+}
+
 pub fn presence() -> Presence {
     let sc = |room: &str, rssi: f64, age_s: u64| ScannerReading { room: room.into(), rssi, age_s, fresh: age_s <= 30 };
     Presence {

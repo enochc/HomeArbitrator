@@ -31,7 +31,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
     Json, Router,
 };
 use rusqlite::Connection;
@@ -209,6 +209,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/houses/{id}", patch(patch_house))
         .route("/v1/facts", get(get_facts).put(put_facts))
         .route("/v1/push/traffic", get(push::get_traffic))
+        .route("/v1/people", get(presence::household::get_people))
+        .route("/v1/people/phone", put(presence::household::put_phone))
         .route("/v1/presence", get(presence::get_presence))
         .route("/v1/presence/phone", get(presence::get_phone))
         .route("/v1/presence/watch", get(presence::get_watch))

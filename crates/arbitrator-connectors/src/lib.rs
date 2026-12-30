@@ -9,6 +9,7 @@
 //!   moves made in Arbitrator go back to the source.
 //! - [`Assistant`] through [`Connector::assistant`]: understands sentences
 //!   about its own devices.
+//! - [`Household`] through [`Connector::household`]: knows who is home.
 //!
 //! The server holds connectors as `Arc<dyn Connector>` and never needs to
 //! know which kind it is. It asks each one for a capability and skips those
@@ -20,7 +21,7 @@
 
 use std::fmt;
 
-use arbitrator_core::{Action, Discovery, LayoutChange, Outcome, SourceTraffic, StateChange};
+use arbitrator_core::{Action, Discovery, LayoutChange, Outcome, SourcePeople, SourcePerson, SourceTraffic, StateChange};
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
@@ -62,6 +63,10 @@ pub trait Connector: Send + Sync {
     fn assistant(&self) -> Option<&dyn Assistant> {
         None
     }
+    /// Who is home, for sources that follow people's phones.
+    fn household(&self) -> Option<&dyn Household> {
+        None
+    }
 }
 
 /// A source that pushes state changes as they happen.
@@ -98,6 +103,16 @@ pub trait Assistant: Send + Sync {
     async fn understands(&self, sentence: &str) -> Result<Understood, ConnectorError>;
 }
 
+/// A source that knows who is home. Someone coming or going arrives as
+/// [`Push::Person`].
+#[async_trait]
+pub trait Household: Send + Sync {
+    async fn people(&self) -> Result<SourcePeople, ConnectorError>;
+    /// Make `phone` the one phone `person` is followed by, or with `None` take
+    /// theirs away. Without a `person`, one called `name` is added first.
+    async fn link_phone(&self, person: Option<&str>, name: &str, phone: Option<&str>) -> Result<(), ConnectorError>;
+}
+
 /// How an assistant takes a sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Understood {
@@ -116,6 +131,8 @@ pub enum Push {
     /// refreshes, since changes made while it was down were missed.
     Subscribed(String),
     Change(StateChange),
+    /// Someone came home or left.
+    Person(SourcePerson),
 }
 
 #[derive(Debug, Clone)]

@@ -5,7 +5,7 @@ import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Icons, VectorIcon } from "icons.slint";
 import { ListCaption, ListCard, ListRow } from "nav.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, ChangeItem, Labels, PersonItem, Pill, ScannerItem, ScannerTroubleItem, SignalBar } from "widgets.slint";
+import { ActionButton, ChangeItem, HomeAwayItem, Labels, PersonItem, Pill, ScannerItem, ScannerTroubleItem, SignalBar } from "widgets.slint";
 
 // How loud one scanner hears a phone, and how far it is ahead of the others.
 component ScannerSignal inherits HorizontalLayout {
@@ -331,6 +331,52 @@ component TroubleCard inherits Rectangle {
     }
 }
 
+// Which phone tells Home Assistant that someone left or came home.
+component HomeAndAway inherits VerticalLayout {
+    in property <HomeAwayItem> item;
+    in property <bool> busy;
+    // A phone's id, or "" for none.
+    callback pick(string);
+    spacing: 8px;
+    Text {
+        text: item.state == "loading" ? @tr("Asking Home Assistant…")
+            : item.state == "people_off" ? @tr("This needs Home Assistant, and the server isn't connected to one.")
+            : item.state == "not_found" ? @tr("The server is older than this app and can't do this yet.")
+            : item.state == "unsupported_action" ? @tr("Home Assistant doesn't let the app change this person. Pick the phone under People in its own settings.")
+            : item.state != "ready" ? @tr("Home Assistant didn't answer. Try again in a moment.")
+            : item.phones.length == 0 ? @tr("Home Assistant doesn't know any phones yet. Install its app on this person's phone, sign in, and allow location all the time.")
+            : @tr("Pick {}'s phone. When it leaves home, they are taken out of their room. This is saved in Home Assistant, and only home or away is used.", item.name);
+        color: Theme.text-secondary;
+        font-size: 14px;
+        wrap: word-wrap;
+    }
+    if item.state == "ready" && item.phones.length > 0: FlexboxLayout {
+        spacing: 8px;
+        for p in item.phones: Pill {
+            height: 40px;
+            text: p.of != "" ? @tr("{} ({}'s)", p.name, p.of) : p.name;
+            selected: p.chosen;
+            enabled: !root.busy;
+            clicked => { if !p.chosen { root.pick(p.id); } }
+        }
+        Pill {
+            height: 40px;
+            text: @tr("None");
+            selected: !item.linked;
+            enabled: !root.busy;
+            clicked => { if item.linked { root.pick(""); } }
+        }
+    }
+    if item.state == "ready" && item.linked: Text {
+        text: item.home == 1 ? @tr("Home Assistant says: at home")
+            : item.home == 0 ? @tr("Home Assistant says: away")
+            : @tr("This phone isn't saying where it is. In its Home Assistant app, turn on background location, and let the app use location all the time.");
+        color: item.home < 0 ? Theme.active : Theme.muted;
+        font-size: 14px;
+        wrap: word-wrap;
+    }
+}
+
 // What you can do about one person, under their line.
 component PersonDetails inherits VerticalLayout {
     in property <PersonItem> person;
@@ -343,7 +389,10 @@ component PersonDetails inherits VerticalLayout {
     callback rename(string);
     // A text box that had the keyboard is gone.
     callback typed();
-    // What shows under the buttons: "" | "name" | "signals" | "remove".
+    in property <HomeAwayItem> home-away;
+    callback ask-home();
+    callback pick-phone(string);
+    // What shows under the buttons: "" | "name" | "home" | "signals" | "remove".
     property <string> part;
     function show(p: string) {
         if root.part == "name" { root.typed(); }
@@ -376,6 +425,14 @@ component PersonDetails inherits VerticalLayout {
     if person.beacon != "": FlexboxLayout {
         spacing: 8px;
         ActionButton { text: @tr("Rename"); compact: true; enabled: !root.busy; clicked => { root.show("name"); } }
+        if person.named: ActionButton {
+            text: @tr("Home and away");
+            compact: true;
+            clicked => {
+                root.show("home");
+                if root.part == "home" { root.ask-home(); }
+            }
+        }
         ActionButton { text: @tr("Signal details"); compact: true; clicked => { root.show("signals"); } }
         ActionButton { text: @tr("Remove"); variant: "ghost"; compact: true; enabled: !root.busy; clicked => { root.show("remove"); } }
     }
@@ -387,6 +444,11 @@ component PersonDetails inherits VerticalLayout {
             root.rename(name);
         }
         cancel => { root.show(""); }
+    }
+    if root.part == "home" && root.home-away.name == person.name: HomeAndAway {
+        item: root.home-away;
+        busy: root.busy;
+        pick(phone) => { root.pick-phone(phone); }
     }
     if root.part == "remove": RemovePhone {
         busy: root.busy;
@@ -425,6 +487,9 @@ component PersonEntry inherits Rectangle {
     callback forget();
     callback rename(string);
     callback typed();
+    in property <HomeAwayItem> home-away;
+    callback ask-home();
+    callback pick-phone(string);
     property <string> name: person.named ? person.name : @tr("Unnamed phone");
     height: entry.preferred-height;
     if root.line: Rectangle {
@@ -517,6 +582,9 @@ component PersonEntry inherits Rectangle {
             forget => { root.forget(); }
             rename(name) => { root.rename(name); }
             typed => { root.typed(); }
+            home-away: root.home-away;
+            ask-home => { root.ask-home(); }
+            pick-phone(phone) => { root.pick-phone(phone); }
         }
     }
 }
@@ -558,6 +626,10 @@ export component PeoplePage inherits ScrollView {
     callback here(string, string);
     callback forget(string);
     callback rename(string, string);
+    // Home or away of whoever asked last, by name.
+    in property <HomeAwayItem> home-away;
+    callback ask-home(string);
+    callback pick-phone(string, string);
     callback open-tracking();
     // A text box that had the keyboard is gone.
     callback typed();
@@ -627,6 +699,9 @@ export component PeoplePage inherits ScrollView {
                 forget => { root.forget(p.beacon); }
                 rename(name) => { root.rename(p.beacon, name); }
                 typed => { root.typed(); }
+                home-away: root.home-away;
+                ask-home => { root.ask-home(p.name); }
+                pick-phone(phone) => { root.pick-phone(p.name, phone); }
             }
         }
 
@@ -653,6 +728,9 @@ export component PeoplePage inherits ScrollView {
                     forget => { root.forget(p.beacon); }
                     rename(name) => { root.rename(p.beacon, name); }
                     typed => { root.typed(); }
+                    home-away: root.home-away;
+                    ask-home => { root.ask-home(p.name); }
+                    pick-phone(phone) => { root.pick-phone(p.name, phone); }
                 }
             }
         }

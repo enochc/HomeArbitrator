@@ -79,6 +79,32 @@ pub struct StateChange {
     pub state: EntityState,
 }
 
+/// Someone a source tracks, such as a Home Assistant person.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourcePerson {
+    pub external_id: String,
+    pub name: String,
+    /// `None` when the source doesn't know.
+    pub home: Option<bool>,
+    /// The phones it goes by. A pushed change leaves them out.
+    pub phones: Vec<String>,
+}
+
+/// A phone that reports to a source whether it is home.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourcePhone {
+    pub external_id: String,
+    pub name: String,
+    pub home: Option<bool>,
+}
+
+/// Everyone a source tracks, and every phone it could track them by.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SourcePeople {
+    pub people: Vec<SourcePerson>,
+    pub phones: Vec<SourcePhone>,
+}
+
 /// How much push traffic one entity has caused since the subscription
 /// counters started (the service started).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

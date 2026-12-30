@@ -741,60 +741,33 @@ impl Presence {
         st.beacons.get(&norm_beacon(beacon)).is_some_and(|t| t.off.is_some())
     }
 
-    /// True when at least one named person currently occupies a room without
-    /// a fresh BLE packet in the last 45s (worth checking HA `person.*` state).
-    pub fn needs_ha_person_check(&self, now: Instant) -> bool {
+    /// Every name a phone goes by, sorted, each once.
+    pub fn names(&self) -> Vec<String> {
         let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.beacons.iter().any(|(b, t)| {
-            t.current.is_some()
-                && st.names.contains_key(b)
-                && t.last_any.is_none_or(|seen| now.saturating_duration_since(seen) > Duration::from_secs(45))
-        })
+        let mut names: Vec<String> = st.names.values().cloned().collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        names.dedup();
+        names
     }
 
-    /// Given Home Assistant's `/api/states` JSON array, mark any quiet named
-    /// beacon away whose matching `person.*` entity in Home Assistant is not `"home"`.
-    pub fn apply_ha_states(&self, ha_states: &Value, now: Instant) -> Vec<Update> {
-        let Some(arr) = ha_states.as_array() else { return Vec::new() };
-        // Build lookup of Away people in Home Assistant (excluding unknown/unavailable).
-        let mut away_slugs = std::collections::HashSet::new();
-        let mut away_names = Vec::new();
-        for item in arr {
-            let Some(id) = item.get("entity_id").and_then(Value::as_str) else { continue };
-            let Some(slug) = id.strip_prefix("person.") else { continue };
-            let Some(state) = item.get("state").and_then(Value::as_str) else { continue };
-            if matches!(state, "home" | "unknown" | "unavailable") {
-                continue;
-            }
-            away_slugs.insert(slug.to_lowercase());
-            if let Some(fname) = item.pointer("/attributes/friendly_name").and_then(Value::as_str) {
-                away_names.push(fname.trim().to_lowercase());
-            }
-        }
-        if away_slugs.is_empty() {
-            return Vec::new();
-        }
-
-        let to_clear: Vec<String> = {
+    /// The people `who` picks by name have left home: take each out of their
+    /// room, once no scanner hears their phone. The flag says that one still
+    /// does, so it's worth asking again.
+    pub fn left_home_at(&self, who: impl Fn(&str) -> bool, now: Instant) -> (Vec<Update>, bool) {
+        let mut heard = false;
+        let gone: Vec<String> = {
             let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            st.beacons
-                .iter()
+            let placed = st.beacons.iter().filter(|(b, t)| t.current.is_some() && st.names.get(*b).is_some_and(|n| who(n)));
+            placed
                 .filter(|(_, t)| {
-                    t.current.is_some()
-                        && t.last_any.is_none_or(|seen| now.saturating_duration_since(seen) > STALE_AFTER)
+                    let quiet = t.last_any.is_none_or(|seen| now.saturating_duration_since(seen) > STALE_AFTER);
+                    heard |= !quiet;
+                    quiet
                 })
-                .filter_map(|(b, _)| {
-                    let person = st.names.get(b)?;
-                    let p_slug = slugify(person);
-                    let p_lower = person.trim().to_lowercase();
-                    let is_away = away_slugs.contains(&p_slug)
-                        || away_names.iter().any(|fnm| fnm == &p_lower || fnm.starts_with(&format!("{p_lower} ")));
-                    is_away.then(|| b.clone())
-                })
+                .map(|(b, _)| b.clone())
                 .collect()
         };
-
-        to_clear.into_iter().map(|b| self.mark_away(&b)).filter(|u| u.changed).collect()
+        (gone.into_iter().map(|b| self.mark_away(&b)).filter(|u| u.changed).collect(), heard)
     }
 
     /// Current resolved room for a specific `beacon` (or most recently seen beacon when `None`).
@@ -1603,7 +1576,7 @@ fn same_room(a: &str, b: &str) -> bool {
     a == b || room_key(a) == room_key(b)
 }
 
-fn slugify(s: &str) -> String {
+pub(super) fn slugify(s: &str) -> String {
     s.trim()
         .to_lowercase()
         .chars()
@@ -1747,24 +1720,31 @@ mod tests {
     }
 
     #[test]
-    fn home_assistant_person_leaving_home_clears_their_room() {
+    fn leaving_home_clears_a_room_once_the_phone_is_quiet() {
         let p = Presence::new_for_test();
         let t0 = Instant::now();
         p.register_person("1111-2222", "Enoch");
         p.register_person("3333-4444", "Sarah");
         p.record_at("1111-2222", "Office", -54.0, 0.0, t0);
         p.record_at("3333-4444", "Kitchen", -52.0, 0.0, t0);
+        assert_eq!(p.names(), ["Enoch", "Sarah"]);
 
-        // 2 minutes later: Sarah drove away (person.sarah == "not_home"), Enoch is still "home".
-        let ha_states = json!([
-            { "entity_id": "person.enoch", "state": "home", "attributes": { "friendly_name": "Enoch Carter" } },
-            { "entity_id": "person.sarah", "state": "not_home", "attributes": { "friendly_name": "Sarah Carter" } }
-        ]);
-        let cleared = p.apply_ha_states(&ha_states, t0 + Duration::from_secs(120));
-        assert_eq!(cleared.len(), 1);
-        assert_eq!(cleared[0].person.as_deref(), Some("Sarah"));
-        assert_eq!(p.room_for_at(Some("3333-4444"), t0 + Duration::from_secs(120)), None);
-        assert_eq!(p.room_for_at(Some("1111-2222"), t0 + Duration::from_secs(120)).as_deref(), Some("Office"));
+        // Still heard, such as on the driveway.
+        let (gone, heard) = p.left_home_at(|n| n == "Sarah", t0 + Duration::from_secs(5));
+        assert!(gone.is_empty() && heard);
+
+        let later = t0 + Duration::from_secs(60);
+        let (gone, heard) = p.left_home_at(|n| n == "Sarah", later);
+        assert_eq!(gone.iter().map(|u| u.person.as_deref()).collect::<Vec<_>>(), [Some("Sarah")]);
+        assert!(!heard);
+        assert_eq!(p.room_for_at(Some("3333-4444"), later), None);
+        assert_eq!(p.room_for_at(Some("1111-2222"), later).as_deref(), Some("Office"));
+
+        // Hills on the way don't put her back; a scanner that hears her does.
+        p.set_motion_at("3333-4444", Some(true), Some(30.0), later);
+        assert_eq!(p.recheck_at("3333-4444", later + Duration::from_secs(20)).unwrap().room, None);
+        let back = p.record_at("3333-4444", "Office", -50.0, 0.0, later + Duration::from_secs(900));
+        assert_eq!(back.room.as_deref(), Some("Office"));
     }
 
     #[test]

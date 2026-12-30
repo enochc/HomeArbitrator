@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use arbitrator_api::ActionRequest;
-use arbitrator_app::{sample, worker::Target, AppWindow, DeviceMenuPart, Page, Screen};
+use arbitrator_app::{home_away_item, sample, worker::Target, AppWindow, DeviceMenuPart, Page, Screen};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent, WindowEventDispatchResult};
 use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
@@ -858,4 +858,37 @@ fn only_a_debug_build_fills_the_sensor_values() {
     let first = ui.get_sensor_rows().row_data(0).unwrap();
     assert_eq!((first.name.as_str(), first.lead.as_str(), first.takes_over.as_str()), ("Kitchen", "-18.0", "-57.0"));
     assert_eq!(ui.get_sensor_rules().need, "4");
+}
+
+#[test]
+fn someones_phone_is_picked_on_the_people_page() {
+    let (ui, _screen) = phone();
+    let (asked, picked) = (Rc::new(std::cell::RefCell::new(None)), Rc::new(std::cell::RefCell::new(None)));
+    ui.on_ask_home({
+        let (asked, ui) = (asked.clone(), ui.as_weak());
+        move |name| {
+            ui.unwrap().set_home_away(home_away_item(&name, Ok(sample::home_people())));
+            *asked.borrow_mut() = Some(name.to_string());
+        }
+    });
+    ui.on_pick_phone({
+        let picked = picked.clone();
+        move |name, phone| *picked.borrow_mut() = Some((name.to_string(), phone.to_string()))
+    });
+    ui.set_page(Page::People);
+    settle();
+    tap(&ui, 100.0, 120.0);
+    let y = find(&ui, 160.0, (200..420).step_by(8), || asked.borrow().is_some()).expect("no Home and away button");
+    assert_eq!(asked.borrow().as_deref(), Some("Alex"));
+    let item = ui.get_home_away();
+    assert_eq!((item.home, item.linked), (1, true));
+    // Past the buttons. The phone already chosen does nothing;
+    // the next line has another choice.
+    find(&ui, 60.0, (y + 100..700).step_by(8), || picked.borrow().is_some()).expect("no phone to pick");
+    assert_eq!(picked.borrow().as_ref().unwrap().0, "Alex");
+    assert_ne!(picked.borrow().as_ref().unwrap().1, "device_tracker.pixel");
+
+    // Why it can't be said takes the phones' place.
+    let item = home_away_item("Alex", Err("people_off".into()));
+    assert_eq!((item.state.as_str(), item.home, item.phones.row_count()), ("people_off", -1, 0));
 }

@@ -160,6 +160,8 @@ async fn write(app: Arc<App>, mut rx: mpsc::Receiver<Push>) {
             match p {
                 Push::Subscribed(source) => {
                     tracing::info!(%source, "push subscription live");
+                    let (a, s) = (app.clone(), source.clone());
+                    tokio::spawn(async move { crate::presence::household::catch_up(&a, &s).await });
                     if !seen.insert(source) {
                         let app = app.clone();
                         tokio::spawn(async move {
@@ -177,6 +179,7 @@ async fn write(app: Arc<App>, mut rx: mpsc::Receiver<Push>) {
                     }
                     by_source.entry(c.source).or_default().push((c.external_id, c.state));
                 }
+                Push::Person(p) => crate::presence::household::moved(&app, p),
             }
         }
         for (source, changes) in by_source {

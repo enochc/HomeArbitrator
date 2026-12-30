@@ -38,7 +38,9 @@ async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceive
             let result = match m["type"].as_str().unwrap() {
                 "get_states" => json!([
                     { "entity_id": "light.one", "state": "off", "attributes": { "friendly_name": "One" } },
-                    { "entity_id": "update.skip", "state": "off", "attributes": {} }
+                    { "entity_id": "update.skip", "state": "off", "attributes": {} },
+                    { "entity_id": "person.sam", "state": "unknown", "attributes": { "friendly_name": "Sam" } },
+                    { "entity_id": "device_tracker.pixel", "state": "home", "attributes": { "friendly_name": "Pixel" } }
                 ]),
                 "config/area_registry/list" => json!([{ "area_id": "a1", "name": "Den", "floor_id": null, "aliases": [] }]),
                 "config/floor_registry/list" => {
@@ -51,8 +53,12 @@ async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceive
                 "config/device_registry/list" => json!([]),
                 "config/entity_registry/list" => json!([
                     { "entity_id": "light.one", "device_id": null, "area_id": "a1",
-                      "hidden_by": null, "disabled_by": null, "entity_category": null }
+                      "hidden_by": null, "disabled_by": null, "entity_category": null },
+                    { "entity_id": "person.sam", "platform": "person", "unique_id": "sam_1" },
+                    { "entity_id": "device_tracker.pixel", "platform": "mobile_app", "unique_id": "x" }
                 ]),
+                "person/list" => json!({ "storage": [{ "id": "sam_1", "name": "Sam", "device_trackers": ["device_tracker.router"] }], "config": [] }),
+                "person/update" | "person/create" => json!({}),
                 "call_service" => json!({ "context": {} }),
                 "config/floor_registry/create" => json!({ "floor_id": "upstairs", "name": m["name"], "level": m["level"] }),
                 "config/area_registry/update" => json!({ "area_id": m["area_id"] }),
@@ -74,6 +80,10 @@ async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceive
                         .await
                         .unwrap();
                     ws.send(change("update.skip", "on", json!({}))).await.unwrap();
+                    // On the way out, the location changing twice.
+                    let sam = json!({ "friendly_name": "Sam", "latitude": 1.5 });
+                    ws.send(change("person.sam", "not_home", sam)).await.unwrap();
+                    ws.send(change("person.sam", "Work", json!({ "friendly_name": "Sam", "latitude": 2.5 }))).await.unwrap();
                     ws.send(change("sun.sun", "below_horizon", json!({ "next_rising": "t" }))).await.unwrap();
                     let _ = ws.close(None).await;
                     return;
@@ -157,16 +167,21 @@ async fn subscribe_reports_kept_changes_until_the_connection_drops() {
         .iter()
         .map(|p| match p {
             Push::Change(c) => (c.external_id.clone(), c.state.value.clone()),
+            Push::Person(p) => (p.external_id.clone(), format!("{:?}", p.home)),
             other => panic!("unexpected {other:?}"),
         })
         .collect();
     assert_eq!(
         changes,
-        [("light.one".to_string(), "on".to_string()), ("sun.sun".to_string(), "below_horizon".to_string())]
+        [
+            ("light.one".to_string(), "on".to_string()),
+            ("person.sam".to_string(), "Some(false)".to_string()),
+            ("sun.sun".to_string(), "below_horizon".to_string())
+        ]
     );
 
     let t = push.traffic();
-    assert_eq!(t.events, 4);
+    assert_eq!(t.events, 6);
     assert!(t.bytes > 0);
     let get = |id: &str| t.entities.iter().find(|e| e.entity_id == id).unwrap().clone();
     let one = get("light.one");
@@ -563,4 +578,34 @@ fn creating_a_room_makes_an_area() {
     use arbitrator_connectors::home_assistant::layout_command;
     let m = layout_command(&LayoutChange::CreateRoom { name: "Den".into() }).unwrap();
     assert_eq!(m, json!({ "type": "config/area_registry/create", "name": "Den" }));
+}
+
+#[tokio::test]
+async fn a_phone_is_linked_to_a_person_and_other_trackers_stay() {
+    let (url, mut seen) = fake_ha(true).await;
+    let ha = connector(url, "good");
+    let h = ha.household().unwrap();
+    h.link_phone(Some("person.sam"), "Sam", Some("device_tracker.pixel")).await.unwrap();
+    let mut last = Value::Null;
+    while let Ok(m) = seen.try_recv() {
+        last = m;
+    }
+    assert_eq!(last["type"], "person/update");
+    assert_eq!(last["person_id"], "sam_1");
+    assert_eq!(last["device_trackers"], json!(["device_tracker.router", "device_tracker.pixel"]));
+}
+
+#[tokio::test]
+async fn someone_unknown_is_added_and_only_phones_can_be_linked() {
+    let (url, mut seen) = fake_ha(true).await;
+    connector(url, "good").household().unwrap().link_phone(None, "Kim", Some("device_tracker.pixel")).await.unwrap();
+    let mut last = Value::Null;
+    while let Ok(m) = seen.try_recv() {
+        last = m;
+    }
+    assert_eq!((&last["type"], &last["name"]), (&json!("person/create"), &json!("Kim")));
+
+    let (url, _seen) = fake_ha(true).await;
+    let res = connector(url, "good").household().unwrap().link_phone(Some("person.sam"), "Sam", Some("light.one")).await;
+    assert!(matches!(res, Err(ConnectorError::Unsupported)));
 }

@@ -9,9 +9,9 @@ import { AskLine, BottomNav, ListCard, ListRow, MorePage, Page, PageHeader, Room
 import { PeoplePage } from "people.slint";
 import { Theme } from "theme.slint";
 import { TrackingPage } from "tracking.slint";
-import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, IconButton, Labels, PersonItem, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
+import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, IconButton, Labels, PersonItem, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, DeviceMenuPart, DraftListItem, EdgeItem, EdgeSpan, ExchangeItem, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SensorRow, SensorRules, TrackingRoomItem }
+export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceMenuPart, DraftListItem, EdgeItem, EdgeSpan, ExchangeItem, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SensorRow, SensorRules, TrackingRoomItem }
 
 // The pages of the device menu. A device without controls of its own opens on
 // its settings.
@@ -1119,6 +1119,10 @@ export component AppWindow inherits Window {
     callback set-presence-room(string, string);
     callback forget-person(string);
     callback rename-person(string, string);
+    // Whether someone is home and by which phone, by their name.
+    in property <HomeAwayItem> home-away;
+    callback ask-home(string);
+    callback pick-phone(string, string);
     callback dismiss(int, int);
     // Forget those answers. How many questions came back; -1 before a reset.
     callback reset-answers();
@@ -1523,6 +1527,9 @@ export component AppWindow inherits Window {
                             forget(beacon) => { root.forget-person(beacon); }
                             rename(beacon, name) => { root.rename-person(beacon, name); }
                             typed => { keys.focus(); }
+                            home-away: root.home-away;
+                            ask-home(name) => { root.ask-home(name); }
+                            pick-phone(name, phone) => { root.pick-phone(name, phone); }
                             open-tracking => {
                                 root.open-page(Page.tracking);
                                 root.back-to = Page.people;

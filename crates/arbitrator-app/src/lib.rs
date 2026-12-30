@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use arbitrator_api::{
     ActionRequest, AutomationAction, AutomationCondition, AutomationItem, AutomationSpec, AutomationTrigger,
-    AutomationsResponse, Device, DevicePatch, Duplicate, EdgeTried, EdgeTry, HaPerson, Home, Presence, RoomEdge, RoomPatch,
+    AutomationsResponse, Device, DevicePatch, Duplicate, EdgeTried, EdgeTry, HaPerson, Home, HomePeople, Presence, RoomEdge, RoomPatch,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -1294,6 +1294,30 @@ fn model<T: Clone + 'static>(items: impl Iterator<Item = T>) -> ModelRc<T> {
 
 /// `old` is the same phone as it shows now, if it does: its lists stay, so a
 /// button in them keeps the finger that is on it.
+/// Whether `name` is home and which phone says so, for their details.
+pub fn home_away_item(name: &str, res: Result<HomePeople, String>) -> HomeAwayItem {
+    let all = match res {
+        Ok(all) => all,
+        Err(code) => return HomeAwayItem { name: name.into(), state: code.into(), home: -1, ..Default::default() },
+    };
+    let person = all.people.into_iter().find(|p| p.name == name).unwrap_or_default();
+    let mine = |id: &String| person.phones.contains(id);
+    // Right after a pick the person may lag behind their phone.
+    let home = person.home.or_else(|| all.phones.iter().filter(|p| mine(&p.id)).find_map(|p| p.home));
+    HomeAwayItem {
+        name: name.into(),
+        state: "ready".into(),
+        home: home.map_or(-1, i32::from),
+        linked: !person.phones.is_empty(),
+        phones: model(all.phones.iter().map(|p| HomePhoneItem {
+            id: p.id.as_str().into(),
+            name: p.name.as_str().into(),
+            of: p.of.as_deref().filter(|_| !mine(&p.id)).unwrap_or_default().into(),
+            chosen: mine(&p.id),
+        })),
+    }
+}
+
 fn person_item(
     home: Option<&Home>,
     presence: &Presence,
@@ -2202,6 +2226,21 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let worker = worker.clone();
         move |beacon, name| worker.send(Command::RenamePerson { beacon: beacon.to_string(), name: name.trim().to_string() })
     });
+    ui.on_ask_home({
+        let (worker, ui_w) = (worker.clone(), ui.as_weak());
+        move |name| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            ui.set_home_away(HomeAwayItem { name: name.clone(), state: "loading".into(), ..Default::default() });
+            worker.send(Command::AskHome { name: name.to_string() });
+        }
+    });
+    ui.on_pick_phone({
+        let worker = worker.clone();
+        move |name, phone| {
+            let phone = Some(phone.to_string()).filter(|p| !p.is_empty());
+            worker.send(Command::PickPhone { name: name.to_string(), phone });
+        }
+    });
     ui.on_merge({
         let worker = worker.clone();
         move |into, from| worker.send(Command::Merge { into: into as i64, from: from as i64 })
@@ -2928,6 +2967,12 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
                 screen.render(ui);
             } else {
                 screen.render_presence(ui);
+            }
+        }
+        Event::HomePeople(name, res) => {
+            // Someone else's details may be open by now.
+            if ui.get_home_away().name == name.as_str() {
+                ui.set_home_away(home_away_item(&name, res));
             }
         }
         Event::Error { code, detail } => {

@@ -15,9 +15,8 @@
 //! - Each room change is written to Home Assistant as
 //!   `sensor.homevoice_room_<person>` and the house-wide "Current Room"
 //!   sensor, for automations.
-//! - While someone is placed in a room but no scanner has heard their phone
-//!   for a while, Home Assistant's `person.*` states are checked every 30 s,
-//!   and anyone it says left home is cleared.
+//! - Home Assistant pushes when someone left home, and they are taken out of
+//!   their room ([household]).
 //!
 //! Only phone names (the `phones` table) and what the scanners hear in a
 //! marked room (`room_marks`, with no phone or time) are saved, plus how the
@@ -26,6 +25,7 @@
 
 pub mod edges;
 pub mod health;
+pub mod household;
 pub mod marks;
 pub mod options;
 pub mod replay;
@@ -55,9 +55,6 @@ use crate::{bad_body, error, internal, App};
 /// Floors are read again from the database when a phone starts walking, at
 /// most this often, so a room or floor edit counts from the next walk.
 const FLOORS_EVERY: Duration = Duration::from_secs(10);
-/// How often to check Home Assistant's `person.*` states while someone may
-/// have left without their phone saying so.
-const AWAY_CHECK_EVERY: Duration = Duration::from_secs(30);
 /// How long `GET /v1/presence/watch` holds on without a change, at most.
 /// Below MeatHandler's own limit on a forwarded request.
 const MAX_WATCH: Duration = Duration::from_secs(60);
@@ -68,6 +65,7 @@ pub struct PresenceState {
     pub trace: trace::Trace,
     pub options: options::ScannerOptions,
     pub health: health::Health,
+    pub household: household::Household,
     floors_loaded: Mutex<Option<Instant>>,
     /// Held while one change is written to Home Assistant, so two changes
     /// can't interleave there.
@@ -80,7 +78,7 @@ pub struct PresenceState {
 impl PresenceState {
     pub fn new(entity_id: String, phones: Vec<phones::Phone>, options: options::ScannerOptions, health: health::Health) -> Self {
         let entity_id = if entity_id.trim().is_empty() { "sensor.homevoice_room".to_string() } else { entity_id };
-        PresenceState { tracker: tracker::Presence::new(entity_id, phones), trace: Default::default(), options, health, floors_loaded: Mutex::new(None), ha_writes: Mutex::new(()), moves: watch::Sender::new(false) }
+        PresenceState { tracker: tracker::Presence::new(entity_id, phones), trace: Default::default(), options, health, household: Default::default(), floors_loaded: Mutex::new(None), ha_writes: Mutex::new(()), moves: watch::Sender::new(false) }
     }
 
     /// Answer every held `watch` request now, and any later one at once.
@@ -780,53 +778,6 @@ fn push_to_ha(app: &Arc<App>, upd: Update) {
                 Ok((s, _)) if (200..300).contains(&s) => {}
                 Ok((s, _)) => tracing::warn!(status = s, "presence: Home Assistant refused {entity}"),
                 Err(e) => tracing::warn!("presence: Home Assistant {entity}: {e:#}"),
-            }
-        }
-    });
-}
-
-/// Every `person.*` entity in the shape of `/api/states`, without the rest
-/// of the house's states.
-const PERSONS_TEMPLATE: &str = "[{% for s in states.person %}{\"entity_id\": {{ s.entity_id | tojson }}, \
-\"state\": {{ s.state | tojson }}, \"attributes\": {\"friendly_name\": {{ s.name | tojson }}}}\
-{% if not loop.last %},{% endif %}{% endfor %}]";
-
-/// Start the background check of Home Assistant's `person.*` states. It
-/// only asks while someone is in a room with a quiet phone.
-pub fn spawn_away_check(app: Arc<App>) {
-    if app.voice.config().ha.is_none() {
-        return;
-    }
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(AWAY_CHECK_EVERY);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tick.tick().await;
-            if !app.presence.tracker.needs_ha_person_check(Instant::now()) {
-                continue;
-            }
-            let a = app.clone();
-            let states = tokio::task::spawn_blocking(move || {
-                let tpl = json!({ "template": PERSONS_TEMPLATE });
-                match crate::voice::ha(&a.voice, "POST", "/api/template", Some(&tpl)) {
-                    Ok((200, body)) => serde_json::from_str::<Value>(body.trim()).ok(),
-                    Ok((status, _)) => {
-                        tracing::warn!(status, "presence: Home Assistant refused the person states");
-                        None
-                    }
-                    Err(e) => {
-                        tracing::warn!("presence: person states: {e:#}");
-                        None
-                    }
-                }
-            })
-            .await
-            .ok()
-            .flatten();
-            let Some(states) = states else { continue };
-            for upd in app.presence.tracker.apply_ha_states(&states, Instant::now()) {
-                tracing::info!(beacon = %upd.beacon, person = ?upd.person, "presence: Home Assistant says they left home, away");
-                announce(&app, upd);
             }
         }
     });

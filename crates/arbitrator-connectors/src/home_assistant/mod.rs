@@ -18,19 +18,21 @@
 
 mod link;
 mod map;
+mod people;
 mod ws;
 
 use std::{collections::HashMap, time::Duration};
 
 use arbitrator_core::{
-    Action, Discovery, EntityState, LayoutChange, MovedEntity, Outcome, SourceTraffic, StateChange, TrafficCounter,
+    Action, Discovery, EntityState, LayoutChange, MovedEntity, Outcome, SourcePeople, SourceTraffic, StateChange,
+    TrafficCounter,
 };
 use async_trait::async_trait;
 use futures_util::future::join_all;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use crate::{Assistant, Connector, ConnectorError, LayoutSync, Push, PushSource, Understood};
+use crate::{Assistant, Connector, ConnectorError, Household, LayoutSync, Push, PushSource, Understood};
 pub use map::{
     actions_for, build_discovery, entity_state, ignored_entities, repeatable, service_for, tidy_name, wanted_domain,
     DEFAULT_DOMAINS, DEFAULT_IGNORE_PLATFORMS,
@@ -221,9 +223,20 @@ impl HomeAssistant {
         // Last state sent per entity. Home Assistant reports attribute
         // changes Arbitrator drops (media positions, pictures); those stop here.
         let mut last: HashMap<String, EntityState> = HashMap::new();
+        // The same for people, whose location changes all the time.
+        let mut home: HashMap<String, Option<bool>> = HashMap::new();
         loop {
             let (event, bytes) = link.next_event().await?;
             let entity = event.pointer("/event/data/entity_id").and_then(Value::as_str);
+            if let Some(p) = people::pushed_person(&event) {
+                let news = home.insert(p.external_id.clone(), p.home) != Some(p.home);
+                self.traffic.record(entity, bytes, news);
+                if news && tx.send(Push::Person(p)).await.is_err() {
+                    link.close().await;
+                    return Ok(());
+                }
+                continue;
+            }
             let ignored =
                 entity.is_some_and(|id| self.ignored.lock().unwrap_or_else(|p| p.into_inner()).contains(id));
             let Some((id, state)) = pushed_state(&event, &self.cfg.domains).filter(|_| !ignored) else {
@@ -452,6 +465,10 @@ impl Connector for HomeAssistant {
     fn assistant(&self) -> Option<&dyn Assistant> {
         Some(self)
     }
+
+    fn household(&self) -> Option<&dyn Household> {
+        Some(self)
+    }
 }
 
 /// Assist. When it doesn't know a sentence it picks the closest thing it does
@@ -509,6 +526,29 @@ impl LayoutSync for HomeAssistant {
         tokio::time::timeout(TIMEOUT, self.apply_layout_inner(change))
             .await
             .map_err(|_| ConnectorError::Unreachable("timed out".into()))?
+    }
+}
+
+#[async_trait]
+impl Household for HomeAssistant {
+    async fn people(&self) -> Result<SourcePeople, ConnectorError> {
+        ws::within(TIMEOUT, async {
+            let mut s = ws::Session::connect(&self.ws_url(), &self.cfg.token).await?;
+            let res = people::people(&mut s).await;
+            s.close().await;
+            res
+        })
+        .await
+    }
+
+    async fn link_phone(&self, person: Option<&str>, name: &str, phone: Option<&str>) -> Result<(), ConnectorError> {
+        ws::within(TIMEOUT, async {
+            let mut s = ws::Session::connect(&self.ws_url(), &self.cfg.token).await?;
+            let res = people::link_phone(&mut s, person, name, phone).await;
+            s.close().await;
+            res
+        })
+        .await
     }
 }
 

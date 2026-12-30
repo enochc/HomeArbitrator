@@ -38,6 +38,23 @@ App only.
   color, instead of a microphone. A room change keeps its map pin. The
   microphone stays on the Talk button and the widget.
 
+## 2026-12-30: Home Assistant says who left home
+
+App and server. The app needs the new server for this.
+
+- Someone who leaves home is now taken out of their room when Home Assistant says so,
+  by the GPS of its phone app. The change is pushed on the connection Arbitrator
+  already has. It replaces asking every 30 seconds, which never worked for a person
+  Home Assistant had as "unknown". While a scanner still hears the phone, the room
+  stays, for up to 10 minutes.
+- New under a person on the People page: **Home and away**. It lists the phones Home
+  Assistant knows, links one to that person there, and says when a phone isn't sharing
+  its location. Someone Home Assistant doesn't have yet is added. Trackers that aren't
+  phones, such as a router's, stay linked.
+- A person here and one in Home Assistant are the same when the names match, or when
+  only one there has it as a first name.
+- Only home or away is used. The location that comes along is dropped on arrival.
+
 ## 2026-12-30: The phone says again when it leaves home
 
 App and server. Either helps without the other.

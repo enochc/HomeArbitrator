@@ -6,10 +6,10 @@ use std::sync::{
 };
 
 use arbitrator_api::{EdgeTried, EdgeTry, Home, RefreshReport, RoomEdge};
-use arbitrator_connectors::{Connector, ConnectorError, LayoutSync};
+use arbitrator_connectors::{Connector, ConnectorError, Household, LayoutSync};
 use arbitrator_core::{
     clients, db, Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, Discovery, EntityState, LayoutChange,
-    MovedEntity, Outcome,
+    MovedEntity, Outcome, SourcePeople, SourcePerson, SourcePhone,
 };
 use arbitrator_server::{
     presence::{edges::Edges, load_floors},
@@ -27,6 +27,8 @@ struct Fake {
     down: AtomicBool,
     /// Room and floor changes written back, in order.
     layout: Mutex<Vec<LayoutChange>>,
+    /// The phone each person is followed by.
+    phones: Mutex<Vec<(String, String)>>,
 }
 
 #[async_trait]
@@ -64,6 +66,28 @@ impl Connector for Fake {
     fn layout(&self) -> Option<&dyn LayoutSync> {
         Some(self)
     }
+    fn household(&self) -> Option<&dyn Household> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl Household for Fake {
+    async fn people(&self) -> Result<SourcePeople, ConnectorError> {
+        let linked = self.phones.lock().unwrap().clone();
+        let people = linked
+            .into_iter()
+            .map(|(name, phone)| SourcePerson { external_id: format!("person.{}", name.to_lowercase()), name, home: Some(false), phones: vec![phone] })
+            .collect();
+        let phones = vec![SourcePhone { external_id: "device_tracker.pixel".into(), name: "Pixel".into(), home: Some(false) }];
+        Ok(SourcePeople { people, phones })
+    }
+    async fn link_phone(&self, _: Option<&str>, name: &str, phone: Option<&str>) -> Result<(), ConnectorError> {
+        let mut phones = self.phones.lock().unwrap();
+        phones.retain(|(n, _)| n != name);
+        phones.extend(phone.map(|p| (name.to_string(), p.to_string())));
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -81,7 +105,7 @@ impl LayoutSync for Fake {
 fn setup() -> (Router, Arc<App>, Arc<Fake>, String) {
     let conn = db::open_in_memory().unwrap();
     let token = clients::add_client(&conn, "test", 0).unwrap();
-    let fake = Arc::new(Fake { down: AtomicBool::new(false), layout: Mutex::new(Vec::new()) });
+    let fake = Arc::new(Fake { down: AtomicBool::new(false), layout: Mutex::new(Vec::new()), phones: Mutex::default() });
     let app = App::new(conn, vec![fake.clone() as Arc<dyn Connector>], 30, Default::default()).unwrap();
     (router(app.clone()), app, fake, token)
 }
@@ -657,4 +681,31 @@ async fn a_room_edge_is_set_between_two_rooms_on_a_floor() {
     let rooms = |l: &[arbitrator_api::RoomSince]| l.iter().map(|s| s.room.clone()).collect::<Vec<_>>();
     assert_eq!((rooms(&tried.saved), rooms(&tried.tried)), (vec!["Hall".to_string()], vec!["Hall".to_string()]));
     assert_eq!(presence("/v1/presence").await.edges[0].db, 9.0, "trying saves nothing");
+}
+
+#[tokio::test]
+async fn a_phone_is_linked_to_someone_and_leaving_takes_them_out_of_their_room() {
+    let (r, app, _, token) = setup();
+    let send = |method: &str, uri: &str, v: serde_json::Value| r.clone().oneshot(json_req(method, uri, &token, v));
+    send("POST", "/v1/presence/register", serde_json::json!({ "beacon": "1111-2222", "person": "Sam" })).await.unwrap();
+    send("POST", "/v1/presence/room", serde_json::json!({ "beacon": "1111-2222", "room": "Office" })).await.unwrap();
+    let room = || async {
+        let p: arbitrator_api::Presence = body(r.clone().oneshot(req("GET", "/v1/presence", Some(&token))).await.unwrap()).await;
+        p.people[0].room.clone()
+    };
+    assert_eq!(room().await.as_deref(), Some("Office"));
+
+    let all: arbitrator_api::HomePeople = body(r.clone().oneshot(req("GET", "/v1/people", Some(&token))).await.unwrap()).await;
+    assert_eq!((all.people[0].name.as_str(), all.people[0].home, all.people[0].phones.len()), ("Sam", None, 0));
+    assert_eq!((all.phones[0].name.as_str(), all.phones[0].of.as_deref()), ("Pixel", None));
+
+    let link = |name: &str| send("PUT", "/v1/people/phone", serde_json::json!({ "name": name, "phone": "device_tracker.pixel" }));
+    assert_eq!(link("Nobody").await.unwrap().status(), StatusCode::NOT_FOUND);
+    let all: arbitrator_api::HomePeople = body(link("Sam").await.unwrap()).await;
+    assert_eq!((all.people[0].home, all.people[0].phones.as_slice()), (Some(false), &["device_tracker.pixel".to_string()][..]));
+    assert_eq!(all.phones[0].of.as_deref(), Some("Sam"));
+
+    // What the source says when its subscription starts counts too.
+    arbitrator_server::presence::household::catch_up(&app, "fake").await;
+    assert_eq!(room().await, None);
 }
