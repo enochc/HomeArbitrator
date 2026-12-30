@@ -814,6 +814,10 @@ mod tests {
             while !head.ends_with("\r\n\r\n") {
                 assert!(lines.read_line(&mut head).unwrap() > 0);
             }
+            // The whole request, body too: closing with some of it unread resets
+            // the connection, and the app may see that instead of the answer.
+            let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok());
+            lines.read_exact(&mut vec![0; len.unwrap()]).unwrap();
             let devices = crate::sample::home().devices.into_iter().filter(|d| [3, 12].contains(&d.id)).collect();
             let body = serde_json::to_string(&arbitrator_api::RoomLightsReply { devices, failed: vec![12] }).unwrap();
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
@@ -832,7 +836,8 @@ mod tests {
         actions.run(Target::Room(2), ActionRequest { action: "turn_off".into(), ..Default::default() });
         let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(matches!(next(), Event::Acting(Target::Room(2), true)));
-        assert!(matches!(next(), Event::Devices(d, 1) if d.len() == 2));
+        let e = next();
+        assert!(matches!(&e, Event::Devices(d, 1) if d.len() == 2), "{e:?}");
         // The one that failed, by name.
         assert!(matches!(next(), Event::Error { code, detail } if code == "some_lights" && detail == "Office"));
         assert!(matches!(next(), Event::Acting(Target::Room(2), false)));
