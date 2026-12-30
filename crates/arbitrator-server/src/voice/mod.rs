@@ -16,7 +16,7 @@
 //!    sentence. Its guesses are not used, and a question never makes it switch
 //!    anything. A question goes to the model as well after 3 s, and the first
 //!    answer counts.
-//! 5. Anything else goes to llama-server on the EVK, held to a grammar of the
+//! 5. Anything else goes to llama-server on the Pi 5, held to a grammar of the
 //!    real devices and their actions. Its spoken answers pass the answer gate
 //!    (the `answer_gate` rule) or become "I don't know".
 //! 6. Actions run through the device's connector, all of a room's together,
@@ -83,7 +83,7 @@ const WARM_IS_QUICK: Duration = Duration::from_secs(5);
 const HA_WAIT: Duration = Duration::from_secs(15);
 /// How long Assist gets for a question before the model is asked too. It loads
 /// its sentences for the first one after a restart, which is slow on a small
-/// Home Assistant machine, and the model answers in about 4 s. A command waits
+/// Home Assistant machine, and the model answers in under 2 s. A command waits
 /// until Assist is done: it may be carrying it out, and the model would do it a
 /// second time.
 const ASSIST_HEAD_START: Duration = Duration::from_secs(3);
@@ -522,7 +522,7 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
             if let Some(a) = head_start.map_or_else(|| assist.wait(), |t| assist.within(t)) {
                 return by_assist(a);
             }
-            // A question the model can't be trusted with: don't spend 4 s on a guess.
+            // A question the model can't be trusted with: don't spend time on a guess.
             if let Some((false, why)) = gate {
                 let mut out = direct_reply(heard, "policy", true, snap.rules.dont_know.clone(), started);
                 out["gate"] = json!(why);

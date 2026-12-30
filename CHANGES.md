@@ -5,6 +5,16 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-30: The voice model runs on a Raspberry Pi 5
+
+Setup and docs only.
+
+- The EVK kept dropping off the network, so the same model now runs on a Raspberry
+  Pi 5 as the user service `voice-llm` (`deploy/voice-llm.service`), and
+  `ARB_LLM_URL` points there. The EVK stays as the fallback.
+- A typical request takes 1.4 s instead of 4.6 s, and reading the device list after
+  a restart 7.5 s instead of 49 s. See "The voice LLM" in the README.
+
 ## 2026-12-30: Questions reach the model with their question mark
 
 Server only.

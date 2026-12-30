@@ -1,7 +1,8 @@
 # HomeVoice
 
-The parts of the first voice setup that are still in use: the LLM app on the
-EVK and the BLE room scanners. The HomeVoice phone app that used to live here
+The parts of the first voice setup that are still around: the BLE room
+scanners, and the LLM app on the EVK. The voice model now runs on a Raspberry
+Pi 5, and the EVK is its fallback (see [The voice LLM](../README.md#the-voice-llm)). The HomeVoice phone app that used to live here
 in `app/` is gone; the Arbitrator app ([`../android`](../android) and
 `../crates/arbitrator-app`) replaced it. Voice itself runs in Arbitrator; see
 the [main README](../README.md).

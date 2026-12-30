@@ -295,7 +295,7 @@ pub struct Facts {
     /// One fact per entry, in order.
     pub facts: Vec<String>,
     /// Limit on all facts together, counted with a newline between each. They
-    /// go into the model's prompt, so every character costs time on the EVK.
+    /// go into the model's prompt, so every character costs time.
     #[serde(default)]
     pub max_chars: usize,
 }

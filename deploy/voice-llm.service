@@ -1,0 +1,14 @@
+# The voice model on the Raspberry Pi 5, as a user service (no sudo).
+# Setup is in README.md, "The voice LLM". Replace <port> on the Pi, not here.
+[Unit]
+Description=Voice model (llama-server, Qwen2.5 1.5B)
+StartLimitIntervalSec=0
+
+[Service]
+# 2 threads to write (memory is the limit), 4 to read the prompt.
+ExecStart=%h/homevoice/build/llm/bin/llama-server -m %h/.cache/homevoice/qwen2.5-1.5b-instruct-q4_0.gguf --host 0.0.0.0 --port <port> -t 2 -tb 4 -c 4096 --no-webui
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

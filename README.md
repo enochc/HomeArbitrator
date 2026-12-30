@@ -6,8 +6,8 @@ that database from Home Assistant and future sources through connectors, and
 serves two clients: the voice LLM path and a Slint app for Android and
 desktop. The design and milestones are in [Home Arbitrator.md](Home%20Arbitrator.md).
 
-`homevoice/` holds the EVK's LLM app and the room scanners, left from the
-first voice setup, HomeVoice. Its phone app has been replaced by the
+`homevoice/` holds the room scanners and the EVK's LLM app (now the fallback),
+left from the first voice setup, HomeVoice. Its phone app has been replaced by the
 Arbitrator app and removed.
 
 ## The services
@@ -17,7 +17,7 @@ Arbitrator app and removed.
 | **Home Arbitrator** (`arbitrator`) | MeatHandler Pi, loopback only (`ARB_LISTEN`) | `crates/` here | Running. Home Assistant sync, naming, facts, voice, automations, room presence |
 | **Home Assistant** | its own box on the LAN | its own box | In use. Talks to Control4, Zigbee and Z-Wave |
 | **MeatHandler** | MeatHandler Pi | [meatpi](https://github.com/enochc/meatpi) `meathandler-server/` | In use. TLS front, Home Assistant proxy, car data |
-| **Voice LLM** (llama-server) | NXP EVK | `homevoice/evk/`, `scripts/llm-build.sh` | In use |
+| **Voice LLM** (llama-server) | Raspberry Pi 5 | `deploy/voice-llm.service`, `scripts/llm-build.sh` | In use. The NXP EVK (`homevoice/evk/`) is the fallback |
 | **BLE room scanners** | NanoC6 boards and Pi Zeros | `homevoice/nanoc6-ble/`, `homevoice/pi-ble/` | In use. Post sightings to MeatHandler, which passes them to Arbitrator |
 | **Arbitrator app** (Slint) | Desktop and Android | `crates/arbitrator-app`, `android/` | In use. Rooms, devices, controls, push-to-talk, widget, room presence |
 
@@ -27,7 +27,7 @@ Arbitrator app and removed.
 Arbitrator app --HTTPS--> MeatHandler --/v1/*--> Arbitrator (loopback)
 Alexa relay ----HTTPS-------^   ^                    |  SQLite: arbitrator.db
 BLE scanners ---HTTP------------+                    +--> Home Assistant ---> Control4, Zigbee, Z-Wave
-             /api/voice/presence                     +--> llama-server on the EVK
+             /api/voice/presence                     +--> llama-server on the Pi 5
                                                      +--> later: Bond, Z-Wave garage
 ```
 
@@ -48,7 +48,7 @@ BLE scanners ---HTTP------------+                    +--> Home Assistant ---> Co
   facts, weather and sun questions itself, matches plain "turn on the porch
   light" phrases, asks Home Assistant's Assist when it is on and knows the
   sentence (never its guesses, which can switch things), and only then asks
-  the model on the EVK, with a prompt and grammar built from the
+  the model on the Pi 5, with a prompt and grammar built from the
   database, using Arbitrator's device names, aliases and rooms.
 - **Room presence**: the BLE scanners hear each phone's beacon and report it.
   Arbitrator works out the room and publishes per-person room sensors to Home
@@ -76,8 +76,8 @@ BLE scanners ---HTTP------------+                    +--> Home Assistant ---> Co
 | `crates/arbitrator-app` | The Slint app for desktop and (M5) Android. See [The app](#the-app). |
 | `deploy/` | systemd unit and an example environment file for the Pi. |
 | `scripts/make-app-icon.py` | Generates the app icon for Android and desktop from one set of shapes. |
-| `scripts/llm-build.sh` | Builds llama.cpp (llama-server, llama-bench) for the EVK or this machine and fetches the model. See [The voice LLM](#the-voice-llm). |
-| `homevoice/` | The EVK LLM app and the BLE scanners (Kotlin, Rust, Python). See [homevoice/README.md](homevoice/README.md). |
+| `scripts/llm-build.sh` | Builds llama.cpp (llama-server, llama-bench) for the Pi 5, the EVK or this machine and fetches the model. See [The voice LLM](#the-voice-llm). |
+| `homevoice/` | The fallback EVK LLM app and the BLE scanners (Kotlin, Rust, Python). See [homevoice/README.md](homevoice/README.md). |
 
 Voice, automations and room presence run here. MeatHandler, in the
 [meatpi](https://github.com/enochc/meatpi) repo, fronts Arbitrator with TLS and
@@ -407,11 +407,47 @@ lives somewhere else, add `cargo.dir=/path/to/folder/with/cargo` to
 ## The voice LLM
 
 The model is Qwen2.5-1.5B-Instruct in Q4_0, served by llama.cpp's
-`llama-server` on the NXP EVK (address in `ARB_LLM_URL`). The EVK runs Android on
-Cortex-A53 cores without dotprod, so the build targets plain armv8-a and the
-model stays Q4_0 (K-quants are about 4x slower there). On the EVK the server
-runs inside the HomeVoice LLM app (`homevoice/evk`), which starts it at boot
-and restarts it if it exits.
+`llama-server` on a Raspberry Pi 5 (address in `ARB_LLM_URL`). It moved there
+from the NXP EVK on Dec 30, 2026, because the EVK kept dropping off the network.
+The EVK still has the same model and is the fallback.
+
+| Model alone, same requests | Pi 5 | EVK |
+| --- | --- | --- |
+| Typical request | 1.4 s | 4.6 s |
+| Reading the device list after a restart | 7.5 s | 49 s |
+
+### On the Pi 5
+
+It runs as the user service `voice-llm`, which starts at boot and restarts the
+server if it exits. Two threads write the answer (more were no faster) and four
+read the prompt. To set up a Pi, copy `scripts/llm-build.sh` to
+`~/homevoice/scripts/` on it and run there:
+
+```bash
+cd ~/homevoice
+scripts/llm-build.sh model        # download the model to ~/.cache/homevoice/
+scripts/llm-build.sh host         # build into ~/homevoice/build/llm/bin/, about 10 minutes
+```
+
+It needs git, a C++ compiler and cmake (`pip install cmake` in a venv works
+without sudo). Then copy `deploy/voice-llm.service` to `~/.config/systemd/user/`
+on the Pi, put the real port in it there, and start it:
+
+```bash
+loginctl enable-linger            # run without anyone logged in
+systemctl --user daemon-reload
+systemctl --user enable --now voice-llm
+systemctl --user status voice-llm # is it running
+journalctl --user -u voice-llm    # its log
+```
+
+### On the EVK (fallback)
+
+To go back to it, point `ARB_LLM_URL` in `/etc/arbitrator/env` at the EVK and
+restart `arbitrator`. The EVK runs Android on Cortex-A53 cores without dotprod, so
+its build targets plain armv8-a and the model stays Q4_0 (K-quants are about 4x
+slower there). The server runs inside the HomeVoice LLM app (`homevoice/evk`),
+which starts it at boot and restarts it if it exits.
 
 ```bash
 scripts/llm-build.sh evk          # cross-build llama-server and llama-bench into homevoice/evk/bin/
@@ -419,8 +455,10 @@ scripts/llm-build.sh all          # build, fetch the model, install the app on t
 homevoice/evk/llm-setup.sh status # is it answering
 ```
 
-To work on the voice path without the EVK, build and run the same model on
-your own machine (same flags: 4 threads, 4096 context, port from `LLM_PORT`):
+### On your own machine
+
+To work on the voice path without either board, build and run the same model
+locally (4 threads, 4096 context, port from `LLM_PORT`):
 
 ```bash
 scripts/llm-build.sh serve-host   # builds into build/llm/bin/, downloads the model, serves 127.0.0.1:$LLM_PORT

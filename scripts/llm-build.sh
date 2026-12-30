@@ -4,7 +4,8 @@
 #
 #   scripts/llm-build.sh evk         # cross-build for the NXP EVK (Android arm64)
 #                                    # into homevoice/evk/bin/
-#   scripts/llm-build.sh host        # build for this machine into build/llm/bin/
+#   scripts/llm-build.sh host        # build for this machine into build/llm/bin/;
+#                                    # run it on the Pi 5, where the model lives
 #   scripts/llm-build.sh model       # download the model to the cache
 #   scripts/llm-build.sh serve-host  # run llama-server here with the EVK's flags
 #   scripts/llm-build.sh bench-host  # llama-bench on this machine

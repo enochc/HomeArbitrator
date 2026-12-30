@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde_json::Value;
 
 /// All facts together, with a newline between each, stay under this. They go
-/// into the model's cached prompt, so every character is read by the EVK after
+/// into the model's cached prompt, so every character is read by the model after
 /// a change. Same limit as MeatHandler.
 pub const MAX_FACTS_CHARS: usize = 4000;
 

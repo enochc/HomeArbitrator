@@ -630,7 +630,7 @@ pub fn plausible(i: &Intent, text: &str, entities: &[Entity]) -> bool {
 //   lock.front_door lock
 //   say: Paris is the capital of France.
 //
-// The EVK generates only a few tokens a second, so every token counts: this
+// The model writes about 11 tokens a second on the Pi 5, so every token counts: this
 // is about a third of the equivalent JSON. The grammar also only offers each
 // device the actions that make sense for it, so the model cannot set the
 // volume of a light or open a thermostat.
