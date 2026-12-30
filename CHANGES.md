@@ -38,6 +38,21 @@ App only.
   color, instead of a microphone. A room change keeps its map pin. The
   microphone stays on the Talk button and the widget.
 
+## 2026-12-30: The phone says again when it leaves home
+
+App and server. Either helps without the other.
+
+- From December 28 on, the app never told the server that the phone had left, so its
+  person stayed in a room for whole trips. The server log shows the phone still
+  counting itself as on home Wi-Fi. The likely cause: when a Wi-Fi was lost, the app
+  asked Android for the active network, which can still be the lost one, and nothing
+  corrected that later. The phone's own log wasn't available to prove it.
+- The app now goes only by what Android reports about each Wi-Fi network, and a
+  network whose name is hidden no longer borrows the name of the last one.
+- "This phone left" is tried five times over about 20 minutes instead of once.
+- On those trips hills counted as stairs and moved the person between floors. Once no
+  scanner has heard a phone for 10 minutes, a climb alone no longer changes its room.
+
 ## 2026-12-27: Simpler People, Automations, Settings and Room tracking
 
 App only. Nothing was taken out; what isn't needed at a glance is one tap

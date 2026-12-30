@@ -240,9 +240,9 @@ class BleBeaconService : Service() {
     }
     private var wasOnHomeWifi = false
     private var awayJob: Job? = null
-    private var onWifi = false
-    private var lastWifiInfo: WifiInfo? = null
+    private val wifi = WifiNetworks<Network>()
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+    private val dropGuess = Runnable { if (wifi.dropGuess()) updateAdvertising() }
     private var btReceiverRegistered = false
     private val motion by lazy { MotionWatcher(this, scope, ::onWalking) }
     private val rooms by lazy { RoomWatcher(this, scope) }
@@ -347,82 +347,53 @@ class BleBeaconService : Service() {
     private fun registerWifiWatch() {
         unregisterWifiWatch()
         val cm = getSystemService(ConnectivityManager::class.java)
-        val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-        onWifi = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        rememberWifiInfo(activeCaps?.transportInfo as? WifiInfo)
+        // Until the callback has answered, what Android calls active will do.
+        val active = cm.activeNetwork
+        val caps = active?.let { cm.getNetworkCapabilities(it) }
+        wifi.restart()
+        if (active != null && caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+            wifi.guess(active, ssidOf(caps.transportInfo as? WifiInfo))
+        }
 
         val cb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BleBeacon.hasFineLocation(this)) {
             object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
-                override fun onAvailable(network: Network) {
-                    main.post {
-                        if (destroyed) return@post
-                        onWifi = true
-                        updateAdvertising()
-                    }
-                }
-
-                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    val hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    val info = caps.transportInfo as? WifiInfo
-                    main.post {
-                        if (destroyed) return@post
-                        onWifi = hasWifi
-                        rememberWifiInfo(info)
-                        updateAdvertising()
-                    }
-                }
-
-                override fun onLost(network: Network) {
-                    main.post {
-                        if (destroyed) return@post
-                        handleLost(cm)
-                    }
-                }
+                override fun onAvailable(network: Network) = wifiSeen(this, network, null)
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                    wifiSeen(this, network, ssidOf(caps.transportInfo as? WifiInfo))
+                override fun onLost(network: Network) = wifiLost(this, network)
             }
         } else {
             object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    main.post {
-                        if (destroyed) return@post
-                        onWifi = true
-                        updateAdvertising()
-                    }
-                }
-
-                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    val hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    val info = caps.transportInfo as? WifiInfo
-                    main.post {
-                        if (destroyed) return@post
-                        onWifi = hasWifi
-                        rememberWifiInfo(info)
-                        updateAdvertising()
-                    }
-                }
-
-                override fun onLost(network: Network) {
-                    main.post {
-                        if (destroyed) return@post
-                        handleLost(cm)
-                    }
-                }
+                override fun onAvailable(network: Network) = wifiSeen(this, network, null)
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                    wifiSeen(this, network, ssidOf(caps.transportInfo as? WifiInfo))
+                override fun onLost(network: Network) = wifiLost(this, network)
             }
         }
         val req = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
-        runCatching { cm.registerNetworkCallback(req, cb) }.onSuccess { wifiCallback = cb }
+        runCatching { cm.registerNetworkCallback(req, cb) }.onSuccess {
+            wifiCallback = cb
+            // The callback names every Wi-Fi there is right away. A guess it
+            // didn't confirm was already gone, and no loss will be reported for it.
+            main.removeCallbacks(dropGuess)
+            main.postDelayed(dropGuess, GUESS_FOR_MS)
+        }
     }
 
-    private fun handleLost(cm: ConnectivityManager) {
-        val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-        onWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        if (!onWifi) lastWifiInfo = null else rememberWifiInfo(caps?.transportInfo as? WifiInfo)
-        updateAdvertising()
+    private fun wifiSeen(from: ConnectivityManager.NetworkCallback, network: Network, ssid: String?) {
+        main.post {
+            if (destroyed || from !== wifiCallback) return@post
+            wifi.seen(network, ssid)
+            updateAdvertising()
+        }
     }
 
-    /** Keep the last WifiInfo that carried a real SSID; Android redacts it in some callbacks. */
-    private fun rememberWifiInfo(info: WifiInfo?) {
-        if (info == null) return
-        if (ssidOf(info) != null || lastWifiInfo == null) lastWifiInfo = info
+    private fun wifiLost(from: ConnectivityManager.NetworkCallback, network: Network) {
+        main.post {
+            if (destroyed || from !== wifiCallback) return@post
+            wifi.lost(network)
+            updateAdvertising()
+        }
     }
 
     private fun ssidOf(info: WifiInfo?): String? =
@@ -431,9 +402,8 @@ class BleBeaconService : Service() {
     @Suppress("DEPRECATION")
     private fun currentSsid(): String? {
         if (!BleBeacon.hasFineLocation(this)) return null
-        ssidOf(lastWifiInfo)?.let { return it }
-        val wifi = applicationContext.getSystemService(WifiManager::class.java)
-        return ssidOf(wifi?.connectionInfo)
+        wifi.ssid()?.let { return it }
+        return ssidOf(applicationContext.getSystemService(WifiManager::class.java)?.connectionInfo)
     }
 
     /**
@@ -482,7 +452,7 @@ class BleBeaconService : Service() {
             BleBeacon.statusText = "Needs Nearby devices permission"
             return
         }
-        if (!onWifi) {
+        if (!wifi.connected) {
             Log.i(TAG, "paused: not on Wi-Fi")
             stopAdvertising()
             scheduleAwayReportIfNeeded()
@@ -566,18 +536,24 @@ class BleBeaconService : Service() {
 
     /**
      * When the phone leaves home Wi-Fi continuously for 90s (ignoring brief
-     * mesh handoffs), tell the server this phone is now away.
+     * mesh handoffs), tell the server this phone is now away. Mobile data can be
+     * missing just then, so it is tried a few times. Coming home cancels it.
      */
     private fun scheduleAwayReportIfNeeded() {
         if (!wasOnHomeWifi || awayJob?.isActive == true) return
         awayJob = scope.launch(Dispatchers.Main) {
             delay(90_000L)
-            if (destroyed) return@launch
-            wasOnHomeWifi = false
-            withContext(Dispatchers.IO) {
-                runCatching { PresenceApi.from(this@BleBeaconService)?.away(BleBeacon.id(this@BleBeaconService)) }
-                    .onFailure { Log.w(TAG, "away report failed: ${it.message}") }
+            for (wait in AWAY_RETRIES_MS) {
+                delay(wait)
+                if (destroyed) return@launch
+                val sent = withContext(Dispatchers.IO) {
+                    runCatching { PresenceApi.from(this@BleBeaconService)?.away(BleBeacon.id(this@BleBeaconService)) }
+                        .onFailure { Log.w(TAG, "away report failed: ${it.message}") }
+                        .isSuccess
+                }
+                if (sent) break
             }
+            wasOnHomeWifi = false
         }
     }
 
@@ -623,6 +599,10 @@ class BleBeaconService : Service() {
         private const val TAG = "ArbitratorBLE"
         /** The server believes "still" after as long (STILL_SURE). */
         private const val SETTLED_AFTER_MS = 5 * 60_000L
+        /** How long to go by the active network before the callback has answered. */
+        private const val GUESS_FOR_MS = 5_000L
+        /** Waits before each try to say the phone left. */
+        private val AWAY_RETRIES_MS = longArrayOf(0, 15_000, 60_000, 5 * 60_000, 15 * 60_000)
     }
 }
 

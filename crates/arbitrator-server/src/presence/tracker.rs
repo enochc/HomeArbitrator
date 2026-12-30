@@ -36,7 +36,9 @@
 //! phone's barometer, or typed in); a floor without one counts as [STOREY_M].
 //! Stairs still count when the "still" report is what tells of them, and they
 //! change the room once the climb has lasted [FLIGHT_FOR]: to the only one with a scanner on the new floor even
-//! before that scanner hears the phone, else to the one heard best.
+//! before that scanner hears the phone, else to the one heard best. A phone no
+//! scanner has heard for [OUT_OF_EARSHOT] may be out, where hills look like
+//! stairs, so its room then waits for a scanner.
 //!
 //! After a restart a saved phone's motion is unknown until it next reports.
 //! Until then a room needs a clear, lasting lead ([UNSURE_DB], [UNSURE_FOR]).
@@ -168,6 +170,9 @@ const SHIFT_REPORTS: usize = 3;
 /// A climb counts as stairs once it has stayed that far for this long. A phone
 /// that is squeezed or pocketed reports metres up and down within a second.
 pub const FLIGHT_FOR: Duration = Duration::from_secs(2);
+/// After this long without any scanner hearing the phone, a climb alone doesn't
+/// change its room. In the house a walking phone is soon heard again.
+const OUT_OF_EARSHOT: Duration = Duration::from_secs(10 * 60);
 /// A climb of this much, reported within [ON_STAIRS_FOR], means the phone is on
 /// the stairs: every signal shifts there, so the room waits for the floor.
 const ON_STAIRS_M: f64 = 0.9;
@@ -1212,8 +1217,9 @@ impl Presence {
             .filter(|_| loud.as_ref().is_none_or(|(room, _)| fit(room).is_some()));
         // After the stairs, the only room with a scanner that they can lead to
         // is where the phone is, whether or not it has been heard there yet.
+        let in_house = st.last_any.is_some_and(|seen| now.saturating_duration_since(seen) < OUT_OF_EARSHOT);
         let only_one = || {
-            let mut there = scanners.keys().filter(|room| took_stairs && floor_of(room).is_some() && reachable(room));
+            let mut there = scanners.keys().filter(|room| took_stairs && in_house && floor_of(room).is_some() && reachable(room));
             there.next().cloned().filter(|_| there.next().is_none())
         };
         let best_room =
@@ -2018,6 +2024,31 @@ mod tests {
         p.set_motion_at(b, Some(false), Some(-5.6), at(450));
         assert_eq!(climbed(600, 5.6).as_deref(), Some("Office"));
         assert_eq!(p.record_at(b, "Master Bedroom", -80.0, 0.0, at(603)).room.as_deref(), Some("Master Bedroom"));
+    }
+
+    /// Recorded on a drive, with the phone still reporting its climb: the room
+    /// went back and forth between floors in an empty house.
+    #[test]
+    fn hills_on_a_drive_are_not_stairs() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        p.set_floors(parse_room_floors("View Room=2,Family Room=1,Office=0").unwrap());
+        for room in ["View Room", "Family Room", "Office"] {
+            p.record_at("9999-9999", room, -60.0, 0.0, t0);
+        }
+        let b = "1111-2222";
+        p.record_at(b, "Office", -60.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), None, t0);
+        for (s, m) in [(2000, 0.0), (2010, 2.5), (2100, 11.8), (2200, -59.7)] {
+            p.set_motion_at(b, Some(true), Some(m), at(s));
+            p.recheck_at(b, at(s));
+            assert_eq!(p.recheck_at(b, at(s) + FLIGHT_FOR).unwrap().room.as_deref(), Some("Office"));
+        }
+        // Back home the hills still count, but the scanner there wins as from any
+        // wrong room.
+        let home = (0..=OVERRIDE_FOR.as_secs() + 1).map(|i| p.record_at(b, "Family Room", -60.0, 0.0, at(3000 + i)).room);
+        assert_eq!(home.last().flatten().as_deref(), Some("Family Room"));
     }
 
     /// Recorded going down from the View Room: halfway, the readings looked most
