@@ -4,7 +4,7 @@
 The mark is Enoch's own: a tall rectangle, an oval that touches its sides, a
 middle bar and a diagonal. Every letter of ENOCH can be found in it, so all
 four parts must stay. The roof makes it a house, and the oval is lit like a
-window with somebody home.
+window with somebody home. The waves over the roof are the smart home's signal.
 
 Usage: python3 scripts/make-app-icon.py
 
@@ -24,7 +24,7 @@ C = 54
 
 
 def house(cx, cy, w, h, roof, eave):
-    """The mark, w by h around (cx, cy), under a roof. Returns (all lines, oval, box)."""
+    """The mark, w by h around (cx, cy), under a roof. Returns (all lines, oval, box, wave)."""
     rx, ry = w / 2, h / 2
     slope = roof / rx
     n = lambda v: f"{v:.2f}".rstrip("0").rstrip(".")
@@ -33,21 +33,33 @@ def house(cx, cy, w, h, roof, eave):
     oval = f"M{l},{n(cy)}{a} {r},{n(cy)}{a} {l},{n(cy)}Z"
     foot = n(cy - ry + slope * eave)
     top = f"M{n(cx - rx - eave)},{foot}L{n(cx)},{n(cy - ry - roof)}L{n(cx + rx + eave)},{foot}"
+
+    def wave(up, eave):
+        """A line parallel to the roof, `up` above it."""
+        foot = n(cy - ry + slope * eave - up)
+        return f"M{n(cx - rx - eave)},{foot}L{n(cx)},{n(cy - ry - roof - up)}L{n(cx + rx + eave)},{foot}"
+
     mark = f"M{l},{t}H{r}V{b}H{l}Z{oval}M{l},{n(cy)}H{r}M{l},{t}L{r},{b}"
-    return mark + top, oval, (l, n(cy - ry - roof), r, b)
+    return mark + top, oval, (l, n(cy - ry - roof), r, b), wave
 
 
-MARK, OVAL, TUBE_LINE = house(C, 60.5, 30.6, 40.2, roof=11.5, eave=4)
+MARK, OVAL, TUBE_LINE, wave = house(C, 63.6, 27.8, 36.5, roof=10, eave=3.4)
 
 # Neon tube: amber to the logo's pink to violet, a pale core, and a glow made of
 # wide faint strokes because Android vectors have no blur.
 TUBE = [(0, "#FFB34D"), (0.45, "#FF4FA3"), (1, "#A66BFF")]
-TUBE_WIDTH = 3
+TUBE_WIDTH = 2.8
 CORE, CORE_WIDTH, CORE_ALPHA = "#FFFFFF", 0.8, 0.75
 GLOW = [(TUBE_WIDTH + 1.1 * i, 0.035) for i in range(8, 0, -1)]
-# The lit window.
-LIT = [(0, "#FFE9A8"), (0.55, "#FFB02E"), (1, "#F0772B")]
-LIT_CENTER, LIT_RADIUS = (C, 61), 24
+# The lit window: nearly white, with a touch of yellow toward its edge.
+LIT = [(0, "#FFFBEE"), (0.55, "#FCF0CC"), (1, "#F1DCB0")]
+LIT_CENTER, LIT_RADIUS = (C, 63), 21
+# The signal, fading as it leaves: path and strength.
+SIGNAL, SIGNAL_WIDTH = "#67E8F9", 2.3
+WAVES = [(wave(5.8, 0.6), 0.95), (wave(11, -3), 0.55)]
+SIGNAL_LINES = [(d, w, a) for d, strength in WAVES
+                for w, a in [(SIGNAL_WIDTH + i, round(0.035 * strength, 3)) for i in range(6, 0, -1)]
+                + [(SIGNAL_WIDTH, strength)]]
 # Night backdrop, lightest behind the mark. The edge is the app's own background.
 NIGHT = [(0, "#3F1246"), (1, "#0B0D12")]
 NIGHT_RADIUS = 54
@@ -88,8 +100,8 @@ def write_drawable(name, body, dp=108):
         f"{body}</vector>\n")
 
 
-def svg_stroke(width, color="url(#tube)", alpha=1):
-    return (f'<path d="{MARK}" fill="none" stroke="{color}" stroke-opacity="{alpha}" stroke-width="{width:.4g}"'
+def svg_stroke(width, color="url(#tube)", alpha=1, d=MARK):
+    return (f'<path d="{d}" fill="none" stroke="{color}" stroke-opacity="{alpha}" stroke-width="{width:.4g}"'
             ' stroke-linecap="round" stroke-linejoin="round"/>\n')
 
 
@@ -100,9 +112,11 @@ def svg_stops(stops):
 write_drawable("ic_launcher_background.xml", android_radial("M0,0h108v108h-108z", (C, C), NIGHT_RADIUS, NIGHT))
 write_drawable("ic_launcher_foreground.xml",
                android_radial(OVAL, LIT_CENTER, LIT_RADIUS, LIT)
+               + "".join(android_stroke(w, SIGNAL, a, d) for d, w, a in SIGNAL_LINES)
                + "".join(android_stroke(w, alpha=a) for w, a in GLOW)
                + android_stroke(TUBE_WIDTH) + android_stroke(CORE_WIDTH, CORE, CORE_ALPHA))
-write_drawable("ic_launcher_monochrome.xml", android_stroke(TUBE_WIDTH, "#FFFFFF"))
+write_drawable("ic_launcher_monochrome.xml", android_stroke(TUBE_WIDTH, "#FFFFFF")
+               + "".join(android_stroke(SIGNAL_WIDTH, "#FFFFFF", a, d) for d, a in WAVES))
 # Android draws status bar icons in one color, so lines only, filling the 24 dp.
 status_mark = house(12, 14.9, 12.6, 15.4, roof=5.2, eave=2.2)[0]
 write_drawable("ic_status.xml", android_stroke(1.35, "#FFFFFF", d=status_mark), dp=24)
@@ -123,6 +137,7 @@ ASSETS.mkdir(exist_ok=True)
     f'<g clip-path="url(#shape)"><g transform="translate(100,100) scale({824 / 72:.5f}) translate(-18,-18)">\n'
     '<rect width="108" height="108" fill="url(#night)"/>\n'
     f'<path d="{OVAL}" fill="url(#lit)"/>\n'
+    + "".join(svg_stroke(w, SIGNAL, a, d) for d, w, a in SIGNAL_LINES)
     + "".join(svg_stroke(w, alpha=a) for w, a in GLOW)
     + svg_stroke(TUBE_WIDTH) + svg_stroke(CORE_WIDTH, CORE, CORE_ALPHA)
     + "</g></g>\n</svg>\n")

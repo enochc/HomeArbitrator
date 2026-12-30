@@ -9,8 +9,8 @@ why. For the overall design and current state, see
 
 App only.
 
-- The app icon keeps Enoch's mark and puts a roof on it, with the oval lit like
-  a window.
+- The app icon keeps Enoch's mark and puts a roof on it, with the oval softly lit
+  like a window and two signal waves over the roof.
 - The status bar icon while the phone's beacon is on is the same house, in one
   color, instead of a microphone. A room change keeps its map pin. The
   microphone stays on the Talk button and the widget.
