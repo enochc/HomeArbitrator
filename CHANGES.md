@@ -5,6 +5,19 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-30: Questions reach the model with their question mark
+
+Server only.
+
+- Speech arrives without punctuation, and the model sometimes missed that it was
+  asked something: "where is Belgium" got "I don't have real-time location data".
+  What Arbitrator recognizes as a question now goes to the model with its question
+  mark. Commands are sent as before.
+- The language file (`voice/lang/en.json`) decides both parts. `question_form` is how
+  a question is written, such as `¿{text}?`. `question_ends` is new, for languages
+  that mark a question at the end of the sentence; English leaves it empty. A
+  translation that leaves them out gets English's.
+
 ## 2026-12-30: The app icon is a house with the lights on
 
 App only.

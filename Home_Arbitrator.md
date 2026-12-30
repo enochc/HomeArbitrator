@@ -158,7 +158,7 @@ The model stays where it is (Qwen2.5-1.5B-Instruct Q4\_0 under llama-server on t
 - **Pipeline order:** direct answers (memory, clock, sun, weather, "what room am I in", device state), then the phrase matcher, then Home Assistant Assist, then the model.
 - **Common commands skip the model.** On/off, brightness, color, warm or cool white and thermostat settings are matched directly, by device name or by room.
 - **The answer gate is a switch.** It is open by default, so the model may answer anything except date arithmetic, which it gets wrong. Closed, it answers only math, unit conversions, house facts and small talk. The app marks replies the model wrote.
-- **Words live in a language file.** What voice listens for and the replies it builds come from `voice/lang/en.json`; `ARB_VOICE_LEXICON` points at a translation.
+- **Words live in a language file.** What voice listens for and the replies it builds come from `voice/lang/en.json`; `ARB_VOICE_LEXICON` points at a translation. That includes how a question is recognized (by its opening or its ending) and how it is written for the model (`{text}?`, `¿{text}?`).
 - **Room for routing later.** A model connector type lets non-house questions go to an online model such as the Gemini API, chosen by command type rather than keywords.
 
 ## Mobile and desktop app

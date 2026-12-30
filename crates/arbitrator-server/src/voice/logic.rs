@@ -497,16 +497,7 @@ pub fn group(room: &str, kind: &str, count: usize) -> String {
 /// Sentences that open like a question only ever get a spoken answer.
 /// "Can you" / "could you" / "will you" open requests, not questions.
 pub fn is_question(text: &str) -> bool {
-    let l = lex();
-    let t = normalize(text);
-    let starts = |w: &String| {
-        let w = normalize(w);
-        w.trim() != "" && t.starts_with(&w)
-    };
-    if l.request_starts.iter().any(starts) {
-        return false;
-    }
-    l.question_starts.iter().any(starts)
+    lex().asks(text)
 }
 
 /// Add the phone's room to a command that doesn't name one: "turn on the
@@ -751,12 +742,16 @@ pub fn messages(entities: &[Entity], facts: &str, text: &str) -> Vec<Value> {
         m.push(json!({ "role": "user", "content": user }));
         m.push(json!({ "role": "assistant", "content": reply }));
     }
+    // Speech arrives without its question mark, and a small model can miss
+    // that it was asked something: "where is Belgium" got "I don't have
+    // real-time location data", the same words with the mark a real answer.
+    let said = if is_question(text) { lex().as_question(text) } else { text.to_string() };
     // The time goes last, after everything llama-server caches, and only
     // when the sentence is about time: it changes every minute.
     let last = if house::needs_clock(text) {
-        format!("(It is now {}.) {text}", house::now_phrase(house::now()))
+        format!("(It is now {}.) {said}", house::now_phrase(house::now()))
     } else {
-        text.to_string()
+        said
     };
     m.push(json!({ "role": "user", "content": last }));
     m
@@ -973,6 +968,8 @@ mod tests {
         let m = messages(&house(), "", "hi");
         assert_eq!(m.len(), 2 + 2 * EXAMPLES.len());
         assert_eq!(m.last().unwrap()["content"], "hi");
+        let m = messages(&house(), "", "where is Belgium");
+        assert_eq!(m.last().unwrap()["content"], "where is Belgium?");
     }
 
     #[test]

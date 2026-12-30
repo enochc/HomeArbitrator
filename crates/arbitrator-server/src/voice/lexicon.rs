@@ -39,6 +39,11 @@ pub struct Lexicon {
     /// Words in room names that say nothing about which room ("room").
     pub room_words: Vec<String>,
     pub question_starts: Vec<String>,
+    /// Endings that make a sentence a question, for languages that mark it
+    /// there. One that starts with a space only matches a whole word.
+    pub question_ends: Vec<String>,
+    /// How a question is written, with `{text}` for the words: `{text}?`.
+    pub question_form: String,
     pub request_starts: Vec<String>,
     pub own_room: Vec<String>,
     /// Questions the clock answers: the time, the date, the year.
@@ -106,7 +111,37 @@ pub fn normalize(s: &str) -> String {
     format!(" {} ", cleaned.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// Marks that end a sentence in one script or another, and the Spanish ones
+/// that open it. Speech recognition may or may not write them.
+const SENTENCE_MARKS: [char; 13] = ['.', '!', '?', ';', '…', '¿', '¡', '。', '！', '？', '؟', '।', '\u{37e}'];
+
+/// `text` without the marks around the sentence.
+fn bare(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || SENTENCE_MARKS.contains(&c))
+}
+
 impl Lexicon {
+    /// Whether a sentence asks something. One that opens like a request ("can
+    /// you") doesn't.
+    pub fn asks(&self, text: &str) -> bool {
+        let t = normalize(text);
+        let starts = |w: &String| {
+            let w = normalize(w);
+            w.trim() != "" && t.starts_with(&w)
+        };
+        if self.request_starts.iter().any(starts) {
+            return false;
+        }
+        let end = bare(text).to_lowercase();
+        self.question_starts.iter().any(starts)
+            || self.question_ends.iter().any(|w| w.trim() != "" && end.ends_with(&w.to_lowercase()))
+    }
+
+    /// A question as this language writes it, whatever marks it came with.
+    pub fn as_question(&self, text: &str) -> String {
+        self.question_form.replace("{text}", bare(text))
+    }
+
     /// Whether normalized text `t` says any of `words` (each whole, and each
     /// may be several words).
     pub fn says(t: &str, words: &[String]) -> bool {
@@ -182,6 +217,31 @@ mod tests {
         // Left out: English.
         assert_eq!(es.say("turn_off", &[("name", "x")]), "Turning off x.");
         assert!(parse(Some("[]")).is_err());
+    }
+
+    #[test]
+    fn questions_are_written_the_way_the_language_does() {
+        let en = parse(None).unwrap();
+        assert!(en.asks("where is Belgium"));
+        assert!(!en.asks("can you turn on the porch light?"));
+        for heard in ["where is Belgium", "where is Belgium?", "where is Belgium. "] {
+            assert_eq!(en.as_question(heard), "where is Belgium?");
+        }
+        assert_eq!(en.as_question("what is 20% of 1.5"), "what is 20% of 1.5?");
+
+        let es = parse(Some(r#"{"question_starts":["dónde"],"question_form":"¿{text}?"}"#)).unwrap();
+        assert!(es.asks("¿Dónde está Bélgica?"));
+        assert_eq!(es.as_question("dónde está Bélgica"), "¿dónde está Bélgica?");
+        assert_eq!(es.as_question("¿Dónde está Bélgica?"), "¿Dónde está Bélgica?");
+
+        // Languages that mark a question at its end.
+        let ja = parse(Some(r#"{"question_ends":["か"],"question_form":"{text}？"}"#)).unwrap();
+        assert!(ja.asks("ベルギーはどこですか。"));
+        assert!(!ja.asks("ライトをつけて"));
+        assert_eq!(ja.as_question("ベルギーはどこですか。"), "ベルギーはどこですか？");
+        let tr = parse(Some(r#"{"question_ends":[" mi"]}"#)).unwrap();
+        assert!(tr.asks("ışık açık mi"));
+        assert!(!tr.asks("bizim gemi"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 {
   "_about": "Voice vocabulary and spoken replies for one language. Words are matched whole, after lower-casing and turning punctuation into spaces; an entry can be several words. Copy this file to add a language, then point ARB_VOICE_LEXICON at it. Keys left out fall back to English.",
+  "_about_questions": "A sentence is a question when it opens with one of question_starts or ends with one of question_ends (such as Japanese か; put a space in front to match a whole word only, as in Turkish ' mi'). question_form is how a question is written for the model, with {text} as the words heard: '{text}?' in English, '¿{text}?' in Spanish, '{text};' in Greek.",
   "language": "en",
   "on_off_verbs": [
     "turn",
@@ -178,6 +179,8 @@
     "which",
     "whose"
   ],
+  "question_ends": [],
+  "question_form": "{text}?",
   "request_starts": [
     "can you",
     "could you",
