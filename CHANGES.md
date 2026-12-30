@@ -5,6 +5,16 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-30: The app icon is a house with the lights on
+
+App only.
+
+- The app icon keeps Enoch's mark and puts a roof on it, with the oval lit like
+  a window.
+- The status bar icon while the phone's beacon is on is the same house, in one
+  color, instead of a microphone. A room change keeps its map pin. The
+  microphone stays on the Talk button and the widget.
+
 ## 2026-12-27: Simpler People, Automations, Settings and Room tracking
 
 App only. Nothing was taken out; what isn't needed at a glance is one tap

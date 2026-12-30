@@ -607,7 +607,7 @@ class BleBeaconService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_mic)
+            .setSmallIcon(R.drawable.ic_status)
             .setContentTitle("Room presence")
             .setContentText("Active while connected to home Wi-Fi")
             .setOngoing(true)
