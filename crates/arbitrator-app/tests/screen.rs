@@ -46,7 +46,10 @@ fn tap(ui: &AppWindow, x: f32, y: f32) {
     settle();
 }
 
-/// Tap down a column until something happens; where that was.
+/// Tap down a column until something happens; where that was. Text is drawn in
+/// the computer's own font, so what stands below or beside some is not in the
+/// same place everywhere. A tap on a line that folds counts too: keep `ys` off
+/// those.
 fn find(ui: &AppWindow, x: f32, mut ys: impl Iterator<Item = i32>, happened: impl Fn() -> bool) -> Option<i32> {
     ys.find(|y| {
         tap(ui, x, *y as f32);
@@ -307,9 +310,11 @@ fn room_tracking_scrolls_to_its_end_on_a_small_phone() {
     let folded = page(&ui);
     tap(&ui, 100.0, 560.0);
     assert!(page(&ui) != folded, "the event log opened");
-    // "Update now", its button on the line of its own below, is inside the screen.
+    // "Update now" is inside the screen: at the end of the line with a narrow
+    // font, on a line of its own with a wide one.
     tap(&ui, 100.0, 356.0);
-    find(&ui, 80.0, (400..480).step_by(8), || polled.get() == 1).expect("no \"Update now\"");
+    let update_now = |x, from: i32, to| find(&ui, x, (from..to).step_by(8), || polled.get() == 1);
+    update_now(290.0, 384, 400).or_else(|| update_now(80.0, 400, 480)).expect("no \"Update now\"");
 
     // "Errors" is the last filter of the log, at the end of the page.
     let position = LogicalPosition::new(180.0, 400.0);
@@ -320,7 +325,8 @@ fn room_tracking_scrolls_to_its_end_on_a_small_phone() {
     // The next reading leaves the page where it is, with the log still open.
     screen.render(&ui);
     settle();
-    tap(&ui, 253.0, 531.0);
+    // From below, as the line above the filters folds the log.
+    find(&ui, 240.0, (500..620).rev().step_by(8), || !filter.borrow().is_empty()).expect("no \"Errors\"");
     assert_eq!(filter.borrow().as_str(), "error");
 }
 
@@ -572,8 +578,10 @@ fn a_rule_is_switched_from_its_line_and_opens_with_a_tap() {
     ui.set_page(Page::Automations);
     settle();
     let mine = ui.get_arbitrator_automations().iter().next().unwrap();
-    // The switch, at the end of the line.
-    let y = find(&ui, 330.0, (180..260).step_by(8), || switched.borrow().is_some()).expect("no switch") as f32;
+    // The switch, at the end of the line. Straight at it: a tap beside it opens
+    // the line.
+    let y = 226.0;
+    tap(&ui, 330.0, y);
     assert_eq!(switched.borrow_mut().take(), Some((mine.id.to_string(), !mine.enabled)));
     let run = |ui: &AppWindow| find(ui, 80.0, (y as i32 + 170..y as i32 + 260).step_by(8), || !ran.borrow().is_empty());
     // That didn't open it; its name does.
