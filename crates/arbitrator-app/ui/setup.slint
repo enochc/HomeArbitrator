@@ -1,0 +1,228 @@
+// The first launch: what a new device needs before it shows the home, one
+// step at a time. Everything here can be changed later in Settings and People.
+
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { HomeAndAway } from "people.slint";
+import { Theme } from "theme.slint";
+import { ActionButton, HomeAwayItem, Pill } from "widgets.slint";
+
+export enum SetupStep {
+    // The server and a login for this device.
+    connect,
+    // Whose device it is.
+    name,
+    // Phones: whether the room scanners may follow it.
+    rooms,
+    // Phones that they follow: which one Home Assistant knows it as.
+    home,
+}
+
+component Step inherits VerticalLayout {
+    in property <string> title;
+    in property <string> text;
+    spacing: 14px;
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 24px;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    Text {
+        text: root.text;
+        color: Theme.text-secondary;
+        font-size: 15px;
+        wrap: word-wrap;
+    }
+    @children
+}
+
+component Caption inherits Text {
+    color: Theme.muted;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+component ConnectStep inherits Step {
+    in property <string> url;
+    in property <string> token;
+    in property <bool> busy;
+    // The server turned the login down.
+    in property <bool> refused;
+    callback connect(string, string);
+    // An address that came with the app stays out of the way.
+    property <bool> url-open;
+    property <string> address;
+    init => {
+        root.address = root.url;
+        root.url-open = root.url == "";
+    }
+    function go() {
+        if !root.busy && root.address != "" && token-edit.text != "" { root.connect(root.address, token-edit.text); }
+    }
+    title: @tr("Welcome");
+    text: @tr("Connect this device to your home. Whoever looks after the home's server can give you a login for it.");
+    if root.url-open: VerticalLayout {
+        spacing: 6px;
+        Caption { text: @tr("Server address"); }
+        LineEdit {
+            text <=> root.address;
+            placeholder-text: "https://<host>:<port>";
+            accepted => { root.go(); }
+        }
+    }
+    VerticalLayout {
+        spacing: 6px;
+        Caption { text: @tr("Login"); }
+        token-edit := LineEdit {
+            text: root.token;
+            input-type: password;
+            placeholder-text: @tr("Paste or type it here");
+            accepted => { root.go(); }
+        }
+        if root.refused: Text {
+            text: @tr("The server didn't accept this login. Check it, or ask for a new one.");
+            color: Theme.danger;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        ActionButton {
+            text: root.busy ? @tr("Connecting...") : @tr("Connect");
+            variant: "primary";
+            enabled: !root.busy && root.address != "" && token-edit.text != "";
+            clicked => { root.go(); }
+        }
+        if !root.url-open: ActionButton {
+            text: @tr("Other server");
+            variant: "ghost";
+            clicked => { root.url-open = true; }
+        }
+    }
+}
+
+component NameStep inherits Step {
+    in-out property <string> name;
+    // People the home knows already.
+    in property <[string]> names;
+    callback next();
+    title: @tr("Who are you?");
+    text: root.names.length > 0 ? @tr("Pick your name, or type it if it isn't here.") : @tr("Type your name, as others at home know you.");
+    if root.names.length > 0: FlexboxLayout {
+        spacing: 8px;
+        for n in root.names: Pill {
+            height: 40px;
+            text: n;
+            selected: n == root.name;
+            clicked => { root.name = n; }
+        }
+    }
+    LineEdit {
+        text <=> root.name;
+        placeholder-text: @tr("Your name");
+        accepted => { if root.name != "" { root.next(); } }
+    }
+    HorizontalLayout {
+        alignment: start;
+        ActionButton {
+            text: @tr("Next");
+            variant: "primary";
+            enabled: root.name != "";
+            clicked => { root.next(); }
+        }
+    }
+}
+
+component RoomsStep inherits Step {
+    callback answer(bool);
+    title: @tr("Follow you from room to room?");
+    text: @tr("The app can open on the room you're in, and lights can turn on for you. For that, this phone sends a small Bluetooth signal that the scanners at home listen for.");
+    Text {
+        text: @tr("Everyone who uses this app at home can then see which room you're in.");
+        color: Theme.text-secondary;
+        font-size: 15px;
+        wrap: word-wrap;
+    }
+    Caption { text: @tr("Android will ask about nearby devices and physical activity, which tells when you walk. You can turn this off in Settings."); }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        ActionButton { text: @tr("Turn on"); variant: "primary"; clicked => { root.answer(true); } }
+        ActionButton { text: @tr("Not now"); variant: "ghost"; clicked => { root.answer(false); } }
+    }
+}
+
+component HomeStep inherits Step {
+    in property <HomeAwayItem> item;
+    in property <bool> busy;
+    callback pick(string);
+    callback done();
+    title: @tr("When you leave home");
+    text: @tr("Home Assistant's own app can tell when this phone leaves, so you don't stay listed in a room. This is optional.");
+    HomeAndAway {
+        item: root.item;
+        busy: root.busy;
+        pick(phone) => { root.pick(phone); }
+    }
+    HorizontalLayout {
+        alignment: start;
+        ActionButton {
+            text: root.item.linked ? @tr("Done") : @tr("Skip");
+            variant: root.item.linked ? "primary" : "secondary";
+            enabled: !root.busy;
+            clicked => { root.done(); }
+        }
+    }
+}
+
+export component SetupPage inherits ScrollView {
+    content-width: self.visible-width;
+    in property <SetupStep> step;
+    in property <bool> busy;
+    in property <string> url;
+    in property <string> token;
+    in property <bool> refused;
+    in-out property <string> name;
+    in property <[string]> names;
+    in property <HomeAwayItem> home-away;
+    callback connect(string, string);
+    callback name-done();
+    callback rooms(bool);
+    callback pick-phone(string);
+    callback done();
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            max-width: 480px;
+            min-width: 280px;
+            preferred-width: 480px;
+            padding: 20px;
+            padding-top: 32px;
+            alignment: start;
+            if root.step == SetupStep.connect: ConnectStep {
+                url: root.url;
+                token: root.token;
+                busy: root.busy;
+                refused: root.refused;
+                connect(u, t) => { root.connect(u, t); }
+            }
+            if root.step == SetupStep.name: NameStep {
+                name <=> root.name;
+                names: root.names;
+                next => { root.name-done(); }
+            }
+            if root.step == SetupStep.rooms: RoomsStep {
+                answer(on) => { root.rooms(on); }
+            }
+            if root.step == SetupStep.home: HomeStep {
+                item: root.home-away;
+                busy: root.busy;
+                pick(phone) => { root.pick-phone(phone); }
+                done => { root.done(); }
+            }
+        }
+    }
+}

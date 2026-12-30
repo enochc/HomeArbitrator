@@ -36,6 +36,10 @@ pub struct Prefs {
     pub room_alerts: bool,
     /// Home Wi-Fi name; empty means any Wi-Fi.
     pub home_ssid: String,
+
+    /// This device got a login, but its first launch has steps left. Absent on
+    /// devices from before there were steps, which are done.
+    pub setup_unfinished: bool,
 }
 
 impl Default for Prefs {
@@ -52,6 +56,7 @@ impl Default for Prefs {
             ble_fast: false,
             room_alerts: false,
             home_ssid: String::new(),
+            setup_unfinished: false,
         }
     }
 }

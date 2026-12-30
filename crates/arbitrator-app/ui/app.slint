@@ -7,11 +7,12 @@ import { ExchangeItem, VoicePanel } from "voice.slint";
 import { Icons } from "icons.slint";
 import { AskLine, BottomNav, ListCard, ListRow, MorePage, Page, PageHeader, RoomsList, ScannerWarning, Sidebar } from "nav.slint";
 import { PeoplePage } from "people.slint";
+import { SetupPage, SetupStep } from "setup.slint";
 import { Theme } from "theme.slint";
 import { TrackingPage } from "tracking.slint";
 import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, IconButton, Labels, PersonItem, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceMenuPart, DraftListItem, EdgeItem, EdgeSpan, ExchangeItem, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SensorRow, SensorRules, TrackingRoomItem }
+export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceMenuPart, DraftListItem, EdgeItem, EdgeSpan, ExchangeItem, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SensorRow, SensorRules, SetupStep, TrackingRoomItem }
 
 // The pages of the device menu. A device without controls of its own opens on
 // its settings.
@@ -392,8 +393,6 @@ component Settings inherits ScrollView {
     in-out property <string> url;
     in-out property <string> token;
     in property <bool> busy;
-    // First run: only what it takes to connect.
-    in property <bool> setup;
     callback save(string, string);
     // How many questions came back after a reset; -1 before one.
     in-out property <int> answers-reset;
@@ -455,17 +454,7 @@ component Settings inherits ScrollView {
             spacing: 14px;
             alignment: start;
 
-            if root.setup: SettingsCard {
-                title: @tr("Server");
-                ServerFields {
-                    url <=> root.url;
-                    token <=> root.token;
-                    busy: root.busy;
-                    save(u, t) => { root.save(u, t); }
-                }
-            }
-
-            if !root.setup: SettingsCard {
+            SettingsCard {
                 title: @tr("You");
                 if !root.name-open: SetOnce {
                     title: @tr("Your name");
@@ -492,7 +481,7 @@ component Settings inherits ScrollView {
                 }
             }
 
-            if !root.setup: SettingsCard {
+            SettingsCard {
                 title: @tr("Voice");
                 if root.has-model-download && !root.model-ready: VerticalLayout {
                     spacing: 6px;
@@ -624,7 +613,7 @@ component Settings inherits ScrollView {
                 }
             }
 
-            if !root.setup && root.is-android: SettingsCard {
+            if root.is-android: SettingsCard {
                 title: @tr("This phone");
                 if root.phone-status != "": Rectangle {
                     background: Theme.surface-alt;
@@ -703,7 +692,7 @@ component Settings inherits ScrollView {
                 }
             }
 
-            if !root.setup: SettingsCard {
+            SettingsCard {
                 title: @tr("Remembered answers");
                 SettingRow {
                     title: @tr("Ask about look-alikes again");
@@ -722,7 +711,7 @@ component Settings inherits ScrollView {
                 }
             }
 
-            if !root.setup: SettingsCard {
+            SettingsCard {
                 SetOnce {
                     title: @tr("Server");
                     note: root.url;
@@ -805,6 +794,7 @@ export component AppWindow inherits Window {
     // The room you're in, by your name in Settings, and whether the app has it.
     in property <string> my-room;
     in property <bool> my-room-known;
+    property <bool> login-refused: root.error-code == "unauthorized" || root.error-code == "no_server";
     in-out property <string> server-url;
     in-out property <string> token;
 
@@ -815,8 +805,15 @@ export component AppWindow inherits Window {
     in-out property <bool> all-rooms;
     // The home is here; who is in which room is still on its way.
     in property <bool> finding-room;
-    // First run: no server yet.
+    // First launch: until its steps are done, only they show.
     in-out property <bool> setup;
+    in-out property <SetupStep> setup-step;
+    in property <[string]> setup-names;
+    // The server let this device in.
+    callback setup-connected();
+    callback setup-name-done();
+    callback setup-rooms(bool);
+    callback setup-done();
     // Where Back goes from the pages under More.
     property <Page> back-to: Page.more;
     property <string> more-name: root.narrow ? @tr("More") : @tr("Set up");
@@ -1232,13 +1229,19 @@ export component AppWindow inherits Window {
             } else {
                 root.menu-open = false;
             }
+        } else if root.setup {
+            if root.setup-step == SetupStep.home {
+                root.setup-step = SetupStep.rooms;
+            } else if root.setup-step == SetupStep.rooms {
+                root.setup-step = SetupStep.name;
+            } else {
+                return false;
+            }
         } else if root.page == Page.floors && root.height-floor != 0 {
             root.close-height();
         } else if root.page == Page.home {
             if !root.narrow || !root.loaded || root.finding-room || root.all-rooms { return false; }
             root.all-rooms = true;
-        } else if root.setup {
-            return false;
         } else if root.page == Page.talk || root.page == Page.more
             || (!root.narrow && (root.page == Page.people || root.page == Page.automations)) {
             root.page = Page.home;
@@ -1303,7 +1306,7 @@ export component AppWindow inherits Window {
             padding-left: root.inset-left;
             padding-right: root.inset-right;
 
-            if error-code != "": ErrorBanner {
+            if error-code != "" && !(root.setup && root.login-refused): ErrorBanner {
                 code: root.error-code;
                 detail: root.error-detail;
                 dismiss => { root.dismiss-error(); }
@@ -1623,18 +1626,35 @@ export component AppWindow inherits Window {
                         }
                     }
 
+                    if root.page == Page.setup: SetupPage {
+                        width: parent.width;
+                        height: parent.height;
+                        step: root.setup-step;
+                        busy: root.busy;
+                        url: root.server-url;
+                        token: root.token;
+                        refused: root.login-refused;
+                        name <=> root.person-name;
+                        names: root.setup-names;
+                        home-away: root.home-away;
+                        connect(u, t) => { root.save-settings(u, t); }
+                        name-done => { root.setup-name-done(); }
+                        rooms(on) => { root.setup-rooms(on); }
+                        pick-phone(phone) => { root.pick-phone(root.person-name, phone); }
+                        done => { root.setup-done(); }
+                    }
+
                     if root.page == Page.settings: VerticalLayout {
                         width: parent.width;
                         height: parent.height;
                         PageHeader {
-                            title: root.setup ? @tr("Connect to your home") : @tr("Settings");
-                            back: root.setup ? "" : root.back-name;
+                            title: @tr("Settings");
+                            back: root.back-name;
                             busy: root.busy;
                             go-back => { root.go-back(); }
                         }
                         Settings {
                             vertical-stretch: 1;
-                            setup: root.setup;
                             url <=> root.server-url;
                             token <=> root.token;
                             busy: root.busy;

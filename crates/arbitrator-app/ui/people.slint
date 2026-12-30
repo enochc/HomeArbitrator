@@ -332,7 +332,7 @@ component TroubleCard inherits Rectangle {
 }
 
 // Which phone tells Home Assistant that someone left or came home.
-component HomeAndAway inherits VerticalLayout {
+export component HomeAndAway inherits VerticalLayout {
     in property <HomeAwayItem> item;
     in property <bool> busy;
     // A phone's id, or "" for none.

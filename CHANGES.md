@@ -38,6 +38,23 @@ App only.
   color, instead of a microphone. A room change keeps its map pin. The
   microphone stays on the Talk button and the widget.
 
+## 2026-12-30: Setup steps on the first launch
+
+App only.
+
+- A new device is set up one step at a time: a login, whose device it is, and on
+  phones whether the room scanners may follow it and which phone Home Assistant
+  knows it as. The last two can be skipped. The steps are in `ui/setup.slint` and
+  `src/setup.rs`.
+- Names to pick from come from the server: the people the scanners know, then
+  those only Home Assistant knows.
+- The beacon is on by default, so Android used to ask for nearby devices and
+  physical activity the moment a login was saved. Now it stays off until the room
+  step is answered with "Turn on".
+- A login is saved only once the server has accepted it. An app closed halfway goes
+  on where it was (`setup_unfinished` in `settings.json`).
+- A device that has a login, or a name from before, sees none of this.
+
 ## 2026-12-30: Home Assistant says who left home
 
 App and server. The app needs the new server for this.

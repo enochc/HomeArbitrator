@@ -281,6 +281,7 @@ binary and, in M5, the Android shell load the same code:
 - `worker.rs`: the network thread, so the UI thread never waits on a request.
 - `view.rs`: turns a `Home` into floors, rooms and device tiles. Pure and tested.
 - `secrets.rs`: keeps the server URL and token in the OS keychain.
+- `setup.rs`: the steps of the first launch, on a device without a login.
 - `prefs.rs`: everyday settings (your name, reply voice and volume, the
   phone's beacon options) in a JSON file in the OS settings folder.
 - `voice.rs` and `speech/`: push-to-talk. See [Talking to the app](#talking-to-the-app).
@@ -314,8 +315,9 @@ phone, coming back to the app after 30 seconds or more counts as opening it.
 scripts/arbitrator-deploy.sh --token desktop
 
 cargo run -p arbitrator-app --release
-# Settings: server https://<meathandler-host>:<port> (MeatHandler forwards /v1)
-# and the token above. ARB_APP_SERVER in .env pre-fills the server at build time.
+# The first launch asks for the server, https://<meathandler-host>:<port>
+# (MeatHandler forwards /v1), and the token above, then for your name.
+# ARB_APP_SERVER in .env fills in the server at build time.
 
 # Screenshots with a made-up home, no server or display needed:
 cargo run -p arbitrator-app --example screenshot -- target/shots

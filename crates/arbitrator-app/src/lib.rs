@@ -15,6 +15,7 @@ pub mod prefs;
 #[doc(hidden)]
 pub mod sample;
 pub mod secrets;
+pub mod setup;
 pub mod speech;
 pub mod view;
 pub mod voice;
@@ -192,6 +193,9 @@ impl Default for Screen {
         }
     }
 }
+
+/// Room tracking and all that goes with it needs a phone.
+const ON_PHONE: bool = cfg!(target_os = "android");
 
 /// A phone no scanner has heard for this long is not counted as around.
 const STALE_PHONE_S: u64 = 600;
@@ -1592,13 +1596,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
     match login {
         // Pull once on open; after that only when asked.
         Some(l) => {
-            screen.borrow_mut().close_settings_on_home = true;
             worker.send(Command::SetLogin(l));
+            // The app was closed halfway through its first launch.
+            let left = Some(talk.prefs.borrow()).filter(|p| p.setup_unfinished).map(|p| setup::after_login(&p, ON_PHONE));
+            if let Some(step) = left {
+                setup::show(&ui, step.unwrap_or(SetupStep::Name));
+                worker.send(Command::LoadAutomations);
+            }
         }
-        None => {
-            ui.set_setup(true);
-            ui.set_page(Page::Settings);
-        }
+        None => setup::show(&ui, SetupStep::Connect),
     }
 
     ui.on_refresh({
@@ -2369,14 +2375,100 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
 
+    let trying: Rc<RefCell<Option<Login>>> = Rc::default();
+    let finish_setup = {
+        let (ui, talk, screen) = (ui.as_weak(), talk.clone(), screen.clone());
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            talk.set_setup_unfinished(&ui, false);
+            ui.set_setup(false);
+            ui.set_page(Page::Home);
+            let mut s = screen.borrow_mut();
+            s.new_visit();
+            s.settle(&ui, false);
+            settle_soon(&ui, &s);
+            s.render(&ui);
+        }
+    };
+    ui.on_setup_connected({
+        let (ui, worker, stored, trying) = (ui.as_weak(), worker.clone(), stored.clone(), trying.clone());
+        let (talk, finish) = (talk.clone(), finish_setup.clone());
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            let next = setup::after_login(&talk.prefs.borrow(), ON_PHONE);
+            if next == Some(SetupStep::Name) {
+                // On by default, but nobody was asked yet. Saved before the
+                // login, or Android would ask for its permissions right then.
+                if ON_PHONE {
+                    ui.set_ble_beacon(false);
+                }
+                talk.set_setup_unfinished(&ui, true);
+            }
+            if let Some(login) = trying.borrow_mut().take().filter(|l| stored.borrow().as_ref() != Some(l)) {
+                match secrets::save(&login) {
+                    Ok(()) => *stored.borrow_mut() = Some(login),
+                    Err(e) => {
+                        ui.set_error_detail(e.into());
+                        ui.set_error_code("save_failed".into());
+                    }
+                }
+            }
+            match next {
+                Some(step) => {
+                    ui.set_setup_step(step);
+                    // Its answer has the names to pick from.
+                    worker.send(Command::LoadAutomations);
+                }
+                None => finish(),
+            }
+        }
+    });
+    ui.on_setup_name_done({
+        let (ui, talk, finish) = (ui.as_weak(), talk.clone(), finish_setup.clone());
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            let name = ui.get_person_name().trim().to_string();
+            ui.set_person_name(name.as_str().into());
+            if name.is_empty() {
+                return;
+            }
+            talk.save_prefs(&ui);
+            match setup::after_name(ON_PHONE) {
+                Some(step) => ui.set_setup_step(step),
+                None => finish(),
+            }
+        }
+    });
+    ui.on_setup_rooms({
+        let (ui, talk, finish) = (ui.as_weak(), talk.clone(), finish_setup.clone());
+        move |on| {
+            let Some(ui) = ui.upgrade() else { return };
+            ui.set_ble_beacon(on);
+            talk.save_prefs(&ui);
+            if on {
+                ui.set_setup_step(SetupStep::Home);
+                ui.invoke_ask_home(ui.get_person_name());
+            } else {
+                finish();
+            }
+        }
+    });
+    ui.on_setup_done(finish_setup);
     ui.on_save_settings({
-        let (ui, worker, stored, screen) = (ui.as_weak(), worker.clone(), stored.clone(), screen.clone());
+        let (ui, worker, stored, screen, trying) = (ui.as_weak(), worker.clone(), stored.clone(), screen.clone(), trying.clone());
         move |url, token| {
             let Some(ui) = ui.upgrade() else { return };
             let login = Login { url: url.trim().to_string(), token: token.trim().to_string() };
             ui.set_server_url(login.url.as_str().into());
             ui.set_token(login.token.as_str().into());
             ui.set_error_code("".into());
+            if ui.get_setup() {
+                // Saved once the server accepts it (`setup_connected`).
+                screen.borrow_mut().new_visit();
+                *trying.borrow_mut() = Some(login.clone());
+                worker.send(Command::SetLogin(login));
+                return;
+            }
             if !login.token.is_empty() && stored.borrow().as_ref() != Some(&login) {
                 if let Err(e) = secrets::save(&login) {
                     ui.set_error_detail(e.into());
@@ -2400,7 +2492,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let from_widget = android::take_listen_request();
     #[cfg(not(target_os = "android"))]
     let from_widget = false;
-    if (from_widget || talk.prefs.borrow().listen_on_open) && ui.get_can_listen() && stored.borrow().is_some() {
+    if (from_widget || talk.prefs.borrow().listen_on_open) && ui.get_can_listen() && !ui.get_setup() {
         ui.set_page(Page::Talk);
         let start = start_talk.clone();
         slint::Timer::single_shot(Duration::from_millis(300), start);
@@ -2412,6 +2504,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         TALK_START.with(|t| {
             *t.borrow_mut() = Some(Rc::new(move || {
                 if let Some(ui) = ui_w.upgrade() {
+                    if ui.get_setup() {
+                        return;
+                    }
                     ui.set_page(Page::Talk);
                 }
                 start();
@@ -2515,6 +2610,16 @@ impl Talk {
         ui.set_exchanges(ModelRc::from(self.exchanges.clone()));
     }
 
+    /// Remember whether the first launch has steps left, with everything else.
+    fn set_setup_unfinished(&self, ui: &AppWindow, unfinished: bool) {
+        let changed = std::mem::replace(&mut self.prefs.borrow_mut().setup_unfinished, unfinished) != unfinished;
+        if changed {
+            let saved = self.prefs.borrow().save();
+            show_save_error(ui, saved);
+        }
+        self.save_prefs(ui);
+    }
+
     fn show_voices(&self, ui: &AppWindow) {
         let voices = self.voices.borrow();
         let names = std::iter::once(SharedString::from("System default")).chain(voices.iter().map(|v| v.label.as_str().into()));
@@ -2540,6 +2645,7 @@ impl Talk {
             room_alerts: ui.get_room_alerts(),
             home_ssid: ui.get_home_ssid().trim().to_string(),
             tracking_hidden: self.prefs.borrow().tracking_hidden.clone(),
+            setup_unfinished: self.prefs.borrow().setup_unfinished,
         };
         let mut p = self.prefs.borrow_mut();
         if *p == next {
@@ -2907,7 +3013,10 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
                 if ui.get_page() == Page::Settings {
                     ui.set_page(Page::Home);
                 }
-                ui.set_setup(false);
+            }
+            if ui.get_setup() && ui.get_setup_step() == SetupStep::Connect {
+                // After this: it needs the screen too.
+                let _ = ui.as_weak().upgrade_in_event_loop(|ui| ui.invoke_setup_connected());
             }
         }
         Event::Duplicates(duplicates) => {
@@ -2970,6 +3079,14 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             }
         }
         Event::HomePeople(name, res) => {
+            // Setup doesn't show a step that can't work here.
+            if ui.get_setup() && matches!(&res, Err(code) if code == "people_off" || code == "not_found") {
+                let _ = ui.as_weak().upgrade_in_event_loop(|ui| {
+                    if ui.get_setup_step() == SetupStep::Home {
+                        ui.invoke_setup_done();
+                    }
+                });
+            }
             // Someone else's details may be open by now.
             if ui.get_home_away().name == name.as_str() {
                 ui.set_home_away(home_away_item(&name, res));
@@ -2978,12 +3095,19 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
         Event::Error { code, detail } => {
             // Put a switch or slider back where the server says it is.
             screen.render(ui);
+            // The login was taken back halfway through setup.
+            if ui.get_setup() && code == "unauthorized" {
+                ui.set_setup_step(SetupStep::Connect);
+            }
             ui.set_error_detail(detail.into());
             ui.set_error_code(code.into());
         }
         Event::Automations(res) => {
             match res {
                 Ok(data) => {
+                    if ui.get_setup() {
+                        ui.set_setup_names(model(setup::names(&data.presence_people, &data.ha_people).into_iter().map(Into::into)));
+                    }
                     screen.automations = Some(*data);
                     screen.automations_note.clear();
                 }

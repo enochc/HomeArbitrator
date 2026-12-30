@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use arbitrator_app::{sample, AppWindow, DeviceMenuPart, Page, Screen};
+use arbitrator_app::{sample, AppWindow, DeviceMenuPart, Page, Screen, SetupStep};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
@@ -414,10 +414,28 @@ fn main() {
     ui.set_person_name("".into());
     screen.render(&ui);
 
-    // First run: only the server.
-    ui.set_page(Page::Settings);
-    ui.set_setup(true);
-    shot(&window, &ui, 400, 820, &dir.join("setup-phone.png"));
+    // The first launch, step by step: without an address in the build, then with.
+    ui.set_server_url("".into());
+    arbitrator_app::setup::show(&ui, SetupStep::Connect);
+    shot(&window, &ui, 360, 700, &dir.join("setup-address-phone.png"));
+    shot(&window, &ui, 320, 560, &dir.join("setup-address-narrow.png"));
+    // Drawn anew, so the step starts with the address it has now.
+    ui.set_setup_step(SetupStep::Name);
+    shot(&window, &ui, 360, 700, &dir.join("setup-name-empty-phone.png"));
+    ui.set_server_url("https://meathandler.example.net".into());
+    arbitrator_app::setup::show(&ui, SetupStep::Connect);
+    ui.set_error_code("unauthorized".into());
+    shot(&window, &ui, 360, 700, &dir.join("setup-refused-phone.png"));
+    ui.set_error_code("".into());
+    ui.set_setup_names(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from("Alex"), "Sam".into(), "Robin Hill".into()])));
+    ui.set_person_name("Alex".into());
+    ui.set_home_away(arbitrator_app::home_away_item("Alex", Ok(sample::home_people())));
+    for (step, name) in [(SetupStep::Connect, "connect"), (SetupStep::Name, "name"), (SetupStep::Rooms, "rooms"), (SetupStep::Home, "home")] {
+        ui.set_setup_step(step);
+        shot(&window, &ui, 360, 700, &dir.join(format!("setup-{name}-phone.png")));
+        shot(&window, &ui, 320, 560, &dir.join(format!("setup-{name}-narrow.png")));
+        shot(&window, &ui, 1000, 640, &dir.join(format!("setup-{name}.png")));
+    }
     ui.set_setup(false);
     // A stand-in, so a screenshot never shows the real address.
     ui.set_server_url("https://meathandler.example.net".into());

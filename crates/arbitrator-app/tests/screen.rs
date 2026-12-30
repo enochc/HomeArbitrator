@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use arbitrator_api::ActionRequest;
-use arbitrator_app::{home_away_item, sample, worker::Target, AppWindow, DeviceMenuPart, Page, Screen};
+use arbitrator_app::{home_away_item, sample, worker::Target, AppWindow, setup, DeviceMenuPart, Page, Screen, SetupStep};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent, WindowEventDispatchResult};
 use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
@@ -891,4 +891,66 @@ fn someones_phone_is_picked_on_the_people_page() {
     // Why it can't be said takes the phones' place.
     let item = home_away_item("Alex", Err("people_off".into()));
     assert_eq!((item.state.as_str(), item.home, item.phones.row_count()), ("people_off", -1, 0));
+}
+
+#[test]
+fn setup_asks_one_thing_at_a_time() {
+    let (ui, _screen) = phone();
+    let said = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let note = |what: &'static str| {
+        let said = said.clone();
+        move || said.borrow_mut().push(what.into())
+    };
+    ui.on_setup_name_done(note("name"));
+    ui.on_setup_done(note("done"));
+    ui.on_setup_rooms({
+        let said = said.clone();
+        move |on| said.borrow_mut().push(format!("rooms {on}"))
+    });
+    ui.on_save_settings({
+        let said = said.clone();
+        move |url, token| said.borrow_mut().push(format!("{url} {token}"))
+    });
+    let last = || said.borrow().last().cloned().unwrap_or_default();
+
+    // No tabs lead out of it, and Back leaves the app.
+    ui.set_server_url("https://home.example.net".into());
+    setup::show(&ui, SetupStep::Connect);
+    settle();
+    tap(&ui, 60.0, 800.0);
+    assert!(ui.get_page() == Page::Setup);
+    assert!(!press(&ui, Key::Back));
+    // Nothing to send without a login.
+    assert!(find(&ui, 60.0, (100..500).step_by(8), || !said.borrow().is_empty()).is_none());
+    ui.set_token("arb_x".into());
+    settle();
+    find(&ui, 60.0, (100..500).step_by(8), || !said.borrow().is_empty()).expect("no Connect button");
+    assert_eq!(last(), "https://home.example.net arb_x");
+
+    // A name is needed, typed or picked.
+    ui.set_person_name("".into());
+    ui.set_setup_step(SetupStep::Name);
+    settle();
+    let before = said.borrow().len();
+    assert!(find(&ui, 50.0, (100..500).step_by(8), || said.borrow().len() > before).is_none());
+    ui.set_setup_names(slint::ModelRc::new(slint::VecModel::from(vec![SharedString::from("Alex")])));
+    settle();
+    find(&ui, 50.0, (100..500).step_by(8), || ui.get_person_name() == "Alex").expect("no name to pick");
+    find(&ui, 50.0, (100..500).step_by(8), || last() == "name").expect("no Next button");
+
+    ui.set_setup_step(SetupStep::Rooms);
+    settle();
+    find(&ui, 60.0, (100..700).step_by(8), || last() == "rooms true").expect("no Turn on button");
+    find(&ui, 160.0, (100..700).step_by(8), || last() == "rooms false").expect("no Not now button");
+
+    // Back goes to the step before.
+    ui.set_home_away(home_away_item("Alex", Ok(sample::home_people())));
+    ui.set_setup_step(SetupStep::Home);
+    settle();
+    find(&ui, 50.0, (300..800).step_by(8), || last() == "done").expect("no Done button");
+    for step in [SetupStep::Rooms, SetupStep::Name] {
+        assert!(press(&ui, Key::Back));
+        assert!(ui.get_setup_step() == step);
+    }
+    assert!(!press(&ui, Key::Back));
 }
