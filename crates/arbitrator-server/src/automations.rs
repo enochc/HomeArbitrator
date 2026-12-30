@@ -853,10 +853,10 @@ async fn list(State(app): State<Arc<App>>) -> Response {
             let home = home::load_home(c, false)?;
             let saved = house::list_rules(c, house::AUTOMATION_KIND)?;
             let saved_phones = phones::list(c)?;
-            Ok((home, saved, saved_phones, (room_rules::saved_ids(c)?, home::lights_follow(c)?, room_rules::off_after(c)?)))
+            Ok((home, saved, saved_phones, (room_rules::saved_ids(c)?, room_rules::settings(c)?)))
         })
         .await;
-    let (home, saved_raw, saved_phones, (saved_room_rules, lights_follow, off_after)) = match db_data {
+    let (home, saved_raw, saved_phones, (saved_room_rules, rule_settings)) = match db_data {
         Ok(x) => x,
         Err(e) => return internal(e),
     };
@@ -951,8 +951,8 @@ async fn list(State(app): State<Arc<App>>) -> Response {
     }
 
     items.sort_by_key(|a| (origin_rank(&a.origin), a.name.to_lowercase()));
-    let room_rules = room_rules::list(&home, &lights_follow, &saved_room_rules, asked_ha.then_some(&by_config_id));
-    Json(AutomationsResponse { automations: items, ha_people, presence_people, ha_configured, room_rules, off_after_min: Some(off_after) }).into_response()
+    let room_rules = room_rules::list(&home, &rule_settings, &saved_room_rules, asked_ha.then_some(&by_config_id));
+    Json(AutomationsResponse { automations: items, ha_people, presence_people, ha_configured, room_rules, off_after_min: Some(rule_settings.off_after) }).into_response()
 }
 
 async fn save_impl(app: Arc<App>, id: Option<String>, spec: AutomationSpec) -> Response {

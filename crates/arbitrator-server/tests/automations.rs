@@ -272,7 +272,7 @@ async fn a_ready_made_rule_is_switched_on_and_off_per_room() {
         { "device_id": 2, "name": "Fan light", "included": true },
         { "device_id": 1, "name": "Lamp", "included": true },
         { "device_id": 3, "name": "Plug", "included": false },
-    ] }));
+    ], "at_sunset": true }));
 
     assert_eq!(call(&r, &token, "PUT", LIGHTS, json!({ "enabled": true })).await, StatusCode::NO_CONTENT);
     let (path, config) = ha.take(1).await.remove(0);
@@ -321,6 +321,45 @@ async fn a_ready_made_rule_is_switched_on_and_off_per_room() {
     assert_eq!(rule_of(&automations(&r, &token).await, 1)["enabled"], false);
     assert_eq!(call(&r, &token, "PUT", "/v1/rooms/1/rules/nope", json!({ "enabled": true })).await, StatusCode::NOT_FOUND);
     assert_eq!(call(&r, &token, "PUT", "/v1/rooms/9/rules/lights_follow", json!({ "enabled": true })).await, StatusCode::NOT_FOUND);
+}
+
+/// Someone already in the room at sunset gets light too, unless the room has
+/// that switched off.
+#[tokio::test(flavor = "multi_thread")]
+async fn lights_come_on_at_sunset_unless_the_room_says_no() {
+    const ROOM: &str = "/v1/rooms/1";
+    let (r, app, ha, token) = setup();
+    add_devices(&app).await;
+    assert_eq!(call(&r, &token, "PUT", LIGHTS, json!({ "enabled": true })).await, StatusCode::NO_CONTENT);
+    let with = ha.take(1).await.remove(0).1;
+    assert_eq!(with["triggers"][2], json!({
+        "trigger": "state", "id": "sunset", "entity_id": "sun.sun", "from": "above_horizon", "to": "below_horizon",
+    }));
+    assert_eq!(with["actions"][0]["choose"][0]["conditions"][0], json!({ "condition": "trigger", "id": ["enter", "sunset"] }));
+    // In an empty room, sunset doesn't even start a run: that would end one
+    // that waits to turn the lights off.
+    let guard = &with["conditions"][0]["conditions"];
+    assert_eq!(guard[0], json!({ "condition": "trigger", "id": ["enter", "leave"] }));
+    assert_eq!(guard[1]["value_template"], with["triggers"][0]["value_template"], "someone is there");
+
+    // Off for this room: only coming in and leaving are left.
+    assert_eq!(call(&r, &token, "PATCH", ROOM, json!({ "lights_at_sunset": false })).await, StatusCode::OK);
+    let (path, without) = ha.take(1).await.remove(0);
+    assert_eq!(path, format!("{CONFIG}{LIGHTS_ID}"));
+    assert_eq!(without["triggers"], json!([with["triggers"][0], with["triggers"][1]]));
+    assert_eq!(without["conditions"], json!([]));
+    assert_eq!(without["actions"][0]["choose"][0]["conditions"][0], json!({ "condition": "trigger", "id": "enter" }));
+    assert_eq!(without["actions"][0]["choose"][0]["sequence"], with["actions"][0]["choose"][0]["sequence"]);
+    let list = automations(&r, &token).await;
+    assert_eq!((&rule_of(&list, 1)["at_sunset"], &rule_of(&list, 2)["at_sunset"]), (&json!(false), &json!(true)));
+
+    // The choice outlives the rule being off, and can be made while it is.
+    assert_eq!(call(&r, &token, "PUT", LIGHTS, json!({ "enabled": false })).await, StatusCode::NO_CONTENT);
+    ha.take(1).await;
+    assert_eq!(call(&r, &token, "PUT", LIGHTS, json!({ "enabled": true })).await, StatusCode::NO_CONTENT);
+    assert_eq!(ha.take(1).await[0].1, without);
+    assert_eq!(call(&r, &token, "PATCH", ROOM, json!({ "lights_at_sunset": true })).await, StatusCode::OK);
+    assert_eq!(ha.take(1).await[0].1, with);
 }
 
 /// One wait for the whole house: sent to every room where the rule is on.

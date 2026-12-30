@@ -5,6 +5,25 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-30: Lights come on at sunset if someone is already in the room
+
+Server and app.
+
+- "Lights follow people" only acted when someone came in after sunset, so whoever
+  was already in the room stayed in the dark. Now the room's lights also come on
+  when the sun sets and someone is there.
+- Every room has its own switch for it: "Also at sunset" in the room's settings (the
+  pencil), under "Lights follow people" and only while that is on. It starts on, also
+  in rooms where the rule was already on. It uses the same lights as the rest of the
+  rule, and those lights go off as usual when the last person leaves.
+- Saved on the room (`rooms.lights_at_sunset`, migration 0011) and set with
+  `PATCH /v1/rooms/{id}`. After two rooms are merged it stays off if either had it off.
+- It is one more trigger in the room's Home Assistant automation, on `sun.sun` going
+  below the horizon, so nothing polls. In an empty room it is stopped before the run
+  starts: a new run would end one that is waiting to turn the lights off.
+- A phone that stays behind in a room counts as someone there, as it does for the
+  rest of the rule.
+
 ## 2026-12-30: The voice model runs on a Raspberry Pi 5
 
 Setup and docs only.

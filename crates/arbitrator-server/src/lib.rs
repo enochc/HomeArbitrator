@@ -643,7 +643,7 @@ async fn delete_dismissed(State(app): State<Arc<App>>) -> Response {
     }
 }
 
-/// `PATCH /v1/rooms/{id}`: name, aliases, floor. Returns the room.
+/// `PATCH /v1/rooms/{id}`: name, aliases, floor, lights at sunset. Returns the room.
 async fn patch_room(
     State(app): State<Arc<App>>,
     Path(id): Path<i64>,
@@ -659,6 +659,8 @@ async fn patch_room(
             layout::room_changed(&app, id, &sent).await;
             if sent.name.is_some() || sent.aliases.is_some() {
                 automations::room_changed(&app, id).await;
+            }
+            if sent.name.is_some() || sent.aliases.is_some() || sent.lights_at_sunset.is_some() {
                 automations::room_rules::resync_soon(&app);
             }
             Json(r).into_response()

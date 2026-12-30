@@ -830,7 +830,7 @@ mod edit_tests {
         assert_eq!(load_home(&c, false).unwrap().rooms[0].aliases, ["study"]);
 
         assert_eq!(load_home(&c, false).unwrap().rooms[0].floor.as_deref(), Some("Main"));
-        let p = RoomPatch { name: Some(Some("Den".into())), aliases: Some(vec!["work room".into()]), floor_id: Some(None) };
+        let p = RoomPatch { name: Some(Some("Den".into())), aliases: Some(vec!["work room".into()]), floor_id: Some(None), ..Default::default() };
         let r = patch_room(&mut c, room, &p).unwrap();
         assert_eq!((r.name.as_str(), r.floor.as_deref()), ("Den", None));
         apply_discovery(&mut c, "ha_main", &discovery("Hue", &["study", "office"]), 3).unwrap();
@@ -929,6 +929,29 @@ mod edit_tests {
             ],
             entities: vec![light("light.fan", "d1", "family_room"), light("light.lamp", "d2", "living_room")],
         }
+    }
+
+    #[test]
+    fn lights_at_sunset_are_on_until_switched_off_and_stay_off_in_a_merge() {
+        let mut c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        apply_discovery(&mut c, "ha_main", &two_rooms(), 1).unwrap();
+        let home = load_home(&c, false).unwrap();
+        let id = |n: &str| home.rooms.iter().find(|r| r.name == n).unwrap().id;
+        let (family, living) = (id("Family Room"), id("Living Room"));
+        let off = |c: &Connection| crate::home::no_lights_at_sunset(c).unwrap().into_iter().collect::<Vec<_>>();
+        let set = |on| RoomPatch { lights_at_sunset: Some(on), ..Default::default() };
+        assert!(off(&c).is_empty());
+        patch_room(&mut c, living, &set(false)).unwrap();
+        assert_eq!(off(&c), [living]);
+        patch_room(&mut c, living, &set(true)).unwrap();
+        assert!(off(&c).is_empty());
+
+        patch_room(&mut c, living, &set(false)).unwrap();
+        apply_discovery(&mut c, "ha_main", &two_rooms(), 2).unwrap();
+        assert_eq!(off(&c), [living], "a sync leaves it alone");
+        merge_rooms(&mut c, family, living, 3).unwrap();
+        assert_eq!(off(&c), [family]);
     }
 
     #[test]

@@ -331,7 +331,7 @@ component RoomRule inherits VerticalLayout {
     padding-bottom: 14px;
     spacing: 4px;
     if root.group.rule == "lights_follow": Text {
-        text: @tr("From sunset to sunrise, the room's lights turn on when someone comes in, and off when they leave and no one else is there. Only people whose phone Arbitrator tracks count. Choose which lights in the room's settings (the pencil).");
+        text: @tr("From sunset to sunrise, the room's lights turn on when someone comes in, and off when they leave and no one else is there. They also turn on at sunset if someone is already there, unless you switch that off for the room. Only people whose phone Arbitrator tracks count. Both that and which lights are in the room's settings (the pencil).");
         color: Theme.text-secondary;
         font-size: 13px;
         wrap: word-wrap;

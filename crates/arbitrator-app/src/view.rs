@@ -2044,8 +2044,9 @@ mod tests {
             enabled: false,
             controls: controls.iter().map(|c| c.to_string()).collect(),
             lights: vec![],
+            at_sunset: None,
         };
-        let gone = RoomRule { rule: "lights_follow".into(), room_id: 999, enabled: true, controls: vec![], lights: vec![] };
+        let gone = RoomRule { rule: "lights_follow".into(), room_id: 999, enabled: true, controls: vec![], lights: vec![], at_sunset: None };
         let rules = [gone, rule("Kitchen", &[]), rule("Living Room", &["Lamp", "Fan light"]), rule("Bedroom", &["Bedside"])];
         let groups = room_rule_groups(&h, &rules, Some(&p));
         assert_eq!(groups.len(), 1);

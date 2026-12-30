@@ -1068,6 +1068,10 @@ impl Screen {
             .filter(|a| a.ha_configured)
             .and_then(|a| a.room_rules.iter().find(|r| r.room_id == room && r.rule == arbitrator_api::room_rules::LIGHTS_FOLLOW));
         ui.set_room_menu_follow_on(rule.is_some_and(|r| r.enabled));
+        // Only with the rule on: it is part of it.
+        let at_sunset = rule.filter(|r| r.enabled).and_then(|r| r.at_sunset);
+        ui.set_room_menu_sunset_known(at_sunset.is_some());
+        ui.set_room_menu_sunset_on(at_sunset == Some(true));
         ui.set_room_menu_follow_any(rule.is_some_and(|r| !r.controls.is_empty()));
         ui.set_room_menu_lights(model(rule.into_iter().flat_map(|r| &r.lights).map(|l| RuleLightItem {
             device: l.device_id as i32,
@@ -1940,6 +1944,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.on_set_room_rule({
         let worker = worker.clone();
         move |rule, room, enabled| worker.send(Command::SetRoomRule { room: room as i64, rule: rule.to_string(), enabled })
+    });
+    ui.on_set_lights_at_sunset({
+        let worker = worker.clone();
+        move |room, on| worker.send(Command::SetLightsAtSunset { room: room as i64, on })
     });
     ui.on_set_light_follows({
         let worker = worker.clone();

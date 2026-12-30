@@ -396,6 +396,40 @@ fn the_floors_wait_behind_a_button_in_the_room_settings() {
 }
 
 #[test]
+fn lights_at_sunset_are_switched_in_the_room_settings() {
+    let (ui, mut screen) = phone();
+    screen.automations = Some(sample::automations());
+    let home = sample::home();
+    let room = |name: &str| home.rooms.iter().find(|r| r.name == name).unwrap().id;
+    let asked = Rc::new(std::cell::RefCell::new(None));
+    ui.on_set_lights_at_sunset({
+        let asked = asked.clone();
+        move |room, on| *asked.borrow_mut() = Some((room as i64, on))
+    });
+
+    // Part of "Lights follow people": not there while that is off.
+    screen.open_room_menu(&ui, room("Living Room"));
+    assert!(!ui.get_room_menu_follow_on() && !ui.get_room_menu_sunset_known());
+
+    let bedroom = room("Bedroom");
+    screen.open_room_menu(&ui, bedroom);
+    settle();
+    assert!(ui.get_room_menu_sunset_known() && ui.get_room_menu_sunset_on());
+    // From below the close button; a tap outside the menu closes it.
+    find(&ui, 343.0, (240..400).step_by(8), || asked.borrow().is_some()).expect("no sunset switch");
+    assert_eq!(*asked.borrow(), Some((bedroom, false)));
+
+    // The server's answer reaches the open menu; an older server has no switch.
+    let set = |screen: &mut Screen, v| screen.automations.as_mut().unwrap().room_rules.iter_mut().for_each(|r| r.at_sunset = v);
+    set(&mut screen, Some(false));
+    screen.open_room_menu(&ui, bedroom);
+    assert!(ui.get_room_menu_sunset_known() && !ui.get_room_menu_sunset_on());
+    set(&mut screen, None);
+    screen.open_room_menu(&ui, bedroom);
+    assert!(!ui.get_room_menu_sunset_known());
+}
+
+#[test]
 fn floors_are_dragged_into_order_on_their_own_page() {
     let (ui, mut screen) = phone();
     let placed = Rc::new(std::cell::RefCell::new(Vec::new()));
