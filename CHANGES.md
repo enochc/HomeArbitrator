@@ -5,6 +5,13 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-31: The app icon is blue
+
+App only.
+
+- The house's lines are a deep blue on a navy background instead of amber, pink
+  and violet. The window light and the signal waves are as before.
+
 ## 2026-12-30: Lights come on at sunset if someone is already in the room
 
 Server and app.

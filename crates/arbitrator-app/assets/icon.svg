@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
 <defs>
-<linearGradient id="tube" gradientUnits="userSpaceOnUse" x1="40.1" y1="35.35" x2="67.9" y2="81.85"><stop offset="0" stop-color="#FFB34D"/><stop offset="0.45" stop-color="#FF4FA3"/><stop offset="1" stop-color="#A66BFF"/></linearGradient>
-<radialGradient id="night" gradientUnits="userSpaceOnUse" cx="54" cy="54" r="54"><stop offset="0" stop-color="#3F1246"/><stop offset="1" stop-color="#0B0D12"/></radialGradient>
+<linearGradient id="tube" gradientUnits="userSpaceOnUse" x1="40.1" y1="35.35" x2="67.9" y2="81.85"><stop offset="0" stop-color="#2B66FF"/><stop offset="1" stop-color="#1D50DC"/></linearGradient>
+<radialGradient id="night" gradientUnits="userSpaceOnUse" cx="54" cy="54" r="54"><stop offset="0" stop-color="#14234F"/><stop offset="1" stop-color="#0B0D12"/></radialGradient>
 <radialGradient id="lit" gradientUnits="userSpaceOnUse" cx="54" cy="63" r="21"><stop offset="0" stop-color="#FFFBEE"/><stop offset="0.55" stop-color="#FCF0CC"/><stop offset="1" stop-color="#F1DCB0"/></radialGradient>
 <clipPath id="shape"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
 </defs>
@@ -31,6 +31,6 @@
 <path d="M40.1,45.35H67.9V81.85H40.1ZM40.1,63.6A13.9,18.25 0 0 1 67.9,63.6A13.9,18.25 0 0 1 40.1,63.6ZM40.1,63.6H67.9M40.1,45.35L67.9,81.85M36.7,47.8L54,35.35L71.3,47.8" fill="none" stroke="url(#tube)" stroke-opacity="0.035" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M40.1,45.35H67.9V81.85H40.1ZM40.1,63.6A13.9,18.25 0 0 1 67.9,63.6A13.9,18.25 0 0 1 40.1,63.6ZM40.1,63.6H67.9M40.1,45.35L67.9,81.85M36.7,47.8L54,35.35L71.3,47.8" fill="none" stroke="url(#tube)" stroke-opacity="0.035" stroke-width="3.9" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M40.1,45.35H67.9V81.85H40.1ZM40.1,63.6A13.9,18.25 0 0 1 67.9,63.6A13.9,18.25 0 0 1 40.1,63.6ZM40.1,63.6H67.9M40.1,45.35L67.9,81.85M36.7,47.8L54,35.35L71.3,47.8" fill="none" stroke="url(#tube)" stroke-opacity="1" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M40.1,45.35H67.9V81.85H40.1ZM40.1,63.6A13.9,18.25 0 0 1 67.9,63.6A13.9,18.25 0 0 1 40.1,63.6ZM40.1,63.6H67.9M40.1,45.35L67.9,81.85M36.7,47.8L54,35.35L71.3,47.8" fill="none" stroke="#FFFFFF" stroke-opacity="0.75" stroke-width="0.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M40.1,45.35H67.9V81.85H40.1ZM40.1,63.6A13.9,18.25 0 0 1 67.9,63.6A13.9,18.25 0 0 1 40.1,63.6ZM40.1,63.6H67.9M40.1,45.35L67.9,81.85M36.7,47.8L54,35.35L71.3,47.8" fill="none" stroke="#A9C3FF" stroke-opacity="0.75" stroke-width="0.8" stroke-linecap="round" stroke-linejoin="round"/>
 </g></g>
 </svg>

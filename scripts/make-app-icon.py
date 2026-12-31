@@ -45,11 +45,11 @@ def house(cx, cy, w, h, roof, eave):
 
 MARK, OVAL, TUBE_LINE, wave = house(C, 63.6, 27.8, 36.5, roof=10, eave=3.4)
 
-# Neon tube: amber to the logo's pink to violet, a pale core, and a glow made of
+# Neon tube: a deep blue, a paler core, and a glow made of
 # wide faint strokes because Android vectors have no blur.
-TUBE = [(0, "#FFB34D"), (0.45, "#FF4FA3"), (1, "#A66BFF")]
+TUBE = [(0, "#2B66FF"), (1, "#1D50DC")]
 TUBE_WIDTH = 2.8
-CORE, CORE_WIDTH, CORE_ALPHA = "#FFFFFF", 0.8, 0.75
+CORE, CORE_WIDTH, CORE_ALPHA = "#A9C3FF", 0.8, 0.75
 GLOW = [(TUBE_WIDTH + 1.1 * i, 0.035) for i in range(8, 0, -1)]
 # The lit window: nearly white, with a touch of yellow toward its edge.
 LIT = [(0, "#FFFBEE"), (0.55, "#FCF0CC"), (1, "#F1DCB0")]
@@ -61,7 +61,7 @@ SIGNAL_LINES = [(d, w, a) for d, strength in WAVES
                 for w, a in [(SIGNAL_WIDTH + i, round(0.035 * strength, 3)) for i in range(6, 0, -1)]
                 + [(SIGNAL_WIDTH, strength)]]
 # Night backdrop, lightest behind the mark. The edge is the app's own background.
-NIGHT = [(0, "#3F1246"), (1, "#0B0D12")]
+NIGHT = [(0, "#14234F"), (1, "#0B0D12")]
 NIGHT_RADIUS = 54
 
 
