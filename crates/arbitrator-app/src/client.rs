@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::voice::{RefreshReply, VoiceReply};
 use arbitrator_api::{
     ActionRequest, ApiError, AutomationItem, AutomationSpec, AutomationStatePatch, AutomationsResponse, Changes, Device,
-    DevicePair, DevicePatch, Duplicate, EdgeTried, EdgeTry, Floor, FloorPatch, Home, HomePeople, MergeRequest, PersonPhone, Presence, PresenceForget, PresenceMark, PresenceName,
+    DevicePair, DevicePatch, Duplicate, EdgeTried, EdgeTry, Floor, FloorPatch, Home, HomePeople, Join, JoinCode, Joined, MergeRequest, PersonPhone, Presence, PresenceForget, PresenceMark, PresenceName,
     PresenceRoom, PresenceUnmark, Room, RoomEdge, RoomLightsReply, RoomPatch, RoomRulePatch, RuleOptions, ScannerDismiss, ScannerLed,
 };
 
@@ -142,6 +142,19 @@ impl Client {
     /// `PATCH /v1/floors/{id}`: rename a floor or change its level.
     pub fn patch_floor(&self, floor: i64, patch: &FloorPatch) -> Result<Floor, ClientError> {
         read_json(self.send("PATCH", &format!("/v1/floors/{floor}"), patch)?)
+    }
+
+    /// `POST /v1/clients/code`: a code that lets one more device in.
+    pub fn join_code(&self) -> Result<JoinCode, ClientError> {
+        read_json(self.request("POST", "/v1/clients/code").call().map_err(error)?)
+    }
+
+    /// `POST /v1/clients/join`: trade a code for this device's own token.
+    pub fn join(base: &str, code: &str, device: &str) -> Result<String, ClientError> {
+        // The server looks at no token here.
+        let c = Client::new(base, "none")?;
+        let joined: Joined = read_json(c.send("POST", "/v1/clients/join", &Join { code: code.into(), device: device.into() })?)?;
+        Ok(joined.token)
     }
 
     /// `GET /v1/duplicates`.
@@ -408,6 +421,14 @@ mod tests {
         assert!(req.starts_with("POST /v1/voice "));
         assert!(req.contains(r#""room":"Loft""#) && req.contains(r#""text":"lights on""#));
         assert_eq!((r.say.as_str(), r.ok, r.room.as_deref()), ("Done", true, Some("Loft")));
+    }
+
+    #[test]
+    fn a_code_is_traded_for_a_token() {
+        let (url, h) = serve("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 17\r\n\r\n{\"token\":\"arb_x\"}");
+        assert_eq!(Client::join(&url, "ABCDEFGH", "Pixel 9").unwrap(), "arb_x");
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /v1/clients/join ") && req.contains(r#"{"code":"ABCDEFGH","device":"Pixel 9"}"#));
     }
 
     #[test]

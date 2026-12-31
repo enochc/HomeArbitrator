@@ -34,6 +34,37 @@ pub fn add_client(conn: &Connection, name: &str, now: i64) -> Result<String> {
     Ok(token)
 }
 
+/// Letters and digits that can't be taken for one another.
+const CODE_CHARS: &[u8; 30] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// A short code to type on a new device, which gets a token for it.
+pub fn new_code() -> String {
+    let mut code = String::new();
+    while code.len() < arbitrator_api::JOIN_CODE_LEN {
+        let mut buf = [0u8; 16];
+        getrandom::fill(&mut buf).expect("the OS random source is unavailable");
+        // 240 is a multiple of 30, so every character is as likely.
+        let fair = buf.iter().filter(|b| **b < 240).map(|b| CODE_CHARS[*b as usize % CODE_CHARS.len()] as char);
+        code.extend(fair.take(arbitrator_api::JOIN_CODE_LEN - code.len()));
+    }
+    code
+}
+
+/// Add a client named after its device, with a number when there is one by
+/// that name already. Returns the name it got and its token.
+pub fn add_device(conn: &Connection, device: &str, now: i64) -> Result<(String, String)> {
+    let device: String = device.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+    let device = if device.is_empty() { "Device".to_string() } else { device };
+    let mut name = device.clone();
+    let mut n = 1;
+    while conn.query_row("SELECT EXISTS(SELECT 1 FROM clients WHERE name = ?1)", [&name], |r| r.get(0))? {
+        n += 1;
+        name = format!("{device} {n}");
+    }
+    let token = add_client(conn, &name, now)?;
+    Ok((name, token))
+}
+
 /// Mark a client revoked. Returns false if no such client exists.
 pub fn revoke_client(conn: &Connection, name: &str) -> Result<bool> {
     Ok(conn.execute("UPDATE clients SET revoked = 1 WHERE name = ?1", [name])? > 0)
@@ -75,6 +106,28 @@ pub fn authenticate(conn: &Connection, token: &str, now: i64) -> Result<Option<S
 mod tests {
     use super::*;
     use crate::db::open_in_memory;
+
+    #[test]
+    fn devices_get_names_of_their_own() {
+        let c = open_in_memory().unwrap();
+        let add = |name| add_device(&c, name, 1).unwrap();
+        let (first, token) = add(" Pixel 9\t");
+        assert_eq!(first, "Pixel 9");
+        assert_eq!(authenticate(&c, &token, 2).unwrap(), Some(first));
+        // Revoked names stay taken.
+        revoke_client(&c, "Pixel 9").unwrap();
+        assert_eq!((add("Pixel 9").0, add("Pixel 9").0, add("").0), ("Pixel 9 2".into(), "Pixel 9 3".into(), "Device".into()));
+    }
+
+    #[test]
+    fn codes_read_back_as_typed() {
+        for _ in 0..200 {
+            let code = new_code();
+            assert_eq!(arbitrator_api::join_code(&format!(" {}-{} ", code[..4].to_lowercase(), &code[4..])), Some(code));
+        }
+        assert_eq!(arbitrator_api::join_code(&new_token()), None);
+        assert_eq!(arbitrator_api::join_code("ABCD"), None);
+    }
 
     #[test]
     fn tokens_authenticate_until_revoked() {

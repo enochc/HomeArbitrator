@@ -130,7 +130,7 @@ The main routes; the README covers most of them in more detail:
 
 Not built yet: `GET /v1/events?since=` (activity feed).
 
-Auth: one bearer token per client, stored hashed in `clients`, so a lost phone can be revoked on its own. The scanners still use MeatHandler's token, since they post to its old route.
+Auth: one bearer token per client, stored hashed in `clients`, so a lost phone can be revoked on its own. A new device gets its token by typing a one-time code that a signed-in device shows (Settings > Add a device); any signed-in device can make one, since every client has the same rights. The scanners still use MeatHandler's token, since they post to its old route.
 
 ### Room presence
 

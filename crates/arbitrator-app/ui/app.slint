@@ -267,7 +267,7 @@ component ServerFields inherits VerticalLayout {
     callback save(string, string);
     spacing: 6px;
     Text {
-        text: @tr("The address MeatHandler serves Arbitrator on, and a client token made with: arbitrator client add NAME");
+        text: @tr("The address MeatHandler serves Arbitrator on, and a code from “Add a device” on a device that's connected, or a token made with: arbitrator client add NAME");
         color: Theme.muted;
         font-size: 13px;
         wrap: word-wrap;
@@ -280,7 +280,7 @@ component ServerFields inherits VerticalLayout {
     token-edit := LineEdit {
         text: root.token;
         input-type: password;
-        placeholder-text: @tr("Client token");
+        placeholder-text: @tr("Code or token");
         accepted => { root.save(url-edit.text, token-edit.text); }
     }
     HorizontalLayout {
@@ -394,6 +394,9 @@ component Settings inherits ScrollView {
     in-out property <string> token;
     in property <bool> busy;
     callback save(string, string);
+    // Shown for a new device to type; empty before one is asked for.
+    in property <string> add-code;
+    callback make-code();
     // How many questions came back after a reset; -1 before one.
     in-out property <int> answers-reset;
     callback reset-answers();
@@ -693,6 +696,33 @@ component Settings inherits ScrollView {
             }
 
             SettingsCard {
+                title: @tr("Add a device");
+                Text {
+                    text: root.add-code == "" ? @tr("Let another phone or tablet control this home, such as a family member's. It gets a code to type in.")
+                        : @tr("Open this app on the new device and type this code. It works once, for 15 minutes.");
+                    color: Theme.muted;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                if root.add-code != "": Text {
+                    text: root.add-code;
+                    color: Theme.text;
+                    font-size: 30px;
+                    font-weight: 700;
+                    letter-spacing: 2px;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    padding-top: 4px;
+                    ActionButton {
+                        text: root.add-code == "" ? @tr("Show a code") : @tr("New code");
+                        enabled: !root.busy;
+                        clicked => { root.make-code(); }
+                    }
+                }
+            }
+
+            SettingsCard {
                 title: @tr("Remembered answers");
                 SettingRow {
                     title: @tr("Ask about look-alikes again");
@@ -794,7 +824,7 @@ export component AppWindow inherits Window {
     // The room you're in, by your name in Settings, and whether the app has it.
     in property <string> my-room;
     in property <bool> my-room-known;
-    property <bool> login-refused: root.error-code == "unauthorized" || root.error-code == "no_server";
+    property <bool> login-refused: root.error-code == "unauthorized" || root.error-code == "bad_code" || root.error-code == "no_server";
     in-out property <string> server-url;
     in-out property <string> token;
 
@@ -805,12 +835,20 @@ export component AppWindow inherits Window {
     in-out property <bool> all-rooms;
     // The home is here; who is in which room is still on its way.
     in property <bool> finding-room;
+    // A code for another device, while Settings shows it, and for how long
+    // (seconds) it works.
+    in property <string> add-code;
+    callback make-code();
+    callback code-made(int);
+
     // First launch: until its steps are done, only they show.
     in-out property <bool> setup;
     in-out property <SetupStep> setup-step;
     in property <[string]> setup-names;
     // The server let this device in.
     callback setup-connected();
+    // A code was traded for a login (server, token).
+    callback joined(string, string);
     callback setup-name-done();
     callback setup-rooms(bool);
     callback setup-done();
@@ -1659,7 +1697,9 @@ export component AppWindow inherits Window {
                             token <=> root.token;
                             busy: root.busy;
                             save(u, t) => { root.save-settings(u, t); }
-                            server-trouble: root.error-code == "no_server" || root.error-code == "unauthorized" || root.error-code == "network";
+                            add-code: root.add-code;
+                            make-code => { root.make-code(); }
+                            server-trouble: root.error-code == "no_server" || root.error-code == "unauthorized" || root.error-code == "bad_code" || root.error-code == "network";
                             typed => { keys.focus(); }
                             answers-reset <=> root.answers-reset;
                             reset-answers => { root.reset-answers(); }
