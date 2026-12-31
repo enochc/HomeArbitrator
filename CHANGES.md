@@ -13,6 +13,16 @@ App only; the server already took a saturation.
 - **Recent colors:** the last six picked colors are under the wheel, shared by all lights and kept on this device (`recent_colors` in settings.json). Nearly identical shades take one place. Saving them doesn't restart the phone's presence services.
 - Lights with whites only still show their three whites in the tile.
 
+## 2026-12-31: The Mac shows the app's icon
+
+Desktop app on macOS only.
+
+- With `cargo run` the Dock showed the generic program icon. The app's icon was set
+  before macOS made the Dock tile, so it was lost. It is now set once the app has
+  launched.
+- `cargo bundle --release` makes "Home Arbitrator.app", with the icon in Finder and
+  the Dock. See "The app" in the README.
+
 ## 2026-12-31: Fixes after a second look at the review fixes
 
 Server, Android shell and Slint app, on top of the `gemini` branch.

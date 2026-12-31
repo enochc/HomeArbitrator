@@ -332,6 +332,16 @@ cargo run -p arbitrator-app --release
 cargo run -p arbitrator-app --example screenshot -- target/shots
 ```
 
+On a Mac, `cargo run` shows the app's icon only while it runs; the program file
+itself can't have one. For an app with its icon in Finder and the Dock, that can
+be kept in Applications:
+
+```bash
+cargo install cargo-bundle                         # once
+(cd crates/arbitrator-app && cargo bundle --release)
+open target/release/bundle/osx                     # drag Home Arbitrator to Applications
+```
+
 The token lives in the system keychain. On macOS a development build may
 ask for your password after each rebuild; a signed release build won't.
 
