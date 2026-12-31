@@ -2747,10 +2747,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 ui.set_on_screen(away.is_some());
                 ui.invoke_live_changed();
                 let returning_long = away.is_some_and(|d| d >= NEW_VISIT_AFTER);
+                // Setup doesn't catch up when it comes back, from Android's
+                // permission pages for instance, so it follows right away.
+                let catches_up = returning_long && !ui.get_setup();
                 WORKER.with(|w| {
                     if let Some(w) = w.borrow().as_ref() {
                         // CatchUp will start following right after, avoiding a duplicate long-poll.
-                        w.set_on_screen_follow(away.is_some(), !returning_long);
+                        w.set_on_screen_follow(away.is_some(), !catches_up);
                     }
                 });
                 if returning_long {
@@ -3333,9 +3336,6 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             // The login was taken back halfway through setup.
             if ui.get_setup() && code == "unauthorized" {
                 ui.set_setup_step(SetupStep::Connect);
-            }
-            if ui.get_auto_editor_open() {
-                ui.set_auto_editor_error(format!("Couldn't save automation ({code}).").into());
             }
             ui.set_error_detail(detail.into());
             ui.set_error_code(code.into());

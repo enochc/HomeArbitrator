@@ -188,6 +188,8 @@ object HomeWatch {
                 // Stop local geofence and activity tracking first so turning off works offline too.
                 runCatching { LocationServices.getGeofencingClient(app).removeGeofences(pending(app, ACTION_CIRCLE)) }
                 followTravel(app, false)
+                // Turned on again before the server heard of this, it has to be set again.
+                circleSet = false
                 try {
                     api?.homeWatch(beacon, false)
                 } catch (e: PresenceApi.HttpError) {

@@ -95,7 +95,8 @@ component ErrorBanner inherits Rectangle {
     callback dismiss();
     property <string> hint: Labels.error-hint(root.code);
     property <bool> open;
-    background: Theme.danger.with-alpha(0.16);
+    // Solid, as it may lie over a dialog.
+    background: Theme.bg.mix(Theme.danger, 0.84);
     border-width: 1px;
     border-color: Theme.danger.with-alpha(0.35);
     height: banner.preferred-height;
@@ -1360,6 +1361,7 @@ export component AppWindow inherits Window {
         + (!root.menu-open ? "" : root.menu-part == DeviceMenuPart.controls ? "m" : root.menu-part == DeviceMenuPart.settings ? "ms" : "ml")
         + (root.height-floor != 0 ? "h" : "");
     out property <bool> dialog-open: root.invite-open || root.auto-editor-open || root.room-menu-open || root.menu-open;
+    property <bool> show-error: root.error-code != "" && !(root.setup && root.login-refused);
     changed page => {
         keys.focus();
         // Leaving Talk turns the microphone off.
@@ -1406,6 +1408,12 @@ export component AppWindow inherits Window {
             padding-bottom: root.inset-bottom;
             padding-left: root.inset-left;
             padding-right: root.inset-right;
+
+            if root.show-error && !root.dialog-open: ErrorBanner {
+                code: root.error-code;
+                detail: root.error-detail;
+                dismiss => { root.dismiss-error(); }
+            }
 
             // The responsive branches sit in a plain Rectangle with explicit
             // minimums, so the window's layout never depends on its own width.
@@ -2461,8 +2469,8 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Kept above every dialog and modal so server errors are always visible and dismissible.
-        if error-code != "" && !(root.setup && root.login-refused): ErrorBanner {
+        // Over an open dialog, which would hide the one on the page.
+        if root.show-error && root.dialog-open: ErrorBanner {
             x: root.inset-left;
             y: root.inset-top;
             width: parent.width - root.inset-left - root.inset-right;

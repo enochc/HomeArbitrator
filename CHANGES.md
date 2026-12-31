@@ -5,6 +5,16 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-31: Fixes after a second look at the review fixes
+
+Server, Android shell and Slint app, on top of the `gemini` branch.
+
+- **Renaming a phone** no longer deletes its Home Assistant entry first. Home Assistant replaces the entry by itself; deleting it took the tracker away from a person who is followed by a second one too. Checked against Home Assistant 2026.2.3.
+- **Error banner** is back at the top of the page, where it pushes the page down. It only lies over the screen while a dialog is open, and is solid so it can be read.
+- **Live updates after setup:** coming back from Android's permission pages after 30 seconds left the app without live updates, as setup doesn't catch up.
+- **Home watch:** turned off while the server couldn't be reached and then on again, the circle around home was not set again.
+- **Automation editor:** an unrelated server error no longer says "Couldn't save automation". The banner over the editor shows what went wrong.
+
 ## 2026-12-31: Full-stack review fixes (server, Android, and UI/UX)
 
 Server, Home Assistant connector, Android shell, and Slint app (on branch `gemini`).
@@ -12,7 +22,6 @@ Server, Home Assistant connector, Android shell, and Slint app (on branch `gemin
 ### Server and Home Assistant connector
 - **Lost push wakeups prevented:** `settle()` in `arbitrator-server/src/lib.rs` now pins and enables `app.state_saved.notified()` before querying SQLite.
 - **Resync on reconnect:** `App` tracks `synced_sources` and `push.rs` triggers refresh plus `room_rules::resync()` when `Push::Subscribed` arrives for a source that has not completed discovery yet or is reconnecting.
-- **Phone rename cleanup:** `own_phone.rs` in the Home Assistant connector deletes any existing `mobile_app` config entry before registering a renamed phone so old `device_tracker` entries are not orphaned. Added a regression test in `tests/home_assistant.rs`.
 - **Own-phone watch off & normalization:** `presence/own_phone.rs` normalizes beacons with `tracker::norm_beacon` and still removes the phone from Home Assistant when disabling watch even if no name was saved locally.
 - **Empty automation list vs unreachable HA:** `automations.rs` now returns `Option` from `ha_fetch` so an empty list from Home Assistant is not reported as unreachable.
 - **Ordered live edits:** `live.rs` runs `load_home` and `note_home` inside the DB mutex closure, and `presence/mod.rs` applies `pick_led` / `set_edge` inside the DB closure right after saving.
@@ -29,7 +38,7 @@ Server, Home Assistant connector, Android shell, and Slint app (on branch `gemin
 - **Live room counts & grouping:** `show_room_light()` updates `RoomItem.active` in `ui.get_floors()`, and `show()` resolves `view::group` for `Target::Device`.
 - **Single-flight live stream:** `set_shown_sink` passes `follow = !returning_long` to `worker.set_on_screen_follow(...)` so returning after 30+ seconds does not spawn a duplicate `GET /v1/changes` loop before `Command::CatchUp`.
 - **Prefs & setup fixes:** `Talk::set_setup_unfinished()` delegates to `save_prefs_with` for a single atomic save, `save_prefs_with()` preserves `prev.voice` when the voice list is empty, startup `setup_unfinished` uses `and_then(setup::after_login)`, and `on_joined()` sets `server_url` and resets `presence_fresh` / visit state.
-- **Automation editor & device menu:** `open_automation_editor()` resets combo indices, `build_draft_spec()` validates numeric durations/offsets and required room/target fields, `Event::Error` surfaces in `auto_editor_error` while the modal is open, `open_menu()` refreshes `menu_edit_name` when the device changed, and `wire_measure()` distinguishes too little vs too tall.
+- **Automation editor & device menu:** `open_automation_editor()` resets combo indices, `build_draft_spec()` validates numeric durations/offsets and required room/target fields, `open_menu()` refreshes `menu_edit_name` when the device changed, and `wire_measure()` distinguishes too little vs too tall.
 - **Clippy:** Added `BadHeight` in `view.rs` to clear `clippy::result_unit_err`.
 
 ### Slint UI/UX
