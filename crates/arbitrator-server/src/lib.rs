@@ -11,6 +11,7 @@ pub mod alexa;
 pub mod automations;
 pub mod config;
 pub mod layout;
+mod join;
 pub mod live;
 pub mod presence;
 pub mod push;
@@ -50,6 +51,8 @@ pub struct App {
     state_saved: tokio::sync::Notify,
     /// What changed when, for apps that are open.
     live: live::Live,
+    /// Codes that let a new device in.
+    join: join::Codes,
 }
 
 impl App {
@@ -77,6 +80,7 @@ impl App {
             dimming: Default::default(),
             state_saved: Default::default(),
             live: Default::default(),
+            join: Default::default(),
         }))
     }
 
@@ -209,6 +213,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/houses/{id}", patch(patch_house))
         .route("/v1/facts", get(get_facts).put(put_facts))
         .route("/v1/push/traffic", get(push::get_traffic))
+        .route("/v1/clients/code", post(join::post_code))
         .route("/v1/people", get(presence::household::get_people))
         .route("/v1/people/phone", put(presence::household::put_phone))
         .route("/v1/presence", get(presence::get_presence))
@@ -234,8 +239,10 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(voice::routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), note_edits))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
+    // A new device has no token yet; its code is checked instead.
+    let open = Router::new().route("/v1/health", get(|| async { "ok" })).route("/v1/clients/join", post(join::post_join));
     // Alexa can't send a bearer token; /v1/alexa checks Amazon's signature instead.
-    Router::new().route("/v1/health", get(|| async { "ok" })).merge(alexa::routes()).merge(authed).with_state(app)
+    open.merge(alexa::routes()).merge(authed).with_state(app)
 }
 
 /// Names, rooms and facts are part of what the voice model is told, so it is
@@ -255,8 +262,8 @@ async fn note_edits(State(app): State<Arc<App>>, req: Request, next: Next) -> Re
     res
 }
 
-/// Every `/v1` route except health needs `Authorization: Bearer <token>` for a
-/// client made with `arbitrator client add`.
+/// Every `/v1` route except health and joining needs `Authorization: Bearer
+/// <token>` for a client made with `arbitrator client add` or by [`join`].
 async fn require_token(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     let token = req
         .headers()

@@ -5,7 +5,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use arbitrator_api::{EdgeTried, EdgeTry, Home, RefreshReport, RoomEdge};
+use arbitrator_api::{EdgeTried, EdgeTry, Home, JoinCode, Joined, RefreshReport, RoomEdge};
 use arbitrator_connectors::{Connector, ConnectorError, Household, LayoutSync};
 use arbitrator_core::{
     clients, db, Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, Discovery, EntityState, LayoutChange,
@@ -771,4 +771,36 @@ async fn a_phone_is_linked_to_someone_and_leaving_takes_them_out_of_their_room()
     // What the source says when its subscription starts counts too.
     arbitrator_server::presence::household::catch_up(&app, "fake").await;
     assert_eq!(room().await, None);
+}
+
+#[tokio::test]
+async fn a_code_lets_one_device_in() {
+    let (r, app, _, token) = setup();
+    let join = |code: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/v1/clients/join")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::json!({ "code": code, "device": "Pixel 9" }).to_string()))
+            .unwrap()
+    };
+    // Only a device that is in can ask for one.
+    let res = r.clone().oneshot(req("POST", "/v1/clients/code", None)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let made: JoinCode = body(r.clone().oneshot(req("POST", "/v1/clients/code", Some(&token))).await.unwrap()).await;
+    assert_eq!(made.valid_s, 900);
+
+    let res = r.clone().oneshot(join("22222222")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body::<serde_json::Value>(res).await["code"], "bad_code");
+
+    let joined: Joined = body(r.clone().oneshot(join(&made.code.to_lowercase())).await.unwrap()).await;
+    assert_ne!(joined.token, token);
+    let res = r.clone().oneshot(req("GET", "/v1/home", Some(&joined.token))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(r.oneshot(join(&made.code)).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    // It can be revoked on its own.
+    let names = app.db(|c| clients::list_clients(c)).await.unwrap();
+    assert!(names.iter().any(|c| c.name == "Pixel 9"));
 }

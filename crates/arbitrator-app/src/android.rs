@@ -185,6 +185,16 @@ pub fn voices() -> Vec<(String, String)> {
     .unwrap_or_default()
 }
 
+/// The phone's model, such as "Pixel 9".
+pub fn model() -> String {
+    with_activity(|env, _| {
+        let model = env.get_static_field("android/os/Build", "MODEL", "Ljava/lang/String;")?.l()?;
+        get_string(env, model)
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
 /// The saved login blob, decrypted by the Keystore-backed store in Kotlin.
 pub fn load_secret() -> Result<Option<String>, String> {
     with_activity(|env, a| {

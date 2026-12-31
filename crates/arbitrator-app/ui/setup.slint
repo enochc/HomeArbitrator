@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { ActionButton, Pill } from "widgets.slint";
 
 export enum SetupStep {
-    // The server and a login for this device.
+    // The server, and a code that gets this device its login.
     connect,
     // Whose device it is.
     name,
@@ -46,7 +46,7 @@ component ConnectStep inherits Step {
     in property <string> url;
     in property <string> token;
     in property <bool> busy;
-    // The server turned the login down.
+    // The server turned the code (or a token) down.
     in property <bool> refused;
     callback connect(string, string);
     // An address that came with the app stays out of the way.
@@ -60,7 +60,7 @@ component ConnectStep inherits Step {
         if !root.busy && root.address != "" && token-edit.text != "" { root.connect(root.address, token-edit.text); }
     }
     title: @tr("Welcome");
-    text: @tr("Connect this device to your home. Whoever looks after the home's server can give you a login for it.");
+    text: @tr("To connect this device to your home, you need a code. On a device that's already connected, open Settings and look for “Add a device”.");
     if root.url-open: VerticalLayout {
         spacing: 6px;
         Caption { text: @tr("Server address"); }
@@ -72,15 +72,16 @@ component ConnectStep inherits Step {
     }
     VerticalLayout {
         spacing: 6px;
-        Caption { text: @tr("Login"); }
+        Caption { text: @tr("Code"); }
         token-edit := LineEdit {
             text: root.token;
-            input-type: password;
-            placeholder-text: @tr("Paste or type it here");
+            // A code is there to be read; a token made on the server isn't.
+            input-type: self.text.character-count > 12 ? InputType.password : InputType.text;
+            placeholder-text: @tr("8 letters and digits");
             accepted => { root.go(); }
         }
         if root.refused: Text {
-            text: @tr("The server didn't accept this login. Check it, or ask for a new one.");
+            text: @tr("That code didn't work. Check it, or ask for a new one: each works once, for 15 minutes.");
             color: Theme.danger;
             font-size: 14px;
             wrap: word-wrap;

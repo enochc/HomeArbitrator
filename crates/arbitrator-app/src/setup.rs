@@ -29,6 +29,14 @@ pub fn after_name(phone: bool) -> Option<SetupStep> {
     phone.then_some(SetupStep::Rooms)
 }
 
+/// A code for a new device in two halves, easier to read out and type.
+pub fn shown_code(code: &str) -> String {
+    match code.split_at_checked(code.len() / 2) {
+        Some((a, b)) if !a.is_empty() => format!("{a}-{b}"),
+        _ => code.to_string(),
+    }
+}
+
 /// Names to pick from: people with a phone the scanners know, as they are
 /// called there, then those only Home Assistant knows. "Sam" and "Sam Hill"
 /// are one person, as on the server.
@@ -56,6 +64,12 @@ pub fn names(tracked: &[String], known: &[HaPerson]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shown_code_can_be_typed_as_it_is() {
+        assert_eq!(shown_code("ABCDEFGH"), "ABCD-EFGH");
+        assert_eq!(arbitrator_api::join_code(&shown_code("ABCDEFGH")).as_deref(), Some("ABCDEFGH"));
+    }
 
     #[test]
     fn names_are_listed_once() {

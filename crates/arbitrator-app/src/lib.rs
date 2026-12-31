@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use arbitrator_api::{
+    join_code,
     ActionRequest, AutomationAction, AutomationCondition, AutomationItem, AutomationSpec, AutomationTrigger,
     AutomationsResponse, Device, DevicePatch, Duplicate, EdgeTried, EdgeTry, HaPerson, Home, HomePeople, Presence, RoomEdge, RoomPatch,
 };
@@ -192,6 +193,21 @@ impl Default for Screen {
             acted: Default::default(),
         }
     }
+}
+
+/// What to call this device in the server's list of clients.
+fn device_name() -> String {
+    #[cfg(target_os = "android")]
+    let name = android::model();
+    #[cfg(not(target_os = "android"))]
+    let name = match std::env::consts::OS {
+        "macos" => "Mac",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    }
+    .to_string();
+    name
 }
 
 /// Room tracking and all that goes with it needs a phone.
@@ -2357,8 +2373,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
     ui.on_settings_closed({
-        let flush_prefs = flush_prefs.clone();
-        move || flush_prefs()
+        let (ui, flush_prefs) = (ui.as_weak(), flush_prefs.clone());
+        move || {
+            flush_prefs();
+            if let Some(ui) = ui.upgrade() {
+                ui.set_add_code("".into());
+            }
+        }
     });
     ui.on_test_voice({
         let talk = talk.clone();
@@ -2423,6 +2444,38 @@ pub fn run() -> Result<(), slint::PlatformError> {
             }
         }
     });
+    ui.on_joined({
+        let (ui, worker, trying) = (ui.as_weak(), worker.clone(), trying.clone());
+        move |url, token| {
+            let Some(ui) = ui.upgrade() else { return };
+            if !ui.get_setup() {
+                ui.invoke_save_settings(url, token);
+                return;
+            }
+            // The code is used up, so this is kept at once.
+            ui.set_token(token.clone());
+            let login = Login { url: url.to_string(), token: token.to_string() };
+            *trying.borrow_mut() = Some(login.clone());
+            worker.send(Command::SetLogin(login));
+            ui.invoke_setup_connected();
+        }
+    });
+    let code_timer = Rc::new(slint::Timer::default());
+    ui.on_code_made({
+        let (ui, code_timer) = (ui.as_weak(), code_timer.clone());
+        move |valid_s| {
+            let ui = ui.clone();
+            code_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(valid_s.max(0) as u64), move || {
+                if let Some(ui) = ui.upgrade() {
+                    ui.set_add_code("".into());
+                }
+            });
+        }
+    });
+    ui.on_make_code({
+        let worker = worker.clone();
+        move || worker.send(Command::MakeCode)
+    });
     ui.on_setup_name_done({
         let (ui, talk, finish) = (ui.as_weak(), talk.clone(), finish_setup.clone());
         move || {
@@ -2469,6 +2522,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
             ui.set_server_url(login.url.as_str().into());
             ui.set_token(login.token.as_str().into());
             ui.set_error_code("".into());
+            if let Some(code) = join_code(&login.token) {
+                // The login it is traded for comes back through `joined`.
+                worker.send(Command::Join { url: login.url, code });
+                return;
+            }
             if ui.get_setup() {
                 // Saved once the server accepts it (`setup_connected`).
                 screen.borrow_mut().new_visit();
@@ -3093,6 +3151,17 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
                 screen.render(ui);
             } else {
                 screen.render_presence(ui);
+            }
+        }
+        Event::Joined(login) => {
+            // After this: it needs the screen too.
+            let _ = ui.as_weak().upgrade_in_event_loop(move |ui| ui.invoke_joined(login.url.into(), login.token.into()));
+        }
+        Event::Code(made) => {
+            // Settings may be closed by now.
+            if ui.get_page() == Page::Settings {
+                ui.set_add_code(setup::shown_code(&made.code).into());
+                ui.invoke_code_made(made.valid_s as i32);
             }
         }
         Event::HomePeople(name, res) => {

@@ -59,6 +59,18 @@ App only.
   color, instead of a microphone. A room change keeps its map pin. The
   microphone stays on the Talk button and the widget.
 
+## 2026-12-31: Add a device with a one-time code
+
+Server and app. The server has to be updated first.
+
+- Settings has "Add a device": it shows a code of eight letters and digits, which
+  works once, for 15 minutes. Typed on a new device's first launch, it gets that
+  device a login of its own, so nobody has to handle a token.
+- `POST /v1/clients/code` makes one and `POST /v1/clients/join` trades it. Joining
+  needs no token, so wrong codes are counted: after 100, every code stops working.
+- The new device is listed under its model, so it can be revoked by that name.
+  A token from `arbitrator client add` still works in the same box.
+
 ## 2026-12-30: Setup steps on the first launch
 
 App only.

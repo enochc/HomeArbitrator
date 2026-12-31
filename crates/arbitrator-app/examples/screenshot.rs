@@ -458,7 +458,9 @@ fn main() {
     shot(&window, &ui, 360, 1500, &dir.join("settings-downloading-phone.png"));
     ui.set_model_downloading(false);
     ui.set_model_ready(true);
-    shot(&window, &ui, 360, 1500, &dir.join("settings-phone.png"));
+    ui.set_add_code("ABCD-EFGH".into());
+    shot(&window, &ui, 360, 1700, &dir.join("settings-phone.png"));
+    ui.set_add_code("".into());
 
     // Push-to-talk: the conversation.
     ui.set_can_listen(true);

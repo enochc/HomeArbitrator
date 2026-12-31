@@ -109,6 +109,8 @@ ever read from the environment.
 | Route | Auth | Purpose |
 | --- | --- | --- |
 | `GET /v1/health` | none | Liveness for MeatHandler or systemd checks |
+| `POST /v1/clients/code` | bearer | A code that lets one more device in: `{"code": "...", "valid_s": 900}`. It works once, for 15 minutes, and is kept in memory only. |
+| `POST /v1/clients/join` | none | `{"code": "...", "device": "Pixel 9"}`: trade a code for a client token of its own, `{"token": "..."}`. `403 bad_code` for one that is wrong, used or too old. After 100 wrong ones every code stops working. |
 | `GET /v1/home` | bearer | Rooms, devices and current state, with an `ETag`. A room's `lights` are the ones that make up "the light" of the room: those its "Lights follow people" rule controls, one entity per device. Send `If-None-Match` to get `304` when nothing changed. `?include_hidden=true` adds hidden devices. |
 | `POST /v1/refresh` | bearer | Re-run discovery on every source and report what changed per source |
 | `GET /v1/devices/{id}` | bearer | One device, hidden or not |
@@ -178,7 +180,9 @@ MeatHandler no longer writes these files, and importing again would replace
 the facts and rules here with its old ones (voice log lines already imported
 are skipped).
 
-Clients are managed from the command line on the Pi:
+A new device joins with a code from Settings > Add a device, on any device that
+is signed in, and is listed under its model ("Pixel 9", "Pixel 9 2"). Clients are
+also managed from the command line on the Pi:
 `arbitrator client add <name>`, `arbitrator client list`,
 `arbitrator client revoke <name>`. Only a SHA-256 of each token is stored.
 
@@ -318,7 +322,8 @@ scripts/arbitrator-deploy.sh --token desktop
 
 cargo run -p arbitrator-app --release
 # The first launch asks for the server, https://<meathandler-host>:<port>
-# (MeatHandler forwards /v1), and the token above, then for your name.
+# (MeatHandler forwards /v1), and the token above or a code from Settings >
+# Add a device on another one, then for your name.
 # ARB_APP_SERVER in .env fills in the server at build time.
 
 # Screenshots with a made-up home, no server or display needed:

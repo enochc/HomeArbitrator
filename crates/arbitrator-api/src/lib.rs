@@ -646,6 +646,39 @@ pub struct PersonPhone {
     pub phone: Option<String>,
 }
 
+/// `POST /v1/clients/code`: what lets one more device in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JoinCode {
+    pub code: String,
+    /// How long it works, from now.
+    pub valid_s: u64,
+}
+
+/// `POST /v1/clients/join`, sent without a token.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Join {
+    pub code: String,
+    /// What the new device is called, for the list of clients.
+    #[serde(default)]
+    pub device: String,
+}
+
+/// The new device's own token.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Joined {
+    pub token: String,
+}
+
+/// How many characters a [`JoinCode`] has.
+pub const JOIN_CODE_LEN: usize = 8;
+
+/// The code someone typed, as the server made it: case, spaces and dashes
+/// don't count. `None` if it can't be one, as with a client token.
+pub fn join_code(typed: &str) -> Option<String> {
+    let code: String = typed.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_uppercase()).collect();
+    (code.len() == JOIN_CODE_LEN && code.chars().all(|c| c.is_ascii_alphanumeric())).then_some(code)
+}
+
 /// One scanner's last report.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScannerStatus {
@@ -972,6 +1005,8 @@ pub fn can_combine_kinds(a: &str, b: &str) -> bool {
 pub mod codes {
     pub const UNAUTHORIZED: &str = "unauthorized";
     pub const INTERNAL: &str = "internal";
+    /// A code for a new device that is wrong, used or too old.
+    pub const BAD_CODE: &str = "bad_code";
     pub const REFRESH_BUSY: &str = "refresh_busy";
     pub const SOURCE_UNREACHABLE: &str = "source_unreachable";
     pub const AUTH_FAILED: &str = "auth_failed";

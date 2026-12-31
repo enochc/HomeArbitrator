@@ -18,7 +18,7 @@ use std::thread;
 use std::time::Instant;
 
 use arbitrator_api::{
-    ActionRequest, AutomationSpec, AutomationsResponse, Device, DevicePatch, Duplicate, EdgeTried, EdgeTry, FloorPatch, Home, HomePeople,
+    ActionRequest, AutomationSpec, AutomationsResponse, Device, DevicePatch, Duplicate, EdgeTried, EdgeTry, FloorPatch, Home, HomePeople, JoinCode,
     Presence, RoomEdge, RoomPatch,
 };
 
@@ -38,6 +38,10 @@ pub enum Target {
 pub enum Command {
     /// Use this server from now on and load the home.
     SetLogin(Login),
+    /// Trade a code for this device's own login, at this server.
+    Join { url: String, code: String },
+    /// Ask for a code that lets one more device in.
+    MakeCode,
     /// Fetch the home (304 when unchanged) and presence.
     Load,
     /// Back on screen after a while: fetch what changed meanwhile (or the home,
@@ -140,6 +144,10 @@ pub enum Event {
     Devices(Vec<Device>, u64),
     /// Devices that changed on the server, as they are now.
     Changed(Vec<Device>),
+    /// This device's own login, for a code that is now used up.
+    Joined(Login),
+    /// A code for a new device.
+    Code(JoinCode),
     /// Who is home, asked for this person, or why that can't be said.
     HomePeople(String, Result<HomePeople, String>),
     /// Who is where, after someone changed rooms.
@@ -347,6 +355,12 @@ impl Worker {
                             follow();
                             loaded
                         }
+                        Command::Join { url, code } => Client::join(&url, &code, &crate::device_name())
+                            .map(|token| emit(Event::Joined(Login { url, token }))),
+                        Command::MakeCode => match &client {
+                            Some(c) => c.join_code().map(|j| emit(Event::Code(j))),
+                            None => Err(no_server()),
+                        },
                         Command::CatchUp => {
                             let caught = catch_up(client.as_ref(), &live, &emit, &done.finished);
                             follow();
