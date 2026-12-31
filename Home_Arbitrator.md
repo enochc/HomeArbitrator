@@ -130,7 +130,7 @@ The main routes; the README covers most of them in more detail:
 
 Not built yet: `GET /v1/events?since=` (activity feed).
 
-Auth: one bearer token per client, stored hashed in `clients`, so a lost phone can be revoked on its own. A new device gets its token by typing a one-time code that a signed-in device shows (Settings > Add a device); any signed-in device can make one, since every client has the same rights. The scanners still use MeatHandler's token, since they post to its old route.
+Auth: one bearer token per client, stored hashed in `clients`, so a lost phone can be revoked on its own. A new device gets its token by typing a one-time code that a signed-in device shows (Settings > Add a device); any signed-in device can make one, since every client has the same rights. An invite is that code in a link: the phone's own messaging app opens with the text written, and the person sends it. The code sits after the link's `#`, so it reaches no server log or link preview, and the phone number stays on the phone. The link opens a page on the server whose button opens the app (`homearbitrator://join`), because Android's direct links need a site on port 443. The app shows which server an invite is for and waits for a tap, and asks before replacing a login. The scanners still use MeatHandler's token, since they post to its old route.
 
 ### Room presence
 

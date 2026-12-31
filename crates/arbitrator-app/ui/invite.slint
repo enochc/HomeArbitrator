@@ -1,0 +1,119 @@
+// Letting another device in: an invite to send, or a code to read out. And
+// the question an opened invite asks on a device that is connected already.
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ActionButton } from "widgets.slint";
+
+component Note inherits Text {
+    color: Theme.muted;
+    font-size: 14px;
+    wrap: word-wrap;
+}
+
+export component AddDevice inherits Rectangle {
+    in property <bool> is-android;
+    in property <bool> busy;
+    // Empty before one is asked for.
+    in property <string> code;
+    // What became of the invite: "" | "bad_number" | "written" | "no_app" | "copied".
+    in property <string> invite-state;
+    in property <string> invite-text;
+    callback make-code();
+    // To this phone number; on a desktop to nobody yet.
+    callback invite(string);
+    property <bool> asking;
+
+    // A desktop has no messaging app to hand the invite to.
+    changed invite-state => {
+        if root.invite-state == "copied" {
+            copier.select-all();
+            copier.copy();
+        }
+        if root.invite-state == "written" { root.asking = false; }
+    }
+    // Only there to be copied from.
+    copier := TextInput {
+        width: 0px;
+        height: 0px;
+        opacity: 0;
+        text: root.invite-text;
+        read-only: true;
+        accessible-role: none;
+    }
+
+    VerticalLayout {
+        spacing: 8px;
+        Note {
+            text: root.invite-state == "written" ? @tr("The invite is in your messaging app. Press send there. It works once, for 20 minutes.")
+                : root.invite-state == "copied" ? @tr("The invite is copied. Paste it into a message. It works once, for 20 minutes.")
+                : root.invite-state == "no_app" ? @tr("No messaging app opened. Read this code out instead. It works once, for 20 minutes.")
+                : root.code != "" ? @tr("Open this app on the new device and type this code. It works once, for 20 minutes.")
+                : @tr("Let another phone or tablet control this home, such as a family member's.");
+        }
+        if root.asking: VerticalLayout {
+            spacing: 6px;
+            Note { text: @tr("Their phone number. It stays on this phone."); }
+            number := LineEdit {
+                placeholder-text: @tr("Phone number");
+                init => { self.focus(); }
+                accepted => { root.invite(self.text); }
+            }
+            if root.invite-state == "bad_number": Text {
+                text: @tr("That doesn't look like a phone number.");
+                color: Theme.danger;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            FlexboxLayout {
+                spacing: 8px;
+                ActionButton {
+                    text: @tr("Write the text");
+                    variant: "primary";
+                    enabled: !root.busy && number.text != "";
+                    clicked => { root.invite(number.text); }
+                }
+                ActionButton { text: @tr("Cancel"); variant: "ghost"; clicked => { root.asking = false; } }
+            }
+        }
+        if !root.asking && root.code != "": Text {
+            text: root.code;
+            color: Theme.text;
+            font-size: 30px;
+            font-weight: 700;
+            letter-spacing: 2px;
+        }
+        if !root.asking: FlexboxLayout {
+            spacing: 8px;
+            ActionButton {
+                text: root.is-android ? @tr("Invite by text") : @tr("Copy an invite");
+                enabled: !root.busy;
+                clicked => { if root.is-android { root.asking = true; } else { root.invite(""); } }
+            }
+            ActionButton {
+                text: root.code == "" ? @tr("Show a code") : @tr("New code");
+                enabled: !root.busy;
+                clicked => { root.make-code(); }
+            }
+        }
+    }
+}
+
+export component InviteQuestion inherits VerticalLayout {
+    in property <string> server;
+    in property <bool> busy;
+    callback accept();
+    callback decline();
+    spacing: 12px;
+    Text {
+        text: @tr("This device is already connected to a home. The invite replaces that with a new login at {}.", root.server);
+        color: Theme.text-secondary;
+        font-size: 15px;
+        wrap: word-wrap;
+    }
+    Note { text: @tr("Only go on if you know who sent it."); }
+    FlexboxLayout {
+        spacing: 8px;
+        ActionButton { text: @tr("Keep as it is"); variant: "primary"; clicked => { root.decline(); } }
+        ActionButton { text: @tr("Use the invite"); enabled: !root.busy; clicked => { root.accept(); } }
+    }
+}

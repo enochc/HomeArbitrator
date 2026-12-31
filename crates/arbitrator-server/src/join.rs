@@ -5,6 +5,9 @@
 //! restart forgets it. `/v1/clients/join` is open to anyone who can reach the
 //! server; what guards it is the size of the code (30^8) and that every code
 //! is dropped after [`MAX_WRONG`] wrong ones.
+//!
+//! An invite is a link to `GET /v1/join` with the code after a `#`. That page
+//! opens the app. It is the same for everyone and never learns the code here.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,13 +17,13 @@ use arbitrator_core::clients;
 use axum::{
     extract::{rejection::JsonRejection, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     Json,
 };
 
 use crate::{bad_body, error, internal, App};
 
-const VALID_FOR: Duration = Duration::from_secs(15 * 60);
+const VALID_FOR: Duration = Duration::from_secs(20 * 60);
 /// Codes out at the same time. One more, and the oldest stops working.
 const MAX_CODES: usize = 10;
 const MAX_WRONG: u32 = 100;
@@ -71,6 +74,11 @@ impl Codes {
         }
         false
     }
+}
+
+/// `GET /v1/join`: where an invite leads (`join.html`).
+pub async fn get_page() -> Html<&'static str> {
+    Html(include_str!("join.html"))
 }
 
 /// `POST /v1/clients/code`: a code that lets one more device in.

@@ -29,6 +29,9 @@ type SpeechSink = Box<dyn Fn(SpeechEvent) + Send>;
 /// Where a widget tap goes while the app is open.
 static LISTEN: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 
+/// Where an invite's link goes when it is opened while the app is running.
+static INVITE: Mutex<Option<Box<dyn Fn(String) + Send>>> = Mutex::new(None);
+
 /// Where news of this phone's room change goes while the app is on screen.
 static ROOM: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 
@@ -226,6 +229,30 @@ pub fn take_listen_request() -> bool {
     with_activity(|env, a| env.call_method(a, "takeListenRequest", "()Z", &[])?.z()).unwrap_or(false)
 }
 
+/// The link of the invite the app was opened with; once.
+pub fn take_invite() -> Option<String> {
+    with_activity(|env, a| {
+        let link = env.call_method(a, "takeInvite", "()Ljava/lang/String;", &[])?.l()?;
+        get_string(env, link)
+    })
+    .flatten()
+}
+
+/// What to do when an invite is opened while the app is open.
+pub fn set_invite_sink(f: Box<dyn Fn(String) + Send>) {
+    *INVITE.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
+}
+
+/// Open the messaging app with this text to `number`, for the person to send.
+/// False if there is no such app.
+pub fn write_text(number: &str, text: &str) -> bool {
+    with_activity(|env, a| {
+        let (n, t) = (env.new_string(number)?, env.new_string(text)?);
+        env.call_method(a, "writeText", "(Ljava/lang/String;Ljava/lang/String;)Z", &[JValue::Object(&n), JValue::Object(&t)])?.z()
+    })
+    .unwrap_or(false)
+}
+
 /// Show the last reply on the home screen widget.
 pub fn widget_status(text: &str) {
     with_activity(|env, a| {
@@ -381,5 +408,14 @@ pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeShown<'l>(_e
 pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeListenRequested<'l>(_env: JNIEnv<'l>, _class: JObject<'l>) {
     if let Some(f) = LISTEN.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
         f();
+    }
+}
+
+/// An invite's link was opened while the app was already open.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeInvite<'l>(mut env: JNIEnv<'l>, _class: JObject<'l>, link: JString<'l>) {
+    let Ok(link) = env.get_string(&link).map(String::from) else { return };
+    if let Some(f) = INVITE.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        f(link);
     }
 }

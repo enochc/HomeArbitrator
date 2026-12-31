@@ -3,6 +3,7 @@ package com.enoch.arbitrator
 import android.Manifest
 import android.app.AlertDialog
 import android.app.NativeActivity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -36,11 +37,17 @@ class MainActivity : NativeActivity() {
     /** Opened from the widget before the Rust side was ready to hear it. */
     @Volatile private var listenOnStart = false
 
+    /** The link of the invite that opened the app, until the Rust side takes it. */
+    @Volatile private var inviteOnStart: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         speech = Speech(this)
         secrets = SecretStore(this)
         floorMeter = FloorMeter(this)
         listenOnStart = intent?.action == ACTION_LISTEN
+        // Android starts the app with its first intent again from the recent apps.
+        val again = savedInstanceState != null || (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (!again) inviteOnStart = inviteLink(intent)
         super.onCreate(savedInstanceState)
         lastSsid = AppSettings.load(this).homeSsid
         startPresence()
@@ -49,6 +56,7 @@ class MainActivity : NativeActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == ACTION_LISTEN) nativeListenRequested()
+        inviteLink(intent)?.let { nativeInvite(it) }
     }
 
     override fun onStart() {
@@ -115,6 +123,22 @@ class MainActivity : NativeActivity() {
 
     /** The app was opened from the widget; true once. */
     fun takeListenRequest(): Boolean = listenOnStart.also { listenOnStart = false }
+
+    /** The link of the invite that opened the app; once. */
+    fun takeInvite(): String? = inviteOnStart.also { inviteOnStart = null }
+
+    private fun inviteLink(intent: Intent?): String? = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
+
+    /**
+     * Open the phone's messaging app with [text] to [number] written and not
+     * sent, which needs no permission. False without such an app.
+     */
+    fun writeText(number: String, text: String): Boolean = try {
+        startActivity(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", number, null)).putExtra("sms_body", text))
+        true
+    } catch (e: ActivityNotFoundException) {
+        false
+    }
 
     /** Show the last reply on the home screen widget. */
     fun widgetStatus(text: String) = PttWidget.setStatus(this, text)
@@ -409,5 +433,9 @@ class MainActivity : NativeActivity() {
         /** The widget was tapped while the app was open. */
         @JvmStatic
         external fun nativeListenRequested()
+
+        /** An invite's link was opened while the app was open. */
+        @JvmStatic
+        external fun nativeInvite(link: String)
     }
 }

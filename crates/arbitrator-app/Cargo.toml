@@ -15,6 +15,8 @@ name = "arbitrator-app"
 path = "src/main.rs"
 
 [dependencies]
+# Reading an invite's link (src/setup.rs).
+url = "2"
 arbitrator-api.workspace = true
 log = "0.4"
 serde.workspace = true

@@ -45,6 +45,10 @@ slint::include_modules!();
 /// `ARB_APP_SERVER` (see build.rs); empty when that is unset.
 pub const DEFAULT_SERVER: &str = env!("ARB_APP_SERVER");
 
+/// Where an invite says to get the app, from `ARB_APP_DOWNLOAD` in the same
+/// way; empty when that is unset.
+const APP_DOWNLOAD: &str = env!("ARB_APP_DOWNLOAD");
+
 /// Working state for the Automations editor wizard modal.
 #[derive(Default)]
 pub struct AutomationDraft {
@@ -208,6 +212,19 @@ fn device_name() -> String {
     }
     .to_string();
     name
+}
+
+/// Hand the invite over to be sent: to the phone's messaging app, or on a
+/// desktop to the clipboard (`AddDevice`). The person sends it.
+fn hand_over_invite(ui: &AppWindow, number: &str) {
+    #[cfg(target_os = "android")]
+    let state = if android::write_text(number, &ui.get_invite_text()) { "written" } else { "no_app" };
+    #[cfg(not(target_os = "android"))]
+    let state = {
+        let _ = number;
+        "copied"
+    };
+    ui.set_invite_state(state.into());
 }
 
 /// Room tracking and all that goes with it needs a phone.
@@ -1607,6 +1624,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // changes: on macOS each keychain call can be its own permission prompt.
     let login = secrets::load();
     let stored = Rc::new(RefCell::new(login.clone()));
+    ui.set_app_download(APP_DOWNLOAD.into());
     ui.set_server_url(login.as_ref().map(|l| l.url.as_str()).unwrap_or(DEFAULT_SERVER).into());
     ui.set_token(login.as_ref().map(|l| l.token.as_str()).unwrap_or("").into());
     match login {
@@ -2378,6 +2396,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             flush_prefs();
             if let Some(ui) = ui.upgrade() {
                 ui.set_add_code("".into());
+                ui.set_invite_state("".into());
             }
         }
     });
@@ -2460,21 +2479,78 @@ pub fn run() -> Result<(), slint::PlatformError> {
             ui.invoke_setup_connected();
         }
     });
-    let code_timer = Rc::new(slint::Timer::default());
+    // Who the code being made is for: nobody in particular, or an invite to
+    // this number (empty on a desktop).
+    let invite_to: Rc<RefCell<Option<String>>> = Rc::default();
+    let code_timer = slint::Timer::default();
     ui.on_code_made({
-        let (ui, code_timer) = (ui.as_weak(), code_timer.clone());
+        let (ui_w, invite_to) = (ui.as_weak(), invite_to.clone());
         move |valid_s| {
-            let ui = ui.clone();
+            if let Some((ui, number)) = ui_w.upgrade().zip(invite_to.borrow_mut().take()) {
+                hand_over_invite(&ui, &number);
+            }
+            let ui_w = ui_w.clone();
             code_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(valid_s.max(0) as u64), move || {
-                if let Some(ui) = ui.upgrade() {
+                if let Some(ui) = ui_w.upgrade() {
                     ui.set_add_code("".into());
+                    ui.set_invite_state("".into());
                 }
             });
         }
     });
     ui.on_make_code({
-        let worker = worker.clone();
-        move || worker.send(Command::MakeCode)
+        let (ui, worker, invite_to) = (ui.as_weak(), worker.clone(), invite_to.clone());
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                ui.set_invite_state("".into());
+            }
+            *invite_to.borrow_mut() = None;
+            worker.send(Command::MakeCode);
+        }
+    });
+    ui.on_invite({
+        let (ui, worker) = (ui.as_weak(), worker.clone());
+        move |number| {
+            let Some(ui) = ui.upgrade() else { return };
+            let number = if ON_PHONE { setup::phone_number(&number) } else { Some(String::new()) };
+            ui.set_invite_state(if number.is_some() { "" } else { "bad_number" }.into());
+            if number.is_some() {
+                *invite_to.borrow_mut() = number;
+                worker.send(Command::MakeCode);
+            }
+        }
+    });
+    let opened: Rc<RefCell<Option<(String, String)>>> = Rc::default();
+    ui.on_open_invite({
+        let (ui, opened) = (ui.as_weak(), opened.clone());
+        move |link| {
+            let Some(ui) = ui.upgrade() else { return };
+            let Some((server, code)) = setup::opened_invite(&link) else {
+                log::warn!("an invite that can't be read");
+                return;
+            };
+            if ui.get_setup() && ui.get_setup_step() == SetupStep::Connect {
+                ui.set_error_code("".into());
+                ui.set_server_url(server.into());
+                ui.set_token(setup::shown_code(&code).into());
+                ui.set_invited(true);
+            } else {
+                ui.set_invite_server(server.as_str().into());
+                *opened.borrow_mut() = Some((server, code));
+                ui.set_invite_open(true);
+            }
+        }
+    });
+    ui.on_accept_invite({
+        let (ui, worker) = (ui.as_weak(), worker.clone());
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            ui.set_invite_open(false);
+            // The login in use stays until the server gives a new one.
+            if let Some((url, code)) = opened.borrow_mut().take() {
+                worker.send(Command::Join { url, code });
+            }
+        }
     });
     ui.on_setup_name_done({
         let (ui, talk, finish) = (ui.as_weak(), talk.clone(), finish_setup.clone());
@@ -2557,7 +2633,18 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let from_widget = android::take_listen_request();
     #[cfg(not(target_os = "android"))]
     let from_widget = false;
-    if (from_widget || talk.prefs.borrow().listen_on_open) && ui.get_can_listen() && !ui.get_setup() {
+    // Opened by an invite's link, now or while it is running.
+    #[cfg(target_os = "android")]
+    {
+        if let Some(link) = android::take_invite() {
+            ui.invoke_open_invite(link.into());
+        }
+        let ui_w = ui.as_weak();
+        android::set_invite_sink(Box::new(move |link| {
+            let _ = ui_w.upgrade_in_event_loop(move |ui| ui.invoke_open_invite(link.into()));
+        }));
+    }
+    if (from_widget || talk.prefs.borrow().listen_on_open) && !ui.get_invite_open() && ui.get_can_listen() && !ui.get_setup() {
         ui.set_page(Page::Talk);
         let start = start_talk.clone();
         slint::Timer::single_shot(Duration::from_millis(300), start);
@@ -3161,6 +3248,7 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             // Settings may be closed by now.
             if ui.get_page() == Page::Settings {
                 ui.set_add_code(setup::shown_code(&made.code).into());
+                ui.set_invite_link(setup::invite_link(&ui.get_server_url(), &made.code).into());
                 ui.invoke_code_made(made.valid_s as i32);
             }
         }

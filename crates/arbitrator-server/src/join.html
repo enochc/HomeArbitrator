@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>You're invited: Home Arbitrator</title>
+<style>
+  body { margin: 0; background: #0b0d12; color: #f3f5f8; font: 17px/1.45 system-ui, sans-serif; }
+  main { max-width: 26em; margin: 0 auto; padding: 48px 20px; }
+  h1 { font-size: 26px; margin: 0 0 12px; }
+  p { color: #c1c8d6; margin: 0 0 20px; }
+  a.open { display: inline-block; background: #5ea8ff; color: #09111e; font-weight: 700; text-decoration: none; padding: 14px 24px; border-radius: 12px; }
+  .code { font-size: 30px; font-weight: 700; letter-spacing: 2px; color: #f3f5f8; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>You're invited</h1>
+  <!-- The code is after the # of the link, which browsers keep to themselves:
+       it reaches no server, log or link preview. -->
+  <div id="ready" hidden>
+    <p id="missing" hidden><strong>The app isn't on this phone yet.</strong></p>
+    <p id="intro">This connects your phone to the home with the Home Arbitrator app.</p>
+    <!-- How to get the app. A link to it in a store would go here. -->
+    <p>Install the app first if you don't have it: whoever invited you can give it to you. Then come back here and tap the button.</p>
+    <p><a class="open" id="open">Open the app</a></p>
+    <p>If the app asks for a code, type this one:</p>
+    <p class="code" id="code"></p>
+  </div>
+  <p id="elsewhere" hidden>Open this link on an Android phone. The app isn't available for this device.</p>
+  <p id="incomplete" hidden>Part of this link is missing. Ask for a new invite.</p>
+  <noscript><p>Open the Home Arbitrator app and type the code from the message.</p></noscript>
+</main>
+<script>
+  const show = id => { document.getElementById(id).hidden = false; };
+  function draw() {
+    for (const id of ["ready", "missing", "elsewhere", "incomplete"]) document.getElementById(id).hidden = true;
+    const code = location.hash.slice(1).toUpperCase().replace(/-/g, "");
+    if (!/^[A-Z0-9]{8}$/.test(code)) return show("incomplete");
+    if (!/Android/i.test(navigator.userAgent)) return show("elsewhere");
+    const missing = new URLSearchParams(location.search).get("app") === "missing";
+    document.getElementById("intro").hidden = missing;
+    if (missing) show("missing");
+    const back = location.origin + location.pathname + "?app=missing#" + code;
+    document.getElementById("open").href = "intent://join?server=" + encodeURIComponent(location.origin) + "&code=" + code
+      + "#Intent;scheme=homearbitrator;package=com.enoch.arbitrator;S.browser_fallback_url=" + encodeURIComponent(back) + ";end";
+    document.getElementById("code").textContent = code.slice(0, 4) + "-" + code.slice(4);
+    show("ready");
+  }
+  addEventListener("hashchange", draw);
+  draw();
+</script>
+</body>
+</html>

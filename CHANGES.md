@@ -59,12 +59,26 @@ App only.
   color, instead of a microphone. A room change keeps its map pin. The
   microphone stays on the Talk button and the widget.
 
+## 2026-12-31: Invite by text message
+
+Server and app. The server has to be updated first.
+
+- Settings > Add a device has "Invite by text": type a phone number, and the
+  phone's own messaging app opens with the invite written. You send it. The app
+  needs no permission for this, and the number stays on the phone. On a desktop
+  the invite is copied instead.
+- The link opens a small page with an "Open the app" button, which starts setup
+  with the server and the code filled in. A device that is already connected asks
+  before it replaces its login, and keeps the old one if the invite is no good.
+- With `ARB_APP_DOWNLOAD` set in `.env` at build time, the text also says where
+  to get the app.
+
 ## 2026-12-31: Add a device with a one-time code
 
 Server and app. The server has to be updated first.
 
 - Settings has "Add a device": it shows a code of eight letters and digits, which
-  works once, for 15 minutes. Typed on a new device's first launch, it gets that
+  works once, for 20 minutes. Typed on a new device's first launch, it gets that
   device a login of its own, so nobody has to handle a token.
 - `POST /v1/clients/code` makes one and `POST /v1/clients/join` trades it. Joining
   needs no token, so wrong codes are counted: after 100, every code stops working.

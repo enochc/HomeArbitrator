@@ -240,7 +240,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route_layer(middleware::from_fn_with_state(app.clone(), note_edits))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
     // A new device has no token yet; its code is checked instead.
-    let open = Router::new().route("/v1/health", get(|| async { "ok" })).route("/v1/clients/join", post(join::post_join));
+    let open = Router::new().route("/v1/health", get(|| async { "ok" })).route("/v1/join", get(join::get_page)).route("/v1/clients/join", post(join::post_join));
     // Alexa can't send a bearer token; /v1/alexa checks Amazon's signature instead.
     open.merge(alexa::routes()).merge(authed).with_state(app)
 }
@@ -262,7 +262,7 @@ async fn note_edits(State(app): State<Arc<App>>, req: Request, next: Next) -> Re
     res
 }
 
-/// Every `/v1` route except health and joining needs `Authorization: Bearer
+/// Every `/v1` route except health and joining (by an invite's page or a code) needs `Authorization: Bearer
 /// <token>` for a client made with `arbitrator client add` or by [`join`].
 async fn require_token(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     let token = req
