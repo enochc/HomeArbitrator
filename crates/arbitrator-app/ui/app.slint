@@ -23,6 +23,8 @@ enum DeviceMenuPart {
     settings,
     move,
     combine,
+    // Something to show on the TV.
+    message,
 }
 
 // Two devices that look like one (view.rs DupView).
@@ -1021,6 +1023,18 @@ export component AppWindow inherits Window {
     in property <string> menu-room;
     in property <[RoomChoiceItem]> menu-move-choices;
     in-out property <DeviceMenuPart> menu-part;
+    // It has a screen that shows messages, and that screen is on. What was
+    // typed, and how sending it goes: 1 on its way, 2 sent.
+    in property <bool> menu-shows-messages;
+    in property <bool> menu-screen-on;
+    in-out property <string> menu-message;
+    in-out property <int> menu-message-state;
+    property <bool> menu-has-controls: root.menu-controls.length > 0 || root.menu-shows-messages;
+    property <bool> menu-messaging: root.menu-open && root.menu-part == DeviceMenuPart.message;
+    // What a source takes at most.
+    property <bool> menu-message-too-long: root.menu-message.character-count > 500;
+    property <bool> menu-message-ready: root.menu-screen-on && !root.menu-busy && root.menu-message != "" && !root.menu-message-too-long;
+    callback send-message(int, string);
 
     // Room menu: its lights, its scanner, its name and the floor it is on.
     in-out property <bool> room-menu-open;
@@ -1049,6 +1063,11 @@ export component AppWindow inherits Window {
     // The rule is on here and the server has the sunset setting; and that setting.
     in property <bool> room-menu-sunset-known;
     in property <bool> room-menu-sunset-on;
+    // The rule is on and the room has a TV that shows messages; whether it
+    // then welcomes people in place of the lights; and "Advanced" is open.
+    in property <bool> room-menu-welcome-known;
+    in property <bool> room-menu-welcome-on;
+    in-out property <bool> room-menu-advanced;
     in property <[RuleLightItem]> room-menu-lights;
     in-out property <string> room-menu-merge-name;
     // The room's scanners that reported since the server started, and whether
@@ -1180,6 +1199,7 @@ export component AppWindow inherits Window {
     callback set-room-rule(string, int, bool);
     callback set-off-after(string, int);
     callback set-lights-at-sunset(int, bool);
+    callback set-tv-welcome(int, bool);
     callback set-light-follows(int, bool);
 
     // Phones and narrow windows get one page at a time and three tabs; wider
@@ -1338,7 +1358,7 @@ export component AppWindow inherits Window {
         } else if root.menu-open {
             if root.menu-part == DeviceMenuPart.move || root.menu-part == DeviceMenuPart.combine {
                 root.menu-part = DeviceMenuPart.settings;
-            } else if root.menu-part == DeviceMenuPart.settings && root.menu-controls.length > 0 {
+            } else if root.menu-part == DeviceMenuPart.message || (root.menu-part == DeviceMenuPart.settings && root.menu-has-controls) {
                 root.menu-part = DeviceMenuPart.controls;
             } else {
                 root.menu-open = false;
@@ -1373,7 +1393,7 @@ export component AppWindow inherits Window {
         + (root.color-open ? "c" : "")
         + (root.auto-editor-open ? "e" : "")
         + (!root.room-menu-open ? "" : root.room-menu-flooring ? "rf" : root.room-menu-edging ? "re" : root.room-menu-merging ? "rm" : "r")
-        + (!root.menu-open ? "" : root.menu-part == DeviceMenuPart.controls ? "m" : root.menu-part == DeviceMenuPart.settings ? "ms" : "ml")
+        + (!root.menu-open ? "" : root.menu-part == DeviceMenuPart.controls || root.menu-messaging ? "m" : root.menu-part == DeviceMenuPart.settings ? "ms" : "ml")
         + (root.height-floor != 0 ? "h" : "");
     out property <bool> dialog-open: root.invite-open || root.auto-editor-open || root.room-menu-open || root.menu-open || root.color-open;
     property <bool> show-error: root.error-code != "" && !(root.setup && root.login-refused);
@@ -1387,6 +1407,7 @@ export component AppWindow inherits Window {
     changed setup-step => { keys.focus(); }
     // The name's text box takes the focus when it opens.
     changed room-menu-renaming => { if !root.room-menu-renaming { keys.focus(); } }
+    changed menu-messaging => { if !root.menu-messaging { keys.focus(); } }
     forward-focus: keys;
 
     keys := FocusScope {
@@ -1886,8 +1907,9 @@ export component AppWindow inherits Window {
             part: root.menu-part == DeviceMenuPart.controls ? ""
                 : root.menu-part == DeviceMenuPart.move ? @tr("Move to another room")
                 : root.menu-part == DeviceMenuPart.combine ? @tr("Combine with another device")
+                : root.menu-part == DeviceMenuPart.message ? @tr("Send a message")
                 : @tr("Device settings");
-            can-go-back: root.menu-part != DeviceMenuPart.controls && (root.menu-part != DeviceMenuPart.settings || root.menu-controls.length > 0);
+            can-go-back: root.menu-part != DeviceMenuPart.controls && (root.menu-part != DeviceMenuPart.settings || root.menu-has-controls);
             inset-top: root.inset-top;
             inset-bottom: root.inset-bottom;
             go-back => { root.go-back(); }
@@ -1898,6 +1920,47 @@ export component AppWindow inherits Window {
                 busy: root.menu-busy;
                 control(entity, action, value, option) => { root.device-control(root.menu-device, entity, action, value, option); }
                 colors(entity) => { root.open-colors(root.menu-device, entity); }
+            }
+            if root.menu-part == DeviceMenuPart.controls && root.menu-shows-messages: MenuRow {
+                title: @tr("Message on the screen");
+                note: root.menu-screen-on ? "" : @tr("Turn the TV on first.");
+                button: @tr("Send message");
+                enabled: root.menu-screen-on;
+                clicked => {
+                    root.menu-message-state = 0;
+                    root.menu-part = DeviceMenuPart.message;
+                }
+            }
+            if root.menu-part == DeviceMenuPart.message: VerticalLayout {
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        text <=> root.menu-message;
+                        placeholder-text: @tr("Dinner is ready");
+                        min-width: 100px;
+                        horizontal-stretch: 1;
+                        init => { self.focus(); }
+                        edited => { root.menu-message-state = 0; }
+                        accepted => { if root.menu-message-ready { root.send-message(root.menu-device, root.menu-message); } }
+                    }
+                    ActionButton {
+                        text: @tr("Send");
+                        variant: "primary";
+                        enabled: root.menu-message-ready;
+                        clicked => { root.send-message(root.menu-device, root.menu-message); }
+                    }
+                }
+                Text {
+                    text: !root.menu-screen-on ? @tr("The TV is off, so nobody would see it.")
+                        : root.menu-message-state == 1 ? @tr("Sending...")
+                        : root.menu-message-state == 2 ? @tr("Sent.")
+                        : root.menu-message-too-long ? @tr("That is too long for the screen: 500 characters at most.")
+                        : @tr("It shows on the TV for a few seconds.");
+                    color: Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
             }
             if root.menu-part == DeviceMenuPart.controls: ListCard {
                 ListRow {
@@ -2153,6 +2216,48 @@ export component AppWindow inherits Window {
                             enabled: !root.busy;
                             active-color: Theme.accent;
                             toggled(on) => { root.set-lights-at-sunset(root.room-menu-room, on); }
+                        }
+                    }
+                }
+                if root.room-menu-welcome-known: VerticalLayout {
+                    padding-left: 12px;
+                    spacing: 8px;
+                    MenuRow {
+                        title: @tr("Advanced");
+                        note: root.room-menu-welcome-on ? @tr("Welcomes people on the TV when it's on.") : @tr("What to do when the TV is on.");
+                        button: root.room-menu-advanced ? @tr("Close") : @tr("Open");
+                        clicked => { root.room-menu-advanced = !root.room-menu-advanced; }
+                    }
+                    if root.room-menu-advanced: HorizontalLayout {
+                        padding-left: 12px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: @tr("Welcome on the TV");
+                                color: Theme.text;
+                                font-size: 14px;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: @tr("When the TV is on, show a welcome with the person's name, day or night, and leave the lights off.");
+                                color: Theme.muted;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            ToggleSwitch {
+                                label: @tr("Welcome on the TV");
+                                checked: root.room-menu-welcome-on;
+                                controlled: true;
+                                enabled: !root.busy;
+                                active-color: Theme.accent;
+                                toggled(on) => { root.set-tv-welcome(root.room-menu-room, on); }
+                            }
                         }
                     }
                 }

@@ -173,7 +173,7 @@ pub fn home() -> Home {
                 vec![with_controls(
                     entity(
                         "media_player.living_tv",
-                        &["turn_on", "turn_off", "set_volume", "mute", "play_pause", "next", "previous", "select_source"],
+                        &["turn_on", "turn_off", "set_volume", "mute", "play_pause", "next", "previous", "select_source", "show_message"],
                         "playing",
                         json!({ "volume_level": 0.25, "is_volume_muted": false, "source": "Spotify", "media_title": "Song" }),
                     ),
@@ -413,6 +413,8 @@ pub fn automations() -> arbitrator_api::AutomationsResponse {
                     controls: lights.iter().filter(|l| l.included).map(|l| l.name.clone()).collect(),
                     lights,
                     at_sunset: Some(true),
+                    // The one room with a TV.
+                    tv_welcome: (r.name == "Living Room").then_some(false),
                 }
             })
             .collect(),

@@ -24,7 +24,11 @@ use axum::{
 };
 use serde_json::{json, Value};
 
-use super::{entity_label, escape_jinja, room_spellings, HaAutoState};
+use super::{
+    entity_label, escape_jinja, room_spellings,
+    welcome::{screens, NOT_ON},
+    HaAutoState,
+};
 use crate::{
     bad_body, error, internal,
     voice::{
@@ -49,7 +53,7 @@ const MAX_OFF_AFTER: u32 = 240;
 /// One change at a time, so a resync can't bring back a rule being turned off.
 static CHANGING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn rule_id(rule: &str, room: i64) -> String {
+pub(super) fn rule_id(rule: &str, room: i64) -> String {
     format!("{ID_PREFIX}{rule}_{room}")
 }
 
@@ -122,10 +126,17 @@ pub(super) struct Settings {
     pub(super) off_after: u32,
     /// Rooms where nothing happens at sunset (`home::no_lights_at_sunset`).
     not_at_sunset: HashSet<i64>,
+    /// Rooms where a TV that is on keeps the lights off (`home::tv_welcome`).
+    tv_welcome: HashSet<i64>,
 }
 
 pub(super) fn settings(c: &rusqlite::Connection) -> rusqlite::Result<Settings> {
-    Ok(Settings { choices: home::lights_follow(c)?, off_after: off_after(c)?, not_at_sunset: home::no_lights_at_sunset(c)? })
+    Ok(Settings {
+        choices: home::lights_follow(c)?,
+        off_after: off_after(c)?,
+        not_at_sunset: home::no_lights_at_sunset(c)?,
+        tv_welcome: home::tv_welcome(c)?,
+    })
 }
 
 /// What the rules are made from.
@@ -234,8 +245,18 @@ fn compile(rule: &str, room: i64, home: &Home, set: &Settings, presence_entity: 
             // Someone is already there when the sun sets: the same as coming in.
             let at_sunset = !set.not_at_sunset.contains(&room);
             let on_at = if at_sunset { json!(["enter", "sunset"]) } else { json!("enter") };
+            let mut turn_on_if = vec![json!({ "condition": "trigger", "id": on_at }), night.clone()];
+            let tvs = if set.tv_welcome.contains(&room) { screens(home, room) } else { vec![] };
+            if !tvs.is_empty() {
+                // Someone is watching: `welcome` greets whoever comes in instead.
+                let mut tvs: Vec<String> = tvs.iter().map(|e| format!("states('{}')", e.id)).collect();
+                tvs.sort_unstable();
+                turn_on_if.push(json!({ "condition": "template", "value_template": format!(
+                    "{{{{ [{}] | reject('in', ['{}']) | list | length == 0 }}}}", tvs.join(", "), NOT_ON.join("', '")
+                ) }));
+            }
             let mut choose = vec![
-                json!({ "conditions": [{ "condition": "trigger", "id": on_at }, night], "sequence": enter }),
+                json!({ "conditions": turn_on_if, "sequence": enter }),
                 json!({
                     "conditions": [{ "condition": "trigger", "id": "leave" }, left, { "condition": "or", "conditions": [night, ours] }],
                     "sequence": leave,
@@ -302,6 +323,7 @@ pub(super) fn list(home: &Home, set: &Settings, saved: &[String], live: Option<&
                     .map(|(d, e, included)| RuleLight { device_id: d.id, name: entity_label(home, &e.id), included })
                     .collect(),
                 at_sunset: Some(!set.not_at_sunset.contains(&r.id)),
+                tv_welcome: (!screens(home, r.id).is_empty()).then(|| set.tv_welcome.contains(&r.id)),
             });
         }
     }

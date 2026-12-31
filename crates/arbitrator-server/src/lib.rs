@@ -53,6 +53,8 @@ pub struct App {
     live: live::Live,
     /// Codes that let a new device in.
     join: join::Codes,
+    /// Who was welcomed on a TV lately.
+    welcomed: automations::welcome::Welcomed,
     /// Sources that have finished at least one successful discovery.
     synced_sources: std::sync::Mutex<std::collections::HashSet<String>>,
 }
@@ -83,6 +85,7 @@ impl App {
             state_saved: Default::default(),
             live: Default::default(),
             join: Default::default(),
+            welcomed: Default::default(),
             synced_sources: Default::default(),
         }))
     }
@@ -665,7 +668,7 @@ async fn delete_dismissed(State(app): State<Arc<App>>) -> Response {
     }
 }
 
-/// `PATCH /v1/rooms/{id}`: name, aliases, floor, lights at sunset. Returns the room.
+/// `PATCH /v1/rooms/{id}`: name, aliases, floor, lights at sunset, TV welcome. Returns the room.
 async fn patch_room(
     State(app): State<Arc<App>>,
     Path(id): Path<i64>,
@@ -682,7 +685,7 @@ async fn patch_room(
             if sent.name.is_some() || sent.aliases.is_some() {
                 automations::room_changed(&app, id).await;
             }
-            if sent.name.is_some() || sent.aliases.is_some() || sent.lights_at_sunset.is_some() {
+            if sent.name.is_some() || sent.aliases.is_some() || sent.lights_at_sunset.is_some() || sent.tv_welcome.is_some() {
                 automations::room_rules::resync_soon(&app);
             }
             Json(r).into_response()

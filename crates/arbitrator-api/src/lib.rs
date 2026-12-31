@@ -261,6 +261,11 @@ pub struct RoomPatch {
     /// someone is already in the room. On until it is switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lights_at_sunset: Option<bool>,
+    /// Whether "Lights follow people" leaves the lights off while the room's TV
+    /// is on, and whoever comes in is welcomed on its screen instead, by
+    /// day too. Off until it is switched on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tv_welcome: Option<bool>,
 }
 
 /// `POST /v1/floors` makes a floor; `PATCH /v1/floors/{id}` changes one
@@ -956,6 +961,12 @@ pub struct RoomRule {
     /// with `lights_at_sunset` in [`RoomPatch`]. `None` from a server without it.
     #[serde(default)]
     pub at_sunset: Option<bool>,
+    /// While the TV there is on, the lights stay off and whoever comes in is
+    /// welcomed on its screen. Change it with `tv_welcome` in [`RoomPatch`].
+    /// `None` in a room without a TV that can show messages, and from a server
+    /// without it.
+    #[serde(default)]
+    pub tv_welcome: Option<bool>,
 }
 
 /// A light, or a plug that may power one, a room rule could control.

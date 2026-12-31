@@ -119,6 +119,8 @@ pub enum Command {
     SetRoomRule { room: i64, rule: String, enabled: bool },
     /// Whether a room's lights also come on at sunset with someone there.
     SetLightsAtSunset { room: i64, on: bool },
+    /// Whether a room's TV, when it is on, welcomes people in place of the lights.
+    SetTvWelcome { room: i64, on: bool },
     /// Put a light in or take it out of its room's lights.
     SetLightFollows { device: i64, follows: bool },
     /// Trigger an automation immediately in Home Assistant.
@@ -508,6 +510,12 @@ impl Worker {
                         },
                         Command::SetLightsAtSunset { room, on } => match &client {
                             Some(c) => c.patch_room(room, &RoomPatch { lights_at_sunset: Some(on), ..Default::default() }).map(|_| {
+                                emit_automations(c, &emit);
+                            }),
+                            None => Err(no_server()),
+                        },
+                        Command::SetTvWelcome { room, on } => match &client {
+                            Some(c) => c.patch_room(room, &RoomPatch { tv_welcome: Some(on), ..Default::default() }).map(|_| {
                                 emit_automations(c, &emit);
                             }),
                             None => Err(no_server()),

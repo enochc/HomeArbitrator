@@ -234,7 +234,7 @@ pub async fn post_room(State(app): State<Arc<App>>, body: Result<Json<PresenceRo
     if upd.changed {
         tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, "presence: room set by hand");
         app.presence.trace.add(json!({ "e": "room", "beacon": upd.beacon, "room": upd.room, "why": "by hand" }));
-        announce(&app, upd);
+        moved(&app, upd);
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -558,7 +558,7 @@ fn room_changed(app: &Arc<App>, upd: Update) {
     tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, why = %app.presence.tracker.why(&upd.beacon), "presence: room changed");
     trace_room(app, &upd);
     recheck_later(app.clone(), upd.beacon.clone());
-    announce(app, upd);
+    moved(app, upd);
 }
 
 fn trace_room(app: &App, upd: &Update) {
@@ -575,7 +575,7 @@ fn recheck_later(app: Arc<App>, beacon: String) {
                 Some(upd) if upd.changed => {
                     tracing::info!(beacon = %upd.beacon, person = ?upd.person, room = ?upd.room, scanners = ?upd.scanners, why = %app.presence.tracker.why(&upd.beacon), "presence: room changed");
                     trace_room(&app, &upd);
-                    announce(&app, upd);
+                    moved(&app, upd);
                 }
                 _ => return,
             }
@@ -716,6 +716,13 @@ pub async fn post_off(State(app): State<Arc<App>>, body: Result<Json<PhoneAway>,
 /// room skip a change to this. "away" is someone who really left.
 pub const UNKNOWN: &str = "unknown";
 
+
+/// Someone walked into another room: [`announce`] it, and welcome them on the
+/// TV where that is on. Not for a phone that only gave its name again.
+fn moved(app: &Arc<App>, upd: Update) {
+    crate::automations::welcome::entered(app, &upd);
+    announce(app, upd);
+}
 
 /// Pass a room change on: to whoever holds a `watch` request, then to Home
 /// Assistant.

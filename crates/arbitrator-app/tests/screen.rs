@@ -430,6 +430,86 @@ fn lights_at_sunset_are_switched_in_the_room_settings() {
 }
 
 #[test]
+fn the_tv_welcome_waits_behind_advanced() {
+    let (ui, mut screen) = phone();
+    screen.automations = Some(sample::automations());
+    let home = sample::home();
+    let room = |name: &str| home.rooms.iter().find(|r| r.name == name).unwrap().id;
+    let asked = Rc::new(std::cell::RefCell::new(None));
+    ui.on_set_tv_welcome({
+        let asked = asked.clone();
+        move |room, on| *asked.borrow_mut() = Some((room as i64, on))
+    });
+    let living = room("Living Room");
+    // Part of "Lights follow people", in a room with a TV that shows messages.
+    screen.open_room_menu(&ui, living);
+    assert!(!ui.get_room_menu_welcome_known(), "the rule is off");
+    screen.automations.as_mut().unwrap().room_rules.iter_mut().for_each(|r| r.enabled = true);
+    screen.open_room_menu(&ui, room("Bedroom"));
+    assert!(!ui.get_room_menu_welcome_known(), "no TV there");
+    screen.open_room_menu(&ui, living);
+    settle();
+    assert!(ui.get_room_menu_welcome_known() && !ui.get_room_menu_welcome_on() && !ui.get_room_menu_advanced());
+
+    find(&ui, 340.0, (200..460).step_by(8), || ui.get_room_menu_advanced()).expect("no Advanced");
+    find(&ui, 343.0, (200..520).step_by(8), || asked.borrow().is_some() || !ui.get_room_menu_advanced());
+    ui.set_room_menu_advanced(true);
+    settle();
+    if asked.borrow().is_none() {
+        find(&ui, 343.0, (200..520).rev().step_by(8), || asked.borrow().is_some()).expect("no welcome switch");
+    }
+    assert_eq!(*asked.borrow(), Some((living, true)));
+
+    // Closed again in the next room.
+    screen.open_room_menu(&ui, room("Bedroom"));
+    assert!(!ui.get_room_menu_advanced());
+}
+
+#[test]
+fn a_message_is_typed_and_sent_to_the_tv() {
+    const TV: i64 = 17;
+    let (ui, mut screen) = phone();
+    let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+    ui.on_send_message({
+        let sent = sent.clone();
+        move |device, text| sent.borrow_mut().push((device as i64, text.to_string()))
+    });
+    screen.open_menu(&ui, 3);
+    assert!(!ui.get_menu_shows_messages(), "a lamp has no screen");
+    screen.open_menu(&ui, TV);
+    assert!(ui.get_menu_shows_messages() && ui.get_menu_screen_on());
+    ui.set_menu_part(DeviceMenuPart::Message);
+    settle();
+    // Nothing typed yet: nothing to send. Then the text box has the focus.
+    press(&ui, Key::Return);
+    for c in ["H", "i"] {
+        press(&ui, c);
+    }
+    press(&ui, Key::Return);
+    assert_eq!(*sent.borrow(), [(TV, "Hi".to_string())]);
+
+    // Too long for the screen, or nobody watching: it stays here.
+    ui.set_menu_message("x".repeat(501).into());
+    press(&ui, Key::Return);
+    ui.set_menu_message("Hi".into());
+    let tv = |home: &mut arbitrator_api::Home, v: &str| {
+        home.devices.iter_mut().find(|d| d.id == TV).unwrap().entities[0].state.as_mut().unwrap().value = v.into()
+    };
+    tv(screen.home.as_mut().unwrap(), "off");
+    screen.open_menu(&ui, TV);
+    settle();
+    assert!(!ui.get_menu_screen_on());
+    press(&ui, Key::Return);
+    assert_eq!(sent.borrow().len(), 1);
+
+    // Back leads to the TV's controls, and works again after that.
+    assert!(press(&ui, Key::Escape));
+    assert!(ui.get_menu_open() && ui.get_menu_part() == DeviceMenuPart::Controls);
+    assert!(press(&ui, Key::Escape));
+    assert!(!ui.get_menu_open());
+}
+
+#[test]
 fn floors_are_dragged_into_order_on_their_own_page() {
     let (ui, mut screen) = phone();
     let placed = Rc::new(std::cell::RefCell::new(Vec::new()));

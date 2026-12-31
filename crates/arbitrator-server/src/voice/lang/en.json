@@ -401,6 +401,8 @@
     "tv_is_off": "{name} is off, so nobody would see that.",
     "no_message_tv": "I don't see a TV that can show messages.",
     "which_tv": "I can show that on more than one TV: {names}. Say which one.",
+    "welcome": "Welcome, {name}",
+    "welcome_unnamed": "Welcome",
     "one_silent": "{name} isn't responding right now.",
     "some_silent": "{count} {kinds} aren't responding right now."
   }

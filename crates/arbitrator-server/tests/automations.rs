@@ -12,12 +12,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arbitrator_core::{clients, db, phones::Phone};
+use arbitrator_connectors::{Connector, ConnectorError};
+use arbitrator_core::{
+    clients,
+    db,
+    phones::Phone,
+    Action, Discovery, Outcome,
+};
 use arbitrator_server::{
     router,
     voice::{HaRest, VoiceConfig},
     App,
 };
+use async_trait::async_trait;
 use axum::{
     body::Body,
     http::{header, Request, StatusCode},
@@ -114,13 +121,17 @@ impl Ha {
 }
 
 fn setup() -> (Router, Arc<App>, Arc<Ha>, String) {
+    setup_with(vec![])
+}
+
+fn setup_with(connectors: Vec<Arc<dyn Connector>>) -> (Router, Arc<App>, Arc<Ha>, String) {
     let (ha, url) = Ha::start();
     let conn = db::open_in_memory().unwrap();
     let token = clients::add_client(&conn, "test", 0).unwrap();
     let voice = VoiceConfig { ha: Some(HaRest { url, token: "t".into() }), ..Default::default() };
     conn.execute("INSERT INTO rooms (name, source_name, house_id) VALUES ('Loft', 'Loft', 1)", []).unwrap();
     arbitrator_core::phones::save(&conn, &Phone { beacon: "1111-2222".into(), name: "Enoch".into(), custom: false }, 0).unwrap();
-    let app = App::new(conn, vec![], 30, voice).unwrap();
+    let app = App::new(conn, connectors, 30, voice).unwrap();
     (router(app.clone()), app, ha, token)
 }
 
@@ -220,7 +231,7 @@ async fn a_new_rule_never_takes_an_id_home_assistant_has() {
 async fn add_devices(app: &Arc<App>) {
     app.db(|c| {
         c.execute_batch(
-            r#"INSERT INTO sources (id, kind) VALUES ('ha', 'home_assistant');
+            r#"INSERT OR IGNORE INTO sources (id, kind) VALUES ('ha', 'home_assistant');
                INSERT INTO rooms (name, source_name, house_id) VALUES ('Den', 'Den', 1);
                INSERT INTO devices (id, name, source_name, room_id, kind, hidden, created_at) VALUES
                  (1, 'Lamp', 'Lamp', 1, 'light', 0, 0), (2, 'Fan', 'Fan', 1, 'fan', 0, 0),
@@ -272,7 +283,7 @@ async fn a_ready_made_rule_is_switched_on_and_off_per_room() {
         { "device_id": 2, "name": "Fan light", "included": true },
         { "device_id": 1, "name": "Lamp", "included": true },
         { "device_id": 3, "name": "Plug", "included": false },
-    ], "at_sunset": true }));
+    ], "at_sunset": true, "tv_welcome": null }));
 
     assert_eq!(call(&r, &token, "PUT", LIGHTS, json!({ "enabled": true })).await, StatusCode::NO_CONTENT);
     let (path, config) = ha.take(1).await.remove(0);
@@ -360,6 +371,94 @@ async fn lights_come_on_at_sunset_unless_the_room_says_no() {
     assert_eq!(ha.take(1).await[0].1, without);
     assert_eq!(call(&r, &token, "PATCH", ROOM, json!({ "lights_at_sunset": true })).await, StatusCode::OK);
     assert_eq!(ha.take(1).await[0].1, with);
+}
+
+/// Keeps what it was asked to show, and on what.
+#[derive(Default)]
+struct Tvs(Mutex<Vec<(String, String)>>);
+
+#[async_trait]
+impl Connector for Tvs {
+    fn id(&self) -> &str {
+        "ha"
+    }
+    fn kind(&self) -> &'static str {
+        "home_assistant"
+    }
+    async fn discover(&self) -> Result<Discovery, ConnectorError> {
+        Ok(Discovery { floors: vec![], areas: vec![], entities: vec![] })
+    }
+    async fn execute(&self, a: &Action) -> Result<Outcome, ConnectorError> {
+        assert_eq!(a.action, "show_message");
+        self.0.lock().unwrap().push((a.external_id.clone(), a.option.clone().unwrap()));
+        Ok(Outcome { ok: true })
+    }
+}
+
+/// With the TV on, the lights stay off and whoever comes in is welcomed on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tv_that_is_on_welcomes_people_in_place_of_the_lights() {
+    const ROOM: &str = "/v1/rooms/1";
+    let tvs = Arc::new(Tvs::default());
+    let (r, app, ha, token) = setup_with(vec![tvs.clone()]);
+    add_devices(&app).await;
+    assert_eq!(call(&r, &token, "PUT", LIGHTS, json!({ "enabled": true })).await, StatusCode::NO_CONTENT);
+    let plain = ha.take(1).await.remove(0).1;
+    app.db(|c| {
+        c.execute_batch(
+            r#"INSERT INTO devices (id, name, source_name, room_id, kind, hidden, created_at) VALUES
+                 (5, 'TV', 'TV', 1, 'media_player', 0, 0);
+               INSERT INTO entities (device_id, source_id, external_id, name, domain, actions, via, controls) VALUES
+                 (5, 'ha', 'media_player.tv', 'TV', 'media_player', '["turn_on","turn_off","show_message"]', '[]', '{}');"#,
+        )
+    })
+    .await
+    .unwrap();
+    // Offered only where there is such a TV, and off to begin with.
+    let list = automations(&r, &token).await;
+    assert_eq!((&rule_of(&list, 1)["tv_welcome"], &rule_of(&list, 2)["tv_welcome"]), (&json!(false), &Value::Null));
+
+    assert_eq!(call(&r, &token, "PATCH", ROOM, json!({ "tv_welcome": true })).await, StatusCode::OK);
+    let mut with = ha.take(1).await.remove(0).1;
+    assert_eq!(rule_of(&automations(&r, &token).await, 1)["tv_welcome"], true);
+    let turn_on_if = with["actions"][0]["choose"][0]["conditions"].as_array_mut().unwrap();
+    assert_eq!(turn_on_if.pop().unwrap(), json!({ "condition": "template", "value_template":
+        "{{ [states('media_player.tv')] | reject('in', ['off', 'standby', 'unavailable', 'unknown']) | list | length == 0 }}" }));
+    assert_eq!(with, plain, "nothing else changes: the lights still wait for the dark");
+
+    let state = |id: &'static str, value: &'static str| {
+        app.db(move |c| {
+            c.execute(
+                "INSERT OR REPLACE INTO state (entity_id, value, updated_at)
+                 SELECT id, ?2, 0 FROM entities WHERE external_id = ?1",
+                [id, value],
+            )
+        })
+    };
+    // Goes out of the room and back in; what the TV showed by then.
+    let visit = async |beacon: &str| {
+        for room in ["Den", "Loft"] {
+            assert!(call(&r, &token, "POST", "/v1/presence/room", json!({ "beacon": beacon, "room": room })).await.is_success());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        std::mem::take(&mut *tvs.0.lock().unwrap())
+    };
+    let nothing: Vec<(String, String)> = vec![];
+    state("media_player.tv", "off").await.unwrap();
+    assert_eq!(visit("1111-2222").await, nothing, "nobody would see it");
+    // Whatever the hour: nothing here says that it is dark.
+    state("media_player.tv", "playing").await.unwrap();
+    let shown = |text: &str| vec![("media_player.tv".to_string(), text.to_string())];
+    assert_eq!(visit("1111-2222").await, shown("Welcome, Enoch"));
+    assert_eq!(visit("1111-2222").await, nothing, "not again right away");
+    assert_eq!(visit("3333-4444").await, shown("Welcome"), "someone else, with no name yet");
+
+    // The rule or the setting being off means no welcome.
+    assert_eq!(call(&r, &token, "PATCH", ROOM, json!({ "tv_welcome": false })).await, StatusCode::OK);
+    assert_eq!(visit("5555-6666").await, nothing);
+    assert_eq!(call(&r, &token, "PATCH", ROOM, json!({ "tv_welcome": true })).await, StatusCode::OK);
+    assert_eq!(call(&r, &token, "PUT", LIGHTS, json!({ "enabled": false })).await, StatusCode::NO_CONTENT);
+    assert_eq!(visit("5555-6666").await, nothing);
 }
 
 /// One wait for the whole house: sent to every room where the rule is on.

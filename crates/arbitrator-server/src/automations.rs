@@ -34,6 +34,7 @@ use serde_json::{json, Map, Value};
 use crate::{bad_body, error, internal, presence, voice, App};
 
 pub mod room_rules;
+pub mod welcome;
 
 pub const MANAGED_PREFIX: &str = "arbitrator_";
 pub const LEGACY_PREFIX: &str = "homevoice_";

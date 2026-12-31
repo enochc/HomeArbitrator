@@ -955,6 +955,23 @@ mod edit_tests {
     }
 
     #[test]
+    fn the_tv_welcome_is_off_until_switched_on_and_stays_on_in_a_merge() {
+        let mut c = open_in_memory().unwrap();
+        ensure_source(&c, "ha_main", "home_assistant").unwrap();
+        apply_discovery(&mut c, "ha_main", &two_rooms(), 1).unwrap();
+        let home = load_home(&c, false).unwrap();
+        let id = |n: &str| home.rooms.iter().find(|r| r.name == n).unwrap().id;
+        let (family, living) = (id("Family Room"), id("Living Room"));
+        let on = |c: &Connection| crate::home::tv_welcome(c).unwrap().into_iter().collect::<Vec<_>>();
+        assert!(on(&c).is_empty());
+        patch_room(&mut c, living, &RoomPatch { tv_welcome: Some(true), ..Default::default() }).unwrap();
+        apply_discovery(&mut c, "ha_main", &two_rooms(), 2).unwrap();
+        assert_eq!(on(&c), [living], "a sync leaves it alone");
+        merge_rooms(&mut c, family, living, 3).unwrap();
+        assert_eq!(on(&c), [family]);
+    }
+
+    #[test]
     fn merged_rooms_stay_merged_through_sync() {
         let mut c = open_in_memory().unwrap();
         ensure_source(&c, "ha_main", "home_assistant").unwrap();

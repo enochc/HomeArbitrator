@@ -171,6 +171,13 @@ fn main() {
     screen.open_menu(&ui, 17);
     shot(&window, &ui, 1000, 760, &dir.join("controls-tv.png"));
     shot(&window, &ui, 360, 600, &dir.join("controls-tv-short-phone.png"));
+    shot(&window, &ui, 360, 780, &dir.join("controls-tv-phone.png"));
+    // "Send message".
+    ui.set_menu_part(DeviceMenuPart::Message);
+    ui.set_menu_message("Dinner is ready".into());
+    shot(&window, &ui, 360, 700, &dir.join("tv-message-phone.png"));
+    shot(&window, &ui, 320, 560, &dir.join("tv-message-narrow.png"));
+    shot(&window, &ui, 1000, 760, &dir.join("tv-message.png"));
     ui.set_menu_open(false);
     screen.room = Some(3);
     screen.render(&ui);
@@ -206,6 +213,19 @@ fn main() {
     screen.open_room_menu(&ui, 3);
     shot(&window, &ui, 1000, 640, &dir.join("room-menu.png"));
     shot(&window, &ui, 400, 820, &dir.join("room-menu-phone.png"));
+    // "Advanced", in a room with a TV and the rule on.
+    let mut greets = Screen { home: Some(sample::home()), room: Some(2), automations: Some(sample::automations()), ..Default::default() };
+    greets.automations.as_mut().unwrap().room_rules.iter_mut().filter(|r| r.room_id == 2).for_each(|r| r.enabled = true);
+    greets.render(&ui);
+    greets.open_room_menu(&ui, 2);
+    ui.set_room_menu_open(true);
+    shot(&window, &ui, 360, 780, &dir.join("room-advanced-closed-phone.png"));
+    greets.automations.as_mut().unwrap().room_rules.iter_mut().filter(|r| r.room_id == 2).for_each(|r| r.tv_welcome = Some(true));
+    greets.open_room_menu(&ui, 2);
+    ui.set_room_menu_advanced(true);
+    shot(&window, &ui, 360, 780, &dir.join("room-advanced-phone.png"));
+    shot(&window, &ui, 320, 560, &dir.join("room-advanced-narrow.png"));
+    ui.set_room_menu_open(false);
     // A house with a basement: every floor below the top offers a height.
     let mut three = sample::home();
     three.floors.insert(0, arbitrator_api::Floor { id: 3, house_id: 1, name: "Basement".into(), level: Some(-1), height_m: Some(2.43) });

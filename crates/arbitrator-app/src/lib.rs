@@ -1077,6 +1077,7 @@ impl Screen {
             ui.set_room_menu_flooring(false);
             ui.set_room_menu_edging(false);
             ui.set_room_menu_sensors(false);
+            ui.set_room_menu_advanced(false);
         }
         ui.set_room_menu_room(room as i32);
         ui.set_room_menu_name(r.name.as_str().into());
@@ -1138,6 +1139,9 @@ impl Screen {
         let at_sunset = rule.filter(|r| r.enabled).and_then(|r| r.at_sunset);
         ui.set_room_menu_sunset_known(at_sunset.is_some());
         ui.set_room_menu_sunset_on(at_sunset == Some(true));
+        let welcome = rule.filter(|r| r.enabled).and_then(|r| r.tv_welcome);
+        ui.set_room_menu_welcome_known(welcome.is_some());
+        ui.set_room_menu_welcome_on(welcome == Some(true));
         ui.set_room_menu_follow_any(rule.is_some_and(|r| !r.controls.is_empty()));
         ui.set_room_menu_lights(model(rule.into_iter().flat_map(|r| &r.lights).map(|l| RuleLightItem {
             device: l.device_id as i32,
@@ -1156,6 +1160,8 @@ impl Screen {
             ui.set_menu_edit_name(d.name.as_str().into());
             if !ui.get_menu_open() || ui.get_menu_device() != device as i32 {
                 ui.set_menu_part(DeviceMenuPart::Controls);
+                ui.set_menu_message("".into());
+                ui.set_menu_message_state(0);
             }
         }
         ui.set_menu_device(device as i32);
@@ -1173,7 +1179,7 @@ impl Screen {
         ui.set_menu_hidden(d.hidden);
         self.show_controls(ui, d);
         // Nothing to control here: straight to the settings.
-        if ui.get_menu_part() == DeviceMenuPart::Controls && ui.get_menu_controls().row_count() == 0 {
+        if ui.get_menu_part() == DeviceMenuPart::Controls && ui.get_menu_controls().row_count() == 0 && !ui.get_menu_shows_messages() {
             ui.set_menu_part(DeviceMenuPart::Settings);
         }
         ui.set_menu_routes(model(view::routes(d).into_iter().map(|r| RouteItem {
@@ -1266,7 +1272,16 @@ impl Screen {
         }
     }
 
+    /// The entity that shows messages on a device's screen.
+    fn screen_of(&self, device: i64) -> Option<String> {
+        let d = self.home.as_ref()?.devices.iter().find(|d| d.id == device)?;
+        view::message_screen(d).map(|e| e.id.clone())
+    }
+
     fn show_controls(&self, ui: &AppWindow, d: &Device) {
+        let screen = view::message_screen(d);
+        ui.set_menu_shows_messages(screen.is_some());
+        ui.set_menu_screen_on(screen.is_some_and(view::is_running));
         let mut rows = view::controls(d);
         if let Some(req) = self.asked_of(d.id) {
             rows.iter_mut().for_each(|r| r.ask(&req));
@@ -2106,6 +2121,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let worker = worker.clone();
         move |room, on| worker.send(Command::SetLightsAtSunset { room: room as i64, on })
     });
+    ui.on_set_tv_welcome({
+        let worker = worker.clone();
+        move |room, on| worker.send(Command::SetTvWelcome { room: room as i64, on })
+    });
     ui.on_set_light_follows({
         let worker = worker.clone();
         move |device, follows| worker.send(Command::SetLightFollows { device: device as i64, follows })
@@ -2173,6 +2192,22 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 },
             );
             talk.remember_color(&ui, color);
+        }
+    });
+    ui.on_send_message({
+        let (ui, screen, act) = (ui.as_weak(), screen.clone(), act.clone());
+        move |device, text| {
+            let Some(ui) = ui.upgrade() else { return };
+            let entity_id = screen.borrow().screen_of(device as i64);
+            let text = text.trim();
+            if text.is_empty() || entity_id.is_none() {
+                return;
+            }
+            ui.set_menu_message_state(1);
+            act(
+                Target::Device(device as i64),
+                ActionRequest { action: view::SHOW_MESSAGE.into(), option: Some(text.into()), entity_id, ..Default::default() },
+            );
         }
     });
     ui.on_device_control({
@@ -3317,6 +3352,14 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
                 clear_error(ui);
             }
             screen.set_acting(ui, target, busy);
+            // The message is on the TV, unless something came back.
+            if !busy && ui.get_menu_message_state() == 1 && target == Target::Device(ui.get_menu_device() as i64) {
+                let sent = ui.get_error_code().is_empty();
+                ui.set_menu_message_state(if sent { 2 } else { 0 });
+                if sent {
+                    ui.set_menu_message("".into());
+                }
+            }
         }
         Event::Home(home, asked) => {
             // The server is back, and this came by itself (live.rs).

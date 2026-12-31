@@ -164,6 +164,9 @@ pub fn patch_room(conn: &mut Connection, id: i64, p: &RoomPatch) -> Result<Room,
     if let Some(on) = p.lights_at_sunset {
         tx.execute("UPDATE rooms SET lights_at_sunset = ?2 WHERE id = ?1", params![id, on])?;
     }
+    if let Some(on) = p.tv_welcome {
+        tx.execute("UPDATE rooms SET tv_welcome = ?2 WHERE id = ?1", params![id, on])?;
+    }
     tx.commit()?;
     load_room(conn, id)?.ok_or(EditError::NotFound)
 }
@@ -249,6 +252,12 @@ pub fn merge_rooms(conn: &mut Connection, into: i64, from: i64, now: i64) -> Res
     tx.execute(
         "UPDATE rooms SET lights_at_sunset = 0
          WHERE id = ?1 AND EXISTS (SELECT 1 FROM rooms WHERE id = ?2 AND lights_at_sunset = 0)",
+        params![into, from],
+    )?;
+    // Asked for in either room, it is wanted.
+    tx.execute(
+        "UPDATE rooms SET tv_welcome = 1
+         WHERE id = ?1 AND EXISTS (SELECT 1 FROM rooms WHERE id = ?2 AND tv_welcome = 1)",
         params![into, from],
     )?;
     tx.execute("DELETE FROM rooms WHERE id = ?1", [from])?;

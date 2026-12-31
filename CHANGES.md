@@ -5,6 +5,15 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-31: A welcome on the TV, and typing it a message
+
+Server and app. Migration 0012 (`rooms.tv_welcome`). For TVs that list `show_message` (LG webOS), in the room they are in.
+
+- **Welcome on the TV:** under "Lights follow people" > Advanced in a room's settings, per room and off to begin with. With it on, a TV that is on keeps the lights from coming on (one more condition in the Home Assistant rule), and whoever comes in sees "Welcome, Sam" on it. The welcome comes at any hour; the lights keep to sunset until sunrise.
+- The server sends the welcome (`automations/welcome.rs`), since it knows who changed rooms. Everyone who comes in gets one, at most once in 10 minutes per person and room. The words are in `voice/lang/en.json`.
+- Turning the TV off with someone there doesn't turn the lights on.
+- **Send message:** in the TV's menu, opens a text box with a Send button. It needs the TV to be on. What was typed stays if it couldn't be sent.
+
 ## 2026-12-31: Music on an Echo and messages on the TV
 
 Server only. Needs one refresh after the deploy, and the two integrations in Home Assistant.

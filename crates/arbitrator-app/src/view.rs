@@ -153,6 +153,19 @@ impl Tile {
     }
 }
 
+/// Puts text on a TV's screen.
+pub const SHOW_MESSAGE: &str = "show_message";
+
+/// The part of a device that shows messages on its screen, if it has one.
+pub fn message_screen(d: &Device) -> Option<&Entity> {
+    d.entities.iter().find(|e| e.actions.iter().any(|a| a == SHOW_MESSAGE))
+}
+
+/// Whether a TV or player is on, whatever it is doing.
+pub fn is_running(e: &Entity) -> bool {
+    e.state.as_ref().is_some_and(|s| !["off", "standby", "unavailable", "unknown"].contains(&s.value.as_str()))
+}
+
 /// A room's lights as one: its main switch. Which lights those are is the
 /// server's `Room::lights`, the same ones "turn off the lights" switches.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -2076,8 +2089,9 @@ mod tests {
             controls: controls.iter().map(|c| c.to_string()).collect(),
             lights: vec![],
             at_sunset: None,
+            tv_welcome: None,
         };
-        let gone = RoomRule { rule: "lights_follow".into(), room_id: 999, enabled: true, controls: vec![], lights: vec![], at_sunset: None };
+        let gone = RoomRule { rule: "lights_follow".into(), room_id: 999, enabled: true, controls: vec![], lights: vec![], at_sunset: None, tv_welcome: None };
         let rules = [gone, rule("Kitchen", &[]), rule("Living Room", &["Lamp", "Fan light"]), rule("Bedroom", &["Bedside"])];
         let groups = room_rule_groups(&h, &rules, Some(&p));
         assert_eq!(groups.len(), 1);

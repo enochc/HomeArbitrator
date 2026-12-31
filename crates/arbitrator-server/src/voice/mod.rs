@@ -34,7 +34,7 @@
 mod house;
 pub mod lexicon;
 mod logic;
-mod media;
+pub(crate) mod media;
 mod state;
 mod weather;
 

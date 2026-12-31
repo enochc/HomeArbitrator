@@ -80,6 +80,12 @@ pub fn no_lights_at_sunset(conn: &Connection) -> Result<HashSet<i64>> {
     conn.prepare_cached("SELECT id FROM rooms WHERE lights_at_sunset = 0")?.query_map([], |r| r.get(0))?.collect()
 }
 
+/// The rooms where "Lights follow people" leaves the lights off while the TV is
+/// on, and whoever comes in is welcomed on its screen instead.
+pub fn tv_welcome(conn: &Connection) -> Result<HashSet<i64>> {
+    conn.prepare_cached("SELECT id FROM rooms WHERE tv_welcome = 1")?.query_map([], |r| r.get(0))?.collect()
+}
+
 fn load_devices(conn: &Connection, only: Option<i64>, include_hidden: bool) -> Result<Vec<Device>> {
     // Devices that still have at least one present entity, ordered by room
     // name (no room last), then device name.
