@@ -214,11 +214,20 @@ pub async fn refreshed(app: &App, before: Option<Home>) {
 }
 
 /// After a request that may have edited the home: tell if it did.
+/// Updates `Seen::shape` under the DB lock so concurrent edits stay ordered.
 pub fn edited(app: &Arc<App>) {
     let app = app.clone();
     tokio::spawn(async move {
-        if let Some(home) = whole_home(&app).await {
-            app.live.note_home(home);
+        let live_app = app.clone();
+        if let Err(e) = app
+            .db(move |c| {
+                let home = room_lights::load_home(c, true)?;
+                live_app.live.note_home(home);
+                Ok(())
+            })
+            .await
+        {
+            tracing::warn!("live: {e:#}");
         }
     });
 }

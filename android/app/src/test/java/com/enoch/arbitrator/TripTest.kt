@@ -47,4 +47,15 @@ class TripTest {
         assertEquals(Trip(), Trip.load(null, 7))
         assertEquals(Trip(), Trip.load("junk", 7))
     }
+
+    @Test
+    fun clearTravelResetsRideAndWalkingButKeepsCar() {
+        val active = Trip().started(Trip.DRIVING, min).car(true, min)
+        val cleared = active.clearTravel()
+        assertEquals(null, cleared.ride)
+        assertEquals(0L, cleared.rideEnded)
+        assertEquals(false, cleared.walking)
+        assertEquals(true, cleared.carConnected)
+        assertEquals(null, cleared.by(60 * min))
+    }
 }

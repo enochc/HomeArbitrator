@@ -560,6 +560,7 @@ export component ActionButton inherits Rectangle {
     max-width: self.min-width;
     horizontal-stretch: 0;
     border-radius: Theme.radius-sm;
+    clip: true;
     background: root.is-primary
         ? (touch.pressed ? Theme.accent.darker(16%) : touch.has-hover && root.enabled ? Theme.accent.brighter(10%) : Theme.accent)
         : root.is-danger
@@ -604,6 +605,7 @@ export component ActionButton inherits Rectangle {
             font-weight: root.is-primary || root.is-attention ? 600 : 500;
             vertical-alignment: center;
             horizontal-alignment: center;
+            overflow: elide;
         }
     }
 
@@ -727,9 +729,10 @@ export component ToggleSwitch inherits Rectangle {
     TouchArea {
         y: Math.min(0px, (parent.height - self.height) / 2);
         height: Math.max(parent.height, Theme.tap);
-        enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.flip(); }
+        clicked => {
+            if root.enabled { root.flip(); }
+        }
     }
 }
 
@@ -1855,16 +1858,17 @@ export component RoomLine inherits Rectangle {
                 accessible-label: @tr("{} lights", room.name);
                 accessible-checkable: true;
                 accessible-checked: room.light.on > 0;
-                accessible-enabled: bulb-touch.enabled;
-                accessible-action-default => { if bulb-touch.enabled { root.light-clicked(); } }
+                accessible-enabled: !room.light.gone && !room.light.busy;
+                accessible-action-default => { if !room.light.gone && !room.light.busy { root.light-clicked(); } }
                 bulb-touch := TouchArea {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     width: 48px;
                     height: root.height;
-                    enabled: !room.light.gone && !room.light.busy;
-                    mouse-cursor: self.enabled ? pointer : default;
-                    clicked => { root.light-clicked(); }
+                    mouse-cursor: !room.light.gone && !room.light.busy ? pointer : default;
+                    clicked => {
+                        if !room.light.gone && !room.light.busy { root.light-clicked(); }
+                    }
                 }
             }
         }

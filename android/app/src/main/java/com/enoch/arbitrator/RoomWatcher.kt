@@ -12,6 +12,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import java.net.HttpURLConnection
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,6 +34,7 @@ import kotlinx.coroutines.launch
  */
 class RoomWatcher(private val context: Context, private val scope: CoroutineScope) {
     private var job: Job? = null
+    private val inFlight = AtomicReference<HttpURLConnection?>(null)
     @Volatile private var moving = false
     @Volatile private var stoppedMs = 0L
     /** The room last heard from the server; null until the first answer. */
@@ -58,6 +61,7 @@ class RoomWatcher(private val context: Context, private val scope: CoroutineScop
         moving = false
         stoppedMs = 0L
         job?.cancel()
+        inFlight.getAndSet(null)?.let { runCatching { it.disconnect() } }
         if (active === this) active = null
         // The next watch starts from a fresh answer, not an old room.
         room = null
@@ -73,7 +77,13 @@ class RoomWatcher(private val context: Context, private val scope: CoroutineScop
         while (isActive && wanted()) {
             val api = PresenceApi.from(context) ?: return
             val known = room
-            val answer = runCatching { api.watchRoom(BleBeacon.id(context), known, if (moving) HOLD_S else LINGER_HOLD_S) }
+            val answer = runCatching {
+                api.watchRoom(BleBeacon.id(context), known, if (moving) HOLD_S else LINGER_HOLD_S) { conn ->
+                    inFlight.set(conn)
+                    if (!isActive) runCatching { conn.disconnect() }
+                }
+            }
+            inFlight.set(null)
             if (!isActive) return
             val now = answer.getOrElse {
                 Log.w(TAG, "room watch failed: ${it.message}")

@@ -39,15 +39,18 @@ class MainActivity : NativeActivity() {
 
     /** The link of the invite that opened the app, until the Rust side takes it. */
     @Volatile private var inviteOnStart: String? = null
+    private var activeDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         speech = Speech(this)
         secrets = SecretStore(this)
         floorMeter = FloorMeter(this)
-        listenOnStart = intent?.action == ACTION_LISTEN
         // Android starts the app with its first intent again from the recent apps.
         val again = savedInstanceState != null || (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
-        if (!again) inviteOnStart = inviteLink(intent)
+        if (!again) {
+            listenOnStart = intent?.action == ACTION_LISTEN
+            inviteOnStart = inviteLink(intent)
+        }
         super.onCreate(savedInstanceState)
         lastSsid = AppSettings.load(this).homeSsid
         startPresence()
@@ -55,12 +58,17 @@ class MainActivity : NativeActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == ACTION_LISTEN) nativeListenRequested()
-        inviteLink(intent)?.let { nativeInvite(it) }
+        if (intent.action == ACTION_LISTEN && !nativeListenRequested()) {
+            listenOnStart = true
+        }
+        inviteLink(intent)?.let { link ->
+            if (!nativeInvite(link)) inviteOnStart = link
+        }
     }
 
     override fun onStart() {
         super.onStart()
+        activeActivity = this
         RoomWatcher.setOnScreen(true)
         // Back from Android's settings, maybe with location allowed.
         HomeWatch.sync(this)
@@ -69,16 +77,28 @@ class MainActivity : NativeActivity() {
     }
 
     override fun onStop() {
-        RoomWatcher.setOnScreen(false)
-        nativeShown(false)
+        if (activeActivity === this) {
+            activeActivity = null
+            RoomWatcher.setOnScreen(false)
+            nativeShown(false)
+        }
         super.onStop()
     }
 
     override fun onDestroy() {
+        if (activeActivity === this) activeActivity = null
+        activeDialog?.dismiss()
+        activeDialog = null
         handler.removeCallbacks(askForPresence)
         floorMeter.cancel()
         speech.shutdown()
         super.onDestroy()
+    }
+
+    private fun showDialog(builder: AlertDialog.Builder) {
+        if (isFinishing || isDestroyed) return
+        activeDialog?.dismiss()
+        activeDialog = builder.show()
     }
 
     // ---------- Called from Rust ----------
@@ -162,14 +182,15 @@ class MainActivity : NativeActivity() {
         }
         val devices = HomeWatch.pairedDevices(this)
         val names = devices.map { it.second } + "No car"
-        AlertDialog.Builder(this)
-            .setTitle(if (devices.isEmpty()) "No paired devices. Is Bluetooth on?" else "Which one is your car?")
-            .setItems(names.toTypedArray()) { _, i ->
-                HomeWatch.pickCar(this, devices.getOrNull(i))
-                nativePhoneChanged()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showDialog(
+            AlertDialog.Builder(this)
+                .setTitle(if (devices.isEmpty()) "No paired devices. Is Bluetooth on?" else "Which one is your car?")
+                .setItems(names.toTypedArray()) { _, i ->
+                    HomeWatch.pickCar(this, devices.getOrNull(i))
+                    nativePhoneChanged()
+                }
+                .setNegativeButton("Cancel", null)
+        )
     }
 
     // Measuring a floor's height with the barometer (no permission needed).
@@ -234,19 +255,20 @@ class MainActivity : NativeActivity() {
         if (prefs.getString(BACKGROUND_ASKED_KEY, null) == settings.homeSsid) return
         prefs.edit().putString(BACKGROUND_ASKED_KEY, settings.homeSsid).apply()
         asking = true
-        AlertDialog.Builder(this)
-            .setTitle("Location all the time")
-            .setMessage(
-                "The room beacon checks which Wi-Fi you're on so it can pause away from home. " +
-                    "Android only shares the Wi-Fi name in the background with location set to " +
-                    "\"Allow all the time\". The Wi-Fi name stays on this phone."
-            )
-            .setPositiveButton("Continue") { _, _ ->
-                requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), REQUEST_BACKGROUND_LOCATION)
-            }
-            .setNegativeButton("Not now") { _, _ -> promptAnswered() }
-            .setOnCancelListener { promptAnswered() }
-            .show()
+        showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("Location all the time")
+                .setMessage(
+                    "The room beacon checks which Wi-Fi you're on so it can pause away from home. " +
+                        "Android only shares the Wi-Fi name in the background with location set to " +
+                        "\"Allow all the time\". The Wi-Fi name stays on this phone."
+                )
+                .setPositiveButton("Continue") { _, _ ->
+                    requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), REQUEST_BACKGROUND_LOCATION)
+                }
+                .setNegativeButton("Not now") { _, _ -> promptAnswered() }
+                .setOnCancelListener { promptAnswered() }
+        )
     }
 
     private fun homeWatchPermissions(): List<String> = buildList {
@@ -274,20 +296,21 @@ class MainActivity : NativeActivity() {
         prefs.edit().putBoolean(HOME_ASKED_KEY, true).apply()
         if (BleBeacon.hasBackgroundLocation(this)) return ask(homeWatchPermissions(), REQUEST_HOME)
         asking = true
-        AlertDialog.Builder(this)
-            .setTitle("Location all the time")
-            .setMessage(
-                "To notice when you leave home and come back, Android watches a circle around the house, also " +
-                    "while the app is closed. That needs location set to \"Allow all the time\".\n\n" +
-                    "Only \"left\" or \"came home\" and how you travelled is sent, never where you are."
-            )
-            .setPositiveButton("Continue") { _, _ ->
-                asking = false
-                if (!ask(homeWatchPermissions(), REQUEST_HOME)) askHomeInBackground()
-            }
-            .setNegativeButton("Not now") { _, _ -> promptAnswered() }
-            .setOnCancelListener { promptAnswered() }
-            .show()
+        showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("Location all the time")
+                .setMessage(
+                    "To notice when you leave home and come back, Android watches a circle around the house, also " +
+                        "while the app is closed. That needs location set to \"Allow all the time\".\n\n" +
+                        "Only \"left\" or \"came home\" and how you travelled is sent, never where you are."
+                )
+                .setPositiveButton("Continue") { _, _ ->
+                    asking = false
+                    if (!ask(homeWatchPermissions(), REQUEST_HOME)) askHomeInBackground()
+                }
+                .setNegativeButton("Not now") { _, _ -> promptAnswered() }
+                .setOnCancelListener { promptAnswered() }
+        )
         return true
     }
 
@@ -430,12 +453,14 @@ class MainActivity : NativeActivity() {
         @JvmStatic
         external fun nativeShown(shown: Boolean)
 
-        /** The widget was tapped while the app was open. */
-        @JvmStatic
-        external fun nativeListenRequested()
+        @Volatile private var activeActivity: MainActivity? = null
 
-        /** An invite's link was opened while the app was open. */
+        /** The widget was tapped while the app was open; true when handled. */
         @JvmStatic
-        external fun nativeInvite(link: String)
+        external fun nativeListenRequested(): Boolean
+
+        /** An invite's link was opened while the app was open; true when handled. */
+        @JvmStatic
+        external fun nativeInvite(link: String): Boolean
     }
 }

@@ -21,6 +21,7 @@ export component AddDevice inherits Rectangle {
     callback make-code();
     // To this phone number; on a desktop to nobody yet.
     callback invite(string);
+    callback closed();
     property <bool> asking;
 
     // A desktop has no messaging app to hand the invite to.
@@ -29,7 +30,7 @@ export component AddDevice inherits Rectangle {
             copier.select-all();
             copier.copy();
         }
-        if root.invite-state == "written" { root.asking = false; }
+        if root.invite-state == "written" || root.invite-state == "no_app" { root.asking = false; }
     }
     // Only there to be copied from.
     copier := TextInput {
@@ -56,7 +57,9 @@ export component AddDevice inherits Rectangle {
             number := LineEdit {
                 placeholder-text: @tr("Phone number");
                 init => { self.focus(); }
-                accepted => { root.invite(self.text); }
+                accepted => {
+                    if !root.busy && self.text != "" { root.invite(self.text); }
+                }
             }
             if root.invite-state == "bad_number": Text {
                 text: @tr("That doesn't look like a phone number.");
@@ -72,7 +75,14 @@ export component AddDevice inherits Rectangle {
                     enabled: !root.busy && number.text != "";
                     clicked => { root.invite(number.text); }
                 }
-                ActionButton { text: @tr("Cancel"); variant: "ghost"; clicked => { root.asking = false; } }
+                ActionButton {
+                    text: @tr("Cancel");
+                    variant: "ghost";
+                    clicked => {
+                        root.asking = false;
+                        root.closed();
+                    }
+                }
             }
         }
         if !root.asking && root.code != "": Text {

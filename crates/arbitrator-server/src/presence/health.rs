@@ -126,10 +126,11 @@ impl Scanner {
     }
 }
 
-/// Who heard one phone since `from`.
+/// Who heard one phone since `from`, and when the last report in this slot arrived.
 #[derive(Debug)]
 struct Slot {
     from: Instant,
+    last: Instant,
     /// Per scanner: the sum of its readings (dBm), and how many.
     heard: HashMap<String, (f64, u32)>,
 }
@@ -213,7 +214,8 @@ impl Health {
             st.phones.retain(|_, p| now.saturating_duration_since(p.from) < SLOT);
         }
         if st.phones.contains_key(beacon) || st.phones.len() < MAX_PHONES {
-            let slot = st.phones.entry(beacon.to_string()).or_insert_with(|| Slot { from: now, heard: HashMap::new() });
+            let slot = st.phones.entry(beacon.to_string()).or_insert_with(|| Slot { from: now, last: now, heard: HashMap::new() });
+            slot.last = now;
             if slot.heard.contains_key(room) || slot.heard.len() < MAX_SCANNERS {
                 let h = slot.heard.entry(room.to_string()).or_default();
                 h.0 += dbm;
@@ -269,6 +271,11 @@ impl Inner {
 
     /// Learn from a slot that is over, and count who was missing in it.
     fn close(&mut self, slot: Slot, now: Instant) {
+        // Ignore truncated departure slots or slots that ended long ago so
+        // leaving the house never scores absent scanners as missed.
+        if slot.last.saturating_duration_since(slot.from) < SLOT / 2 || now.saturating_duration_since(slot.from) > SLOT * 2 {
+            return;
+        }
         let mut readings: Vec<(&String, f64)> =
             slot.heard.iter().filter(|(_, (_, n))| *n >= STEADY).map(|(room, (sum, n))| (room, sum / *n as f64)).collect();
         readings.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -456,5 +463,20 @@ mod tests {
             }
         }
         assert!((3..=5).contains(&saves), "{saves} saves in 4 hours");
+    }
+
+    #[test]
+    fn truncated_departure_slot_does_not_count_as_missed() {
+        let mut h = House::new();
+        h.minutes(120, NIGHT);
+        // Phone is heard briefly for 4 seconds by View Room, then leaves for hours.
+        for _ in 0..3 {
+            h.now += Duration::from_secs(2);
+            h.health.heard_at("View Room", "1-2", -62.0, h.now);
+        }
+        h.now += Duration::from_secs(3600);
+        h.health.heard_at("View Room", "1-2", -62.0, h.now);
+        assert!(h.wrong().is_empty(), "a 4-second departure slot must not penalize silent scanners");
+        assert_eq!(h.health.inner().scanners["Bedroom"].missed, 0);
     }
 }

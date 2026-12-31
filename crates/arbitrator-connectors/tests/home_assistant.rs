@@ -708,4 +708,13 @@ async fn a_phone_that_reports_itself_gets_a_tracker_and_says_how_it_came_home() 
 
     h.remove_phone(&phone).await.unwrap();
     assert_eq!(asked().last().unwrap()["type"], "DELETE /api/config/config_entries/entry/e1");
+
+    // Re-registering under a new name must delete the old config entry first.
+    let renamed = OwnPhone { id: "1a2b-3c4d".into(), name: "Samuel".into() };
+    h.add_phone(&renamed, Some("person.sam")).await.unwrap();
+    let all = asked();
+    let del_idx = all.iter().position(|m| m["type"] == "DELETE /api/config/config_entries/entry/e1").expect("old entry deleted");
+    let reg_idx = all.iter().position(|m| m["type"] == "POST /api/mobile_app/registrations").expect("re-registered");
+    assert!(del_idx < reg_idx, "delete old config entry before registering new name");
+    assert_eq!(all[reg_idx]["body"]["device_name"], "Samuel (Arbitrator 1a2b)");
 }

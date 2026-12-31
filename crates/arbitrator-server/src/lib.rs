@@ -53,6 +53,8 @@ pub struct App {
     live: live::Live,
     /// Codes that let a new device in.
     join: join::Codes,
+    /// Sources that have finished at least one successful discovery.
+    synced_sources: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl App {
@@ -81,7 +83,12 @@ impl App {
             state_saved: Default::default(),
             live: Default::default(),
             join: Default::default(),
+            synced_sources: Default::default(),
         }))
+    }
+
+    pub(crate) fn has_synced(&self, source: &str) -> bool {
+        self.synced_sources.lock().unwrap_or_else(|p| p.into_inner()).contains(source)
     }
 
     pub fn voice_config(&self) -> &voice::VoiceConfig {
@@ -157,6 +164,7 @@ impl App {
                                 states_changed = r.states_changed,
                                 "sync done"
                             );
+                            self.synced_sources.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone());
                             r
                         }
                         Err(e) => {
@@ -537,6 +545,8 @@ async fn settle(app: &App, req: &ActionRequest, mut asked: Vec<Asked>, devices: 
     loop {
         // Listens from here on, so a change saved during the read counts.
         let saved = app.state_saved.notified();
+        tokio::pin!(saved);
+        saved.as_mut().enable();
         let ids = devices.clone();
         let found = app
             .db(move |c| ids.iter().filter_map(|id| home::load_device(c, *id).transpose()).collect::<rusqlite::Result<Vec<_>>>())

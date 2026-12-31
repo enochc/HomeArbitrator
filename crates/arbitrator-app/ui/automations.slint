@@ -756,6 +756,7 @@ export component AutomationEditorModal inherits Rectangle {
 
             ScrollView {
                 vertical-stretch: 1;
+                content-width: self.visible-width;
                 min-height: 160px;
                 preferred-height: form-col.preferred-height;
                 form-col := VerticalLayout {
@@ -848,12 +849,18 @@ export component AutomationEditorModal inherits Rectangle {
                         if root.trigger-kind-index == 6: VerticalLayout {
                             spacing: 6px;
                             ComboBox { model: root.state-target-names; current-index <=> root.trigger-state-target-index; }
-                            HorizontalLayout {
+                            FlexboxLayout {
                                 spacing: 8px;
-                                Text { text: @tr("Changes to:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
-                                LineEdit { horizontal-stretch: 1; min-width: 90px; text <=> root.trigger-state-to; placeholder-text: @tr("on / off / open"); }
-                                Text { text: @tr("For (s):"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
-                                LineEdit { width: 70px; text <=> root.trigger-for-s; placeholder-text: "0"; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text { text: @tr("Changes to:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                                    LineEdit { min-width: 110px; text <=> root.trigger-state-to; placeholder-text: @tr("on / off / open"); }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text { text: @tr("For (s):"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                                    LineEdit { width: 70px; text <=> root.trigger-for-s; placeholder-text: "0"; }
+                                }
                             }
                         }
                     }
@@ -907,12 +914,18 @@ export component AutomationEditorModal inherits Rectangle {
                             }
                         }
                         // 2: Time window
-                        if root.cond-kind-index == 2: HorizontalLayout {
+                        if root.cond-kind-index == 2: FlexboxLayout {
                             spacing: 8px;
-                            Text { text: @tr("From:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
-                            LineEdit { width: 90px; text <=> root.cond-after; placeholder-text: "18:00"; }
-                            Text { text: @tr("To:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
-                            LineEdit { width: 90px; text <=> root.cond-before; placeholder-text: "23:00"; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: @tr("From:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                                LineEdit { width: 90px; text <=> root.cond-after; placeholder-text: "18:00"; }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: @tr("To:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                                LineEdit { width: 90px; text <=> root.cond-before; placeholder-text: "23:00"; }
+                            }
                         }
                         // 3: Room empty, 4: Room occupied
                         if root.cond-kind-index == 3 || root.cond-kind-index == 4: ComboBox {
@@ -1015,13 +1028,16 @@ export component AutomationEditorModal inherits Rectangle {
                             }
                         }
 
-                        if root.action-is-delay: HorizontalLayout {
+                        if root.action-is-delay: FlexboxLayout {
                             spacing: 6px;
-                            Text { text: @tr("Seconds:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
-                            LineEdit { width: 80px; text <=> root.action-delay-s; placeholder-text: "60"; }
-                            TemplateChip { label: "30s"; clicked => { root.action-delay-s = "30"; } }
-                            TemplateChip { label: "1m"; clicked => { root.action-delay-s = "60"; } }
-                            TemplateChip { label: "10m"; clicked => { root.action-delay-s = "600"; } }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: @tr("Seconds:"); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                                LineEdit { width: 80px; text <=> root.action-delay-s; placeholder-text: "60"; }
+                            }
+                            TemplateChip { label: @tr("30s"); clicked => { root.action-delay-s = "30"; } }
+                            TemplateChip { label: @tr("1m"); clicked => { root.action-delay-s = "60"; } }
+                            TemplateChip { label: @tr("10m"); clicked => { root.action-delay-s = "600"; } }
                         }
                     }
                 }

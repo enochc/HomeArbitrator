@@ -28,6 +28,8 @@ class Speech(private val context: Context) {
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
+    @Volatile private var shutDown = false
+    @Volatile private var activeUtterance = 0L
     @Volatile private var voices: List<Pair<String, String>> = emptyList()
 
     private val audio = context.getSystemService(AudioManager::class.java)
@@ -39,15 +41,17 @@ class Speech(private val context: Context) {
 
     init {
         tts = TextToSpeech(context) { status ->
+            if (shutDown) return@TextToSpeech
             ttsReady = status == TextToSpeech.SUCCESS
             if (!ttsReady) return@TextToSpeech
-            tts?.setAudioAttributes(SPEECH)
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            val t = tts ?: return@TextToSpeech
+            t.setAudioAttributes(SPEECH)
+            t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
-                override fun onDone(utteranceId: String?) { main.post { doneSpeaking() } }
+                override fun onDone(utteranceId: String?) { main.post { doneSpeaking(utteranceId) } }
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) { main.post { doneSpeaking() } }
-                override fun onStop(utteranceId: String?, interrupted: Boolean) { main.post { doneSpeaking() } }
+                override fun onError(utteranceId: String?) { main.post { doneSpeaking(utteranceId) } }
+                override fun onStop(utteranceId: String?, interrupted: Boolean) { main.post { doneSpeaking(utteranceId) } }
             })
             voices = loadVoices()
             MainActivity.nativeVoicesReady()
@@ -55,6 +59,7 @@ class Speech(private val context: Context) {
     }
 
     fun listen() {
+        if (shutDown) return
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             MainActivity.nativeSpeech(ERROR, "no_recognizer", 0f)
             return
@@ -81,6 +86,7 @@ class Speech(private val context: Context) {
      * and music playing at the time is ducked rather than mixed in.
      */
     fun speak(text: String, voice: String, volume: Int) {
+        if (shutDown) return
         val t = tts ?: return
         if (!ttsReady || text.isBlank()) return
         val v = if (voice.isEmpty()) null else runCatching { t.voices }.getOrNull()?.firstOrNull { it.name == voice }
@@ -92,8 +98,11 @@ class Speech(private val context: Context) {
             if (restoreVolume == null) restoreVolume = now
             runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0) }
         }
+        val id = (++activeUtterance).toString()
         audio.requestAudioFocus(focus)
-        t.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), "reply")
+        if (t.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), id) != TextToSpeech.SUCCESS) {
+            doneSpeaking(id)
+        }
     }
 
     fun stopSpeaking() {
@@ -104,13 +113,18 @@ class Speech(private val context: Context) {
     fun voiceList(): List<Pair<String, String>> = voices
 
     fun shutdown() {
+        shutDown = true
+        ttsReady = false
         main.removeCallbacksAndMessages(null)
-        doneSpeaking()
+        doneSpeaking(null)
         recognizer?.destroy()
+        recognizer = null
         tts?.shutdown()
+        tts = null
     }
 
-    private fun doneSpeaking() {
+    private fun doneSpeaking(utteranceId: String?) {
+        if (utteranceId != null && utteranceId != activeUtterance.toString()) return
         audio.abandonAudioFocusRequest(focus)
         restoreVolume?.let { runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, it, 0) } }
         restoreVolume = null

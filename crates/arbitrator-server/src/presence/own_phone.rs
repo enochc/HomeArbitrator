@@ -26,12 +26,13 @@ use axum::{
 use super::{
     announce,
     household::{find, refused, source},
+    tracker,
 };
 use crate::{bad_body, error, App};
 
 fn phone(app: &App, beacon: &str) -> Option<OwnPhone> {
     let name = app.presence.tracker.name_of(beacon)?;
-    Some(OwnPhone { id: beacon.trim().to_lowercase(), name })
+    Some(OwnPhone { id: tracker::norm_beacon(beacon), name })
 }
 
 async fn add(h: &dyn Household, phone: &OwnPhone) -> Result<(), ConnectorError> {
@@ -50,11 +51,14 @@ pub async fn put_watch(State(app): State<Arc<App>>, body: Result<Json<HomeWatch>
     let household = source(&app).and_then(|c| c.household());
     let phone = phone(&app, &req.beacon);
     if !req.on {
-        if let (Some(h), Some(phone)) = (household, phone) {
-            if let Err(e) = h.remove_phone(&phone).await {
+        let id = tracker::norm_beacon(&req.beacon);
+        if let (Some(h), false) = (household, id.is_empty()) {
+            let name = phone.map(|p| p.name).unwrap_or_default();
+            let own = OwnPhone { id, name };
+            if let Err(e) = h.remove_phone(&own).await {
                 return refused(e);
             }
-            tracing::info!(person = %phone.name, "presence: phone no longer says when it leaves home");
+            tracing::info!(person = %own.name, beacon = %own.id, "presence: phone no longer says when it leaves home");
         }
         return StatusCode::NO_CONTENT.into_response();
     }

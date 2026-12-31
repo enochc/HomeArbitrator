@@ -229,6 +229,7 @@ component Phones inherits VerticalLayout {
     callback here(string, string);
     callback forget(string);
     callback rename(string, string);
+    callback typed();
     spacing: 8px;
     for p in root.people: PersonCard {
         person: p;
@@ -237,6 +238,7 @@ component Phones inherits VerticalLayout {
         here(beacon, room) => { root.here(beacon, room); }
         forget(beacon) => { root.forget(beacon); }
         rename(beacon, name) => { root.rename(beacon, name); }
+        typed => { root.typed(); }
     }
 }
 
@@ -307,6 +309,7 @@ export component TrackingPage inherits ScrollView {
     callback here(string, string);
     callback forget(string);
     callback rename(string, string);
+    callback typed();
 
     property <string> scanners-note: root.scanners.length == 0 ? @tr("None has reported yet") : @tr("{} of {} heard a phone lately", root.active-scanners-count, root.scanners.length);
     property <string> phones-note: @tr("{n} phone, with every scanner's reading" | "{n} phones, with every scanner's reading" % root.people.length);
@@ -360,12 +363,14 @@ export component TrackingPage inherits ScrollView {
                         text: root.choosing ? @tr("Rooms to show here. Forget a room's marks after moving its scanner.")
                             : root.mark-state == "listening" ? @tr("Listening in {}. Stay there for 15 seconds.", root.mark-room)
                             : root.mark-state == "saved" ? @tr("{} saved, with the last 10 minutes of readings.", root.mark-room)
+                            : root.mark-state == "logged" ? @tr("Logged {}. Set your name in Settings to save marks.", root.mark-room)
                             : root.mark-state == "unheard" ? @tr("{} not saved: the scanners hardly heard your phone. Tap it again.", root.mark-room)
                             : !root.mark-ready ? @tr("To save a room, set your name in Settings and have a scanner hear your phone.")
                             : @tr("Tap a room as you walk into it, then stay for 15 seconds.");
                         color: root.choosing ? Theme.text
                             : root.mark-state == "listening" ? Theme.accent
                             : root.mark-state == "saved" ? Theme.ok
+                            : root.mark-state == "logged" ? Theme.accent
                             : root.mark-state == "unheard" ? Theme.active
                             : Theme.text;
                         font-size: 13px;
@@ -509,6 +514,7 @@ export component TrackingPage inherits ScrollView {
                     here(beacon, room) => { root.here(beacon, room); }
                     forget(beacon) => { root.forget(beacon); }
                     rename(beacon, name) => { root.rename(beacon, name); }
+                    typed => { root.typed(); }
                 }
             }
             ListRow {
@@ -553,6 +559,7 @@ export component TrackingPage inherits ScrollView {
                                 here(beacon, room) => { root.here(beacon, room); }
                                 forget(beacon) => { root.forget(beacon); }
                                 rename(beacon, name) => { root.rename(beacon, name); }
+                                typed => { root.typed(); }
                             }
                         }
                     }

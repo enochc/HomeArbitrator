@@ -547,10 +547,17 @@ impl Worker {
     }
 
     /// Whether anyone can see the app. Nothing is asked while nobody can.
+    /// Pass `follow = false` when `Command::CatchUp` will start following right after.
     pub fn set_on_screen(&self, on: bool) {
+        self.set_on_screen_follow(on, true);
+    }
+
+    pub fn set_on_screen_follow(&self, on: bool, follow: bool) {
         if on {
             self.actions.live.show();
-            self.send(Command::Follow);
+            if follow {
+                self.send(Command::Follow);
+            }
         } else {
             self.actions.live.hide();
         }

@@ -617,7 +617,7 @@ async fn moving_a_device_is_written_back_to_its_source() {
     );
     // The new room is linked, so the next move doesn't create it again.
     let linked: (String, String) = app
-        .db(move |c| Ok(c.query_row("SELECT source_id, external_id FROM rooms WHERE id = ?1", [den], |r| Ok((r.get(0)?, r.get(1)?)))?))
+        .db(move |c| c.query_row("SELECT source_id, external_id FROM rooms WHERE id = ?1", [den], |r| Ok((r.get(0)?, r.get(1)?))))
         .await
         .unwrap();
     assert_eq!(linked, ("fake".to_string(), "new_room".to_string()));

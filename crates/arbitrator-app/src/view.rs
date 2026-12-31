@@ -468,17 +468,21 @@ pub fn floor_rows(home: &Home, house: i64) -> Vec<FloorRow> {
         .collect()
 }
 
+/// Returned by [`parse_height`] when text is not a valid floor height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadHeight;
+
 /// A floor height as typed: metres, with a comma or a point, an optional
 /// "m". `Ok(None)` for an empty box (forget the height); `Err` for anything
 /// that isn't a sensible height.
-pub fn parse_height(text: &str) -> Result<Option<f64>, ()> {
+pub fn parse_height(text: &str) -> Result<Option<f64>, BadHeight> {
     let t = text.trim().trim_end_matches('m').trim().replace(',', ".");
     if t.is_empty() {
         return Ok(None);
     }
     match t.parse::<f64>() {
         Ok(h) if arbitrator_api::FLOOR_HEIGHT_M.contains(&h) => Ok(Some(h)),
-        _ => Err(()),
+        _ => Err(BadHeight),
     }
 }
 

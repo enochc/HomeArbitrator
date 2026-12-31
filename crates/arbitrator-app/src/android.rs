@@ -59,6 +59,14 @@ fn android_main(app: AndroidApp) {
             let mut slot = APP.lock().unwrap_or_else(|p| p.into_inner());
             if slot.as_ref().is_some_and(|(run, _)| *run == self.0) {
                 *slot = None;
+                drop(slot);
+                *SPEECH.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                *LISTEN.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                *INVITE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                *ROOM.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                *PHONE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                *SHOWN.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                *LEFT.lock().unwrap_or_else(|p| p.into_inner()) = None;
             }
         }
     }
@@ -114,7 +122,7 @@ fn with_activity<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut jni::sys::JavaVM) }.ok()?;
     let mut env = vm.attach_current_thread().ok()?;
     let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
-    let out = f(&mut env, &activity);
+    let out = env.with_local_frame(16, |env| f(env, &activity));
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_describe();
         let _ = env.exception_clear();
@@ -176,8 +184,11 @@ pub fn voices() -> Vec<(String, String)> {
         let n = env.get_array_length(&arr)?;
         let mut out = Vec::new();
         for i in 0..n {
-            let item = env.get_object_array_element(&arr, i)?;
-            if let Some(line) = get_string(env, item)? {
+            let line = env.with_local_frame(4, |env| {
+                let item = env.get_object_array_element(&arr, i)?;
+                get_string(env, item)
+            })?;
+            if let Some(line) = line {
                 if let Some((id, label)) = line.split_once('\t') {
                     out.push((id.to_string(), label.to_string()));
                 }
@@ -403,19 +414,27 @@ pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeShown<'l>(_e
     }
 }
 
-/// The widget was tapped while the app was already open.
+/// The widget was tapped while the app was already open. Returns true if a
+/// live sink handled it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeListenRequested<'l>(_env: JNIEnv<'l>, _class: JObject<'l>) {
+pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeListenRequested<'l>(_env: JNIEnv<'l>, _class: JObject<'l>) -> jboolean {
     if let Some(f) = LISTEN.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
         f();
+        1
+    } else {
+        0
     }
 }
 
-/// An invite's link was opened while the app was already open.
+/// An invite's link was opened while the app was already open. Returns true if
+/// a live sink handled it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeInvite<'l>(mut env: JNIEnv<'l>, _class: JObject<'l>, link: JString<'l>) {
-    let Ok(link) = env.get_string(&link).map(String::from) else { return };
+pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeInvite<'l>(mut env: JNIEnv<'l>, _class: JObject<'l>, link: JString<'l>) -> jboolean {
+    let Ok(link) = env.get_string(&link).map(String::from) else { return 0 };
     if let Some(f) = INVITE.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
         f(link);
+        1
+    } else {
+        0
     }
 }

@@ -753,6 +753,10 @@ impl Screen {
         ui.set_auto_editor_error("".into());
         ui.set_auto_draft_name(spec.name.as_str().into());
         ui.set_auto_draft_description(spec.description.as_str().into());
+        ui.set_auto_trigger_person_index(0);
+        ui.set_auto_trigger_room_index(0);
+        ui.set_auto_trigger_ha_person_index(0);
+        ui.set_auto_trigger_state_target_index(0);
         ui.set_auto_trigger_time("20:00".into());
         ui.set_auto_trigger_sun_index(0);
         ui.set_auto_trigger_offset_min("0".into());
@@ -825,16 +829,27 @@ impl Screen {
             return Err("Enter a name for this automation.".into());
         }
         let description = ui.get_auto_draft_description().trim().to_string();
-        let for_s: u32 = ui.get_auto_trigger_for_s().trim().parse().unwrap_or(0);
+        let for_raw = ui.get_auto_trigger_for_s().trim().to_string();
+        let for_s: u32 = if for_raw.is_empty() {
+            0
+        } else {
+            for_raw.parse().map_err(|_| "Enter a valid number of seconds for Hold for.".to_string())?
+        };
         let trigger = match ui.get_auto_trigger_kind_index() {
             0 => {
                 let person = self.draft.presence_people.get(ui.get_auto_trigger_person_index().max(0) as usize).cloned().unwrap_or_default();
                 let room = self.draft.room_names.get(ui.get_auto_trigger_room_index().max(0) as usize).cloned().unwrap_or_default();
+                if room.is_empty() {
+                    return Err("Pick a room for the trigger.".into());
+                }
                 AutomationTrigger::RoomEnter { person, room, for_s }
             }
             1 => {
                 let person = self.draft.presence_people.get(ui.get_auto_trigger_person_index().max(0) as usize).cloned().unwrap_or_default();
                 let room = self.draft.room_names.get(ui.get_auto_trigger_room_index().max(0) as usize).cloned().unwrap_or_default();
+                if room.is_empty() {
+                    return Err("Pick a room for the trigger.".into());
+                }
                 AutomationTrigger::RoomLeave { person, room, for_s }
             }
             2 => {
@@ -856,18 +871,30 @@ impl Screen {
                 AutomationTrigger::ZoneLeave { person_entity, for_s }
             }
             4 => AutomationTrigger::Time { at: ui.get_auto_trigger_time().trim().to_string() },
-            5 => AutomationTrigger::Sun {
-                event: if ui.get_auto_trigger_sun_index() == 1 { "sunrise".into() } else { "sunset".into() },
-                offset_min: ui.get_auto_trigger_offset_min().trim().parse().unwrap_or(0),
-            },
+            5 => {
+                let offset_raw = ui.get_auto_trigger_offset_min().trim().to_string();
+                let offset_min: i32 = if offset_raw.is_empty() {
+                    0
+                } else {
+                    offset_raw.parse().map_err(|_| "Enter a valid offset in minutes.".to_string())?
+                };
+                AutomationTrigger::Sun {
+                    event: if ui.get_auto_trigger_sun_index() == 1 { "sunrise".into() } else { "sunset".into() },
+                    offset_min,
+                }
+            }
             _ => {
                 let Some(t) = self.draft.state_targets.get(ui.get_auto_trigger_state_target_index().max(0) as usize) else {
                     return Err("Pick a device for the trigger.".into());
                 };
+                let to = ui.get_auto_trigger_state_to().trim().to_string();
+                if to.is_empty() {
+                    return Err("Enter the device state that triggers this rule.".into());
+                }
                 AutomationTrigger::DeviceState {
                     device_id: t.device_id,
                     entity_id: t.entity_id.clone(),
-                    to: ui.get_auto_trigger_state_to().trim().to_string(),
+                    to,
                     for_s,
                 }
             }
@@ -1123,9 +1150,11 @@ impl Screen {
             ui.set_menu_open(false);
             return;
         };
-        if !ui.get_menu_open() || ui.get_menu_device() != device as i32 {
+        if !ui.get_menu_open() || ui.get_menu_device() != device as i32 || ui.get_menu_name() != d.name.as_str() {
             ui.set_menu_edit_name(d.name.as_str().into());
-            ui.set_menu_part(DeviceMenuPart::Controls);
+            if !ui.get_menu_open() || ui.get_menu_device() != device as i32 {
+                ui.set_menu_part(DeviceMenuPart::Controls);
+            }
         }
         ui.set_menu_device(device as i32);
         ui.set_menu_name(d.name.as_str().into());
@@ -1233,13 +1262,23 @@ impl Screen {
         }
     }
 
-    /// Draw one room's main light switch again, in the room and in the list.
+    /// Draw one room's main light switch and active device count again, in
+    /// the room and in the list.
     fn show_room_light(&self, ui: &AppWindow, room: i64) {
         let light = self.room_light_item(room);
+        let active = self.home.as_ref().map(|h| {
+            let house = view::current_house(h, self.house);
+            view::floors(h, house)
+                .into_iter()
+                .flat_map(|f| f.rooms)
+                .find(|r| r.id == room)
+                .map(|r| r.active as i32)
+        });
         for floor in ui.get_floors().iter() {
             if let Some((i, row)) = floor.rooms.iter().enumerate().find(|(_, r)| r.id as i64 == room) {
-                if row.light != light {
-                    floor.rooms.set_row_data(i, RoomItem { light: light.clone(), ..row });
+                let next_active = active.flatten().unwrap_or(row.active);
+                if row.light != light || row.active != next_active {
+                    floor.rooms.set_row_data(i, RoomItem { light: light.clone(), active: next_active, ..row });
                 }
             }
         }
@@ -1253,7 +1292,11 @@ impl Screen {
         let room = match target {
             Target::Device(device) => {
                 self.show_device(ui, device);
-                self.room_of_light(device)
+                self.home
+                    .as_ref()
+                    .and_then(|h| h.devices.iter().find(|d| d.id == device))
+                    .map(view::group)
+                    .or_else(|| self.room_of_light(device))
             }
             Target::Room(room) => {
                 let lights = self.home.iter().flat_map(|h| &h.rooms).filter(|r| r.id == room).flat_map(|r| &r.lights);
@@ -1636,9 +1679,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         Some(l) => {
             worker.send(Command::SetLogin(l));
             // The app was closed halfway through its first launch.
-            let left = Some(talk.prefs.borrow()).filter(|p| p.setup_unfinished).map(|p| setup::after_login(&p, ON_PHONE));
+            let left = Some(talk.prefs.borrow()).filter(|p| p.setup_unfinished).and_then(|p| setup::after_login(&p, ON_PHONE));
             if let Some(step) = left {
-                setup::show(&ui, step.unwrap_or(SetupStep::Name));
+                setup::show(&ui, step);
                 worker.send(Command::LoadAutomations);
             }
         }
@@ -2202,7 +2245,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     .into());
                     worker.send(Command::SetFloorHeight { floor: floor as i64, height });
                 }
-                Err(()) => ui.set_height_note("Type the height in metres, between 1 and 10.".into()),
+                Err(view::BadHeight) => ui.set_height_note("Type the height in metres, between 1 and 10.".into()),
             }
         }
     });
@@ -2472,7 +2515,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
     ui.on_joined({
-        let (ui, worker, trying) = (ui.as_weak(), worker.clone(), trying.clone());
+        let (ui, worker, trying, screen) = (ui.as_weak(), worker.clone(), trying.clone(), screen.clone());
         move |url, token| {
             let Some(ui) = ui.upgrade() else { return };
             if !ui.get_setup() {
@@ -2480,7 +2523,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 return;
             }
             // The code is used up, so this is kept at once.
+            ui.set_server_url(url.clone());
             ui.set_token(token.clone());
+            {
+                let mut s = screen.borrow_mut();
+                s.presence_fresh = false;
+                s.new_visit();
+            }
             let login = Login { url: url.to_string(), token: token.to_string() };
             *trying.borrow_mut() = Some(login.clone());
             worker.send(Command::SetLogin(login));
@@ -2697,12 +2746,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 // Nothing refreshes by itself while nobody can see it.
                 ui.set_on_screen(away.is_some());
                 ui.invoke_live_changed();
+                let returning_long = away.is_some_and(|d| d >= NEW_VISIT_AFTER);
                 WORKER.with(|w| {
                     if let Some(w) = w.borrow().as_ref() {
-                        w.set_on_screen(away.is_some());
+                        // CatchUp will start following right after, avoiding a duplicate long-poll.
+                        w.set_on_screen_follow(away.is_some(), !returning_long);
                     }
                 });
-                if away.is_some_and(|d| d >= NEW_VISIT_AFTER) {
+                if returning_long {
                     ui.invoke_came_back();
                 }
             });
@@ -2779,14 +2830,10 @@ impl Talk {
         ui.set_exchanges(ModelRc::from(self.exchanges.clone()));
     }
 
-    /// Remember whether the first launch has steps left, with everything else.
+    /// Remember whether the first launch has steps left, with everything else
+    /// in a single atomic save so stale defaults never trigger Android prompts.
     fn set_setup_unfinished(&self, ui: &AppWindow, unfinished: bool) {
-        let changed = std::mem::replace(&mut self.prefs.borrow_mut().setup_unfinished, unfinished) != unfinished;
-        if changed {
-            let saved = self.prefs.borrow().save();
-            show_save_error(ui, saved);
-        }
-        self.save_prefs(ui);
+        self.save_prefs_with(ui, Some(unfinished));
     }
 
     fn show_voices(&self, ui: &AppWindow) {
@@ -2799,24 +2846,37 @@ impl Talk {
     }
 
     fn save_prefs(&self, ui: &AppWindow) {
+        self.save_prefs_with(ui, None);
+    }
+
+    fn save_prefs_with(&self, ui: &AppWindow, setup_unfinished: Option<bool>) {
+        let prev = self.prefs.borrow();
+        // Before TTS finishes loading on Android, keep the saved voice ID
+        // instead of clearing it to "System default".
+        let voice = if self.voices.borrow().is_empty() {
+            prev.voice.clone()
+        } else {
+            usize::try_from(ui.get_voice_index() - 1)
+                .ok()
+                .and_then(|i| self.voices.borrow().get(i).cloned())
+                .map(|v| v.id.clone())
+                .unwrap_or_default()
+        };
         let next = Prefs {
             person_name: ui.get_person_name().trim().to_string(),
             speak_replies: ui.get_speak_replies(),
             listen_on_open: ui.get_listen_on_open(),
             reply_volume: ui.get_reply_volume().round().clamp(0.0, 100.0) as u8,
-            voice: usize::try_from(ui.get_voice_index() - 1)
-                .ok()
-                .and_then(|i| self.voices.borrow().get(i).cloned())
-                .map(|v| v.id.clone())
-                .unwrap_or_default(),
+            voice,
             ble_beacon: ui.get_ble_beacon(),
             ble_fast: ui.get_ble_fast(),
             room_alerts: ui.get_room_alerts(),
             home_watch: ui.get_home_watch(),
             home_ssid: ui.get_home_ssid().trim().to_string(),
-            tracking_hidden: self.prefs.borrow().tracking_hidden.clone(),
-            setup_unfinished: self.prefs.borrow().setup_unfinished,
+            tracking_hidden: prev.tracking_hidden.clone(),
+            setup_unfinished: setup_unfinished.unwrap_or(prev.setup_unfinished),
         };
+        drop(prev);
         let mut p = self.prefs.borrow_mut();
         if *p == next {
             return;
@@ -3042,7 +3102,8 @@ fn wire_measure(ui: &AppWindow, worker: &Rc<Worker>) {
             };
             let h = (climb.abs() as f64 * 100.0).round() / 100.0;
             if !arbitrator_api::FLOOR_HEIGHT_M.contains(&h) || floor == 0 {
-                w.set_height_note(format!("Measured {h:.2} m, too little for a flight of stairs. Not saved.").into());
+                let why = if h < *arbitrator_api::FLOOR_HEIGHT_M.start() { "too little" } else { "too tall" };
+                w.set_height_note(format!("Measured {h:.2} m, {why} for a flight of stairs. Not saved.").into());
                 return;
             }
             w.set_height_edit(view::height_text(h).into());
@@ -3272,6 +3333,9 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             // The login was taken back halfway through setup.
             if ui.get_setup() && code == "unauthorized" {
                 ui.set_setup_step(SetupStep::Connect);
+            }
+            if ui.get_auto_editor_open() {
+                ui.set_auto_editor_error(format!("Couldn't save automation ({code}).").into());
             }
             ui.set_error_detail(detail.into());
             ui.set_error_code(code.into());

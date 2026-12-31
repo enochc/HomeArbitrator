@@ -162,7 +162,7 @@ async fn write(app: Arc<App>, mut rx: mpsc::Receiver<Push>) {
                     tracing::info!(%source, "push subscription live");
                     let (a, s) = (app.clone(), source.clone());
                     tokio::spawn(async move { crate::presence::household::catch_up(&a, &s).await });
-                    if !seen.insert(source) {
+                    if !seen.insert(source.clone()) || !app.has_synced(&source) {
                         let app = app.clone();
                         tokio::spawn(async move {
                             if app.refresh().await.is_none() {

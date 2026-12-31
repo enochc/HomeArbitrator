@@ -250,6 +250,10 @@ class BleBeaconService : Service() {
 
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            if (destroyed || !starting) {
+                runCatching { getSystemService(BluetoothManager::class.java)?.adapter?.bluetoothLeAdvertiser?.stopAdvertising(this) }
+                return
+            }
             advertising = true
             starting = false
             BleBeacon.broadcasting(this@BleBeaconService)
@@ -262,6 +266,7 @@ class BleBeaconService : Service() {
         }
 
         override fun onStartFailure(errorCode: Int) {
+            if (destroyed || !starting) return
             starting = false
             if (errorCode == AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) {
                 advertising = true
@@ -293,7 +298,8 @@ class BleBeaconService : Service() {
             this,
             btReceiver,
             IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply { addAction(LocationManager.PROVIDERS_CHANGED_ACTION) },
-            ContextCompat.RECEIVER_NOT_EXPORTED,
+            // ACTION_STATE_CHANGED is sent by com.android.bluetooth (UID 1002), not system_server.
+            ContextCompat.RECEIVER_EXPORTED,
         )
         btReceiverRegistered = true
         main.postDelayed(settle, SETTLED_AFTER_MS)
@@ -490,8 +496,8 @@ class BleBeaconService : Service() {
                 return
             }
         }
-        // Back after having been away. Only a network named in Settings says it is home.
-        if (!wasOnHomeWifi && wantedSsids.isNotEmpty()) HomeWatch.moved(this, true)
+        // Back on a configured home network; HomeWatch.moved deduplicates HOME == true.
+        if (wantedSsids.isNotEmpty()) HomeWatch.moved(this, true)
         // Back on home Wi-Fi: cancel any pending away notification.
         wasOnHomeWifi = true
         awayJob?.cancel()

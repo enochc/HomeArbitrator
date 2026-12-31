@@ -867,13 +867,12 @@ async fn list(State(app): State<Arc<App>>) -> Response {
         .collect();
     let (db_states, dev_ids) = db_auto_states(&home);
 
+    type HaSnapshot = (Vec<HaAutoState>, Vec<HaPerson>, HashMap<String, String>);
     let a = app.clone();
-    let ha_fetch = tokio::task::spawn_blocking(move || -> (Vec<HaAutoState>, Vec<HaPerson>, HashMap<String, String>) {
-        if a.voice.config().ha.is_none() {
-            return (Vec::new(), Vec::new(), HashMap::new());
-        }
+    let ha_fetch = tokio::task::spawn_blocking(move || -> Option<HaSnapshot> {
+        a.voice.config().ha.as_ref()?;
         let Ok((autos, people)) = ha_states(&a) else {
-            return (Vec::new(), Vec::new(), HashMap::new());
+            return None;
         };
         let mut legacy_descs = HashMap::new();
         for auto in &autos {
@@ -885,16 +884,19 @@ async fn list(State(app): State<Arc<App>>) -> Response {
                 }
             }
         }
-        (autos, people, legacy_descs)
+        Some((autos, people, legacy_descs))
     })
     .await;
 
-    let (ha_states, ha_people, legacy_descs) = match ha_fetch {
+    let ha_result = match ha_fetch {
         Ok(x) => x,
         Err(e) => return internal(e),
     };
-    let asked_ha = !ha_states.is_empty();
-    let live = if asked_ha { ha_states } else { db_states };
+    let asked_ha = ha_result.is_some();
+    let (live, ha_people, legacy_descs) = match ha_result {
+        Some(x) => x,
+        None => (db_states, Vec::new(), HashMap::new()),
+    };
 
     let mut by_config_id: HashMap<String, &HaAutoState> = HashMap::new();
     for s in &live {

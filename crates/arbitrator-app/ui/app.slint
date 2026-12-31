@@ -276,13 +276,17 @@ component ServerFields inherits VerticalLayout {
     url-edit := LineEdit {
         text: root.url;
         placeholder-text: "https://<meathandler-host>:<port>";
-        accepted => { root.save(url-edit.text, token-edit.text); }
+        accepted => {
+            if !root.busy { root.save(url-edit.text, token-edit.text); }
+        }
     }
     token-edit := LineEdit {
         text: root.token;
-        input-type: password;
+        input-type: self.text.character-count > 12 ? InputType.password : InputType.text;
         placeholder-text: @tr("Code or token");
-        accepted => { root.save(url-edit.text, token-edit.text); }
+        accepted => {
+            if !root.busy { root.save(url-edit.text, token-edit.text); }
+        }
     }
     HorizontalLayout {
         spacing: 8px;
@@ -398,7 +402,7 @@ component Settings inherits ScrollView {
     // Shown for a new device to type; empty before one is asked for.
     in property <string> add-code;
     callback make-code();
-    in property <string> invite-state;
+    in-out property <string> invite-state;
     in property <string> invite-text;
     callback invite(string);
     // How many questions came back after a reset; -1 before one.
@@ -743,6 +747,10 @@ component Settings inherits ScrollView {
                     invite(number) => {
                         root.typed();
                         root.invite(number);
+                    }
+                    closed => {
+                        root.typed();
+                        if root.invite-state == "bad_number" { root.invite-state = ""; }
                     }
                 }
             }
@@ -1359,6 +1367,7 @@ export component AppWindow inherits Window {
         if root.page != Page.floors { root.close-height(); }
     }
     changed layers => { keys.focus(); }
+    changed setup-step => { keys.focus(); }
     // The name's text box takes the focus when it opens.
     changed room-menu-renaming => { if !root.room-menu-renaming { keys.focus(); } }
     forward-focus: keys;
@@ -1397,12 +1406,6 @@ export component AppWindow inherits Window {
             padding-bottom: root.inset-bottom;
             padding-left: root.inset-left;
             padding-right: root.inset-right;
-
-            if error-code != "" && !(root.setup && root.login-refused): ErrorBanner {
-                code: root.error-code;
-                detail: root.error-detail;
-                dismiss => { root.dismiss-error(); }
-            }
 
             // The responsive branches sit in a plain Rectangle with explicit
             // minimums, so the window's layout never depends on its own width.
@@ -1501,7 +1504,10 @@ export component AppWindow inherits Window {
                             if root.person-name == "" && root.people.length > 0: AskLine {
                                 text: @tr("Want this to open on the room you're in? Add your name.");
                                 action: @tr("Settings");
-                                clicked => { root.open-page(Page.settings); }
+                                clicked => {
+                                    root.open-page(Page.settings);
+                                    root.back-to = Page.home;
+                                }
                             }
                         }
                     }
@@ -1752,7 +1758,7 @@ export component AppWindow inherits Window {
                             save(u, t) => { root.save-settings(u, t); }
                             add-code: root.add-code;
                             make-code => { root.make-code(); }
-                            invite-state: root.invite-state;
+                            invite-state <=> root.invite-state;
                             invite-text: root.invite-text;
                             invite(number) => { root.invite(number); }
                             server-trouble: root.error-code == "no_server" || root.error-code == "unauthorized" || root.error-code == "bad_code" || root.error-code == "network";
@@ -1835,6 +1841,7 @@ export component AppWindow inherits Window {
                             here(beacon, room) => { root.set-presence-room(beacon, room); }
                             forget(beacon) => { root.forget-person(beacon); }
                             rename(beacon, name) => { root.rename-person(beacon, name); }
+                            typed => { keys.focus(); }
                         }
                     }
                 }
@@ -1886,7 +1893,11 @@ export component AppWindow inherits Window {
                         placeholder-text: @tr("Name (empty uses the source's name)");
                         min-width: 100px;
                         horizontal-stretch: 1;
-                        accepted => { root.rename(root.menu-device, self.text); }
+                        accepted => {
+                            if !root.busy && root.menu-edit-name != root.menu-name {
+                                root.rename(root.menu-device, self.text);
+                            }
+                        }
                     }
                     ActionButton {
                         text: @tr("Rename");
@@ -2294,7 +2305,11 @@ export component AppWindow inherits Window {
                         placeholder-text: @tr("New floor");
                         min-width: 100px;
                         horizontal-stretch: 1;
-                        accepted => { root.add-floor(root.room-menu-room, self.text); }
+                        accepted => {
+                            if !root.busy && root.room-menu-new-floor != "" {
+                                root.add-floor(root.room-menu-room, self.text);
+                            }
+                        }
                     }
                     ActionButton {
                         text: @tr("Add here");
@@ -2444,6 +2459,16 @@ export component AppWindow inherits Window {
                 accept => { root.accept-invite(); }
                 decline => { root.invite-open = false; }
             }
+        }
+
+        // Kept above every dialog and modal so server errors are always visible and dismissible.
+        if error-code != "" && !(root.setup && root.login-refused): ErrorBanner {
+            x: root.inset-left;
+            y: root.inset-top;
+            width: parent.width - root.inset-left - root.inset-right;
+            code: root.error-code;
+            detail: root.error-detail;
+            dismiss => { root.dismiss-error(); }
         }
     }
 }

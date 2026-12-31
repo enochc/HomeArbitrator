@@ -63,6 +63,12 @@ component ConnectStep inherits Step {
         root.address = root.url;
         root.url-open = root.url == "";
     }
+    changed invited => {
+        if root.invited {
+            root.address = root.url;
+            root.url-open = root.url == "";
+        }
+    }
     changed token => { token-edit.text = root.token; }
     function go() {
         if !root.busy && root.address != "" && token-edit.text != "" { root.connect(root.address, token-edit.text); }

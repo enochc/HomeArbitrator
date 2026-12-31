@@ -44,6 +44,9 @@ struct Known {
     people: HashMap<String, SourcePerson>,
     /// Who left and hasn't been taken out of their room yet, since when.
     leaving: HashMap<String, Instant>,
+    /// Monotonic generation bumped on every live `moved()` update per person.
+    gen: u64,
+    updated_at_gen: HashMap<String, u64>,
     /// Someone is looking again already.
     looking: bool,
 }
@@ -74,12 +77,16 @@ pub fn find<'a>(name: &str, people: impl Iterator<Item = &'a SourcePerson> + Clo
 
 /// Someone came home or left.
 pub fn moved(app: &Arc<App>, p: SourcePerson) {
-    note(app, p);
+    let mut known = app.presence.household.known();
+    known.gen += 1;
+    let g = known.gen;
+    known.updated_at_gen.insert(p.external_id.clone(), g);
+    note_locked(&mut known, p);
+    drop(known);
     settle(app);
 }
 
-fn note(app: &App, p: SourcePerson) {
-    let mut known = app.presence.household.known();
+fn note_locked(known: &mut Known, p: SourcePerson) {
     if p.home == Some(false) {
         known.leaving.entry(p.external_id.clone()).or_insert_with(Instant::now);
     } else {
@@ -93,11 +100,23 @@ fn note(app: &App, p: SourcePerson) {
 pub async fn catch_up(app: &Arc<App>, source: &str) {
     let Some(c) = app.connectors.iter().find(|c| c.id() == source) else { return };
     let Some(h) = c.household() else { return };
+    let start_gen = app.presence.household.known().gen;
     match h.people().await {
         Ok(all) => {
+            let mut known = app.presence.household.known();
+            let mut seen = std::collections::HashSet::with_capacity(all.people.len());
             for p in all.people {
-                note(app, p);
+                seen.insert(p.external_id.clone());
+                if known.updated_at_gen.get(&p.external_id).is_some_and(|&g| g > start_gen) {
+                    continue;
+                }
+                note_locked(&mut known, p);
             }
+            let known_ref = &mut *known;
+            let updated = &known_ref.updated_at_gen;
+            known_ref.people.retain(|id, _| seen.contains(id) || updated.get(id).is_some_and(|&g| g > start_gen));
+            known_ref.leaving.retain(|id, _| seen.contains(id) || updated.get(id).is_some_and(|&g| g > start_gen));
+            drop(known);
             settle(app);
         }
         Err(e) => tracing::warn!(source, "presence: could not ask who is home: {e}"),

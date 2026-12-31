@@ -130,6 +130,12 @@ pub(super) async fn add(s: &mut ws::Session, http: &Http, phone: &OwnPhone, pers
     let before = s.request(json!({ "type": "person/list" })).await?;
     let picked = entity(&entities, phone).and_then(|e| text(e, "entity_id")).is_some_and(|t| follows(&before["storage"], t, id));
     if webhook(s, phone).await?.is_none() {
+        // If this phone was registered under an earlier name, remove the old
+        // config entry first so HA doesn't keep a duplicate entry and leave
+        // the device_tracker stuck on the old webhook.
+        if let Some(entry) = entity(&entities, phone).and_then(|e| text(e, "config_entry_id")) {
+            http.send("DELETE", &format!("/api/config/config_entries/entry/{entry}"), None).await?;
+        }
         // Home Assistant calls "os_version" optional, but can't set the phone up without it.
         let body = json!({
             "app_id": APP_ID, "app_name": "Home Arbitrator", "app_version": env!("CARGO_PKG_VERSION"),

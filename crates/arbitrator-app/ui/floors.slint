@@ -57,7 +57,9 @@ component StairsEditor inherits Card {
                 min-width: 100px;
                 input-type: decimal;
                 horizontal-stretch: 1;
-                accepted => { root.save(self.text); }
+                accepted => {
+                    if !root.busy && root.measure-state == 0 { root.save(self.text); }
+                }
             }
             ActionButton {
                 text: @tr("Save");

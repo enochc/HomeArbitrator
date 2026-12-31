@@ -188,6 +188,7 @@ export component PersonCard inherits Rectangle {
     callback here(string, string);
     callback forget(string);
     callback rename(string, string);
+    callback typed();
     // Remove was pressed once; the card asks before it removes the phone.
     property <bool> confirming;
     property <bool> renaming;
@@ -259,9 +260,13 @@ export component PersonCard inherits Rectangle {
             busy: root.busy;
             save(name) => {
                 root.renaming = false;
+                root.typed();
                 root.rename(person.beacon, name);
             }
-            cancel => { root.renaming = false; }
+            cancel => {
+                root.renaming = false;
+                root.typed();
+            }
         }
         if root.confirming: RemovePhone {
             busy: root.busy;
@@ -721,7 +726,7 @@ export component PeoplePage inherits ScrollView {
                     person: p;
                     line: true;
                     quiet: true;
-                    open: root.open == p.beacon;
+                    open: p.beacon != "" && root.open == p.beacon;
                     narrow: root.narrow;
                     busy: root.busy;
                     clicked => { root.toggle(p.beacon); }

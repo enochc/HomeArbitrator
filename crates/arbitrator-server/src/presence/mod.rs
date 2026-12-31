@@ -323,11 +323,18 @@ pub async fn post_scanner(State(app): State<Arc<App>>, body: Result<Json<Scanner
     if app.presence.options.led(&req.room).is_none() {
         return error(StatusCode::NOT_FOUND, codes::NOT_FOUND);
     }
-    let (room, now) = (req.room.clone(), arbitrator_core::now());
-    if let Err(e) = app.db(move |c| options::save_led(c, &room, req.led, now)).await {
+    let (room, now, led) = (req.room.clone(), arbitrator_core::now(), req.led);
+    let app_in = app.clone();
+    if let Err(e) = app
+        .db(move |c| {
+            options::save_led(c, &room, led, now)?;
+            app_in.presence.options.pick_led(&room, led);
+            Ok(())
+        })
+        .await
+    {
         return internal(e);
     }
-    app.presence.options.pick_led(&req.room, req.led);
     app.live.note_people();
     tracing::info!(room = %req.room.trim(), led = req.led, "presence: scanner light switched");
     StatusCode::NO_CONTENT.into_response()
@@ -357,18 +364,20 @@ pub async fn post_edge(State(app): State<Arc<App>>, body: Result<Json<RoomEdge>,
     }
     tracing::info!(room = %req.room, next_to = %req.next_to, db = req.db, "presence: room edge set");
     let (edge, now) = (req.clone(), arbitrator_core::now());
-    // Saved first, so what is in use is never gone after a restart.
+    // Saved and applied together under the DB lock so concurrent writes stay in order.
+    let app_in = app.clone();
     let saved = app
         .db(move |c| {
             let mut edges = edges::Edges::load(c)?;
             edges.set(&edge);
-            edges.save(c, now)
+            edges.save(c, now)?;
+            app_in.presence.tracker.set_edge(&edge);
+            Ok(())
         })
         .await;
     if let Err(e) = saved {
         return internal(e);
     }
-    app.presence.tracker.set_edge(&req);
     app.live.note_people();
     StatusCode::NO_CONTENT.into_response()
 }

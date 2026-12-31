@@ -1093,8 +1093,9 @@ impl Presence {
             (Some(a), Some(b)) if a.id == b.id => edges.between(room, other),
             _ => 0.0,
         };
-        // Compared with the current room while that is heard, else with the
-        // loudest one. The strength returned counts the edge.
+        // Compared with the current room while that is heard, else pick the
+        // winner using challenger-to-challenger edges and compute its strength
+        // against the current room (or raw RSSI when silent).
         let loudest = |rooms: &HashMap<String, f64>| {
             let max = |from: Option<&str>| {
                 let with = rooms.iter().map(|(k, v)| (k, v + from.map_or(0.0, |f| edge(k, f))));
@@ -1102,7 +1103,11 @@ impl Presence {
             };
             match prev.as_deref().filter(|c| rooms.contains_key(*c)) {
                 Some(cur) => max(Some(cur)),
-                None => max(None).and_then(|(room, _)| max(Some(&room))),
+                None => max(None).and_then(|(room, _)| max(Some(&room))).map(|(room, _)| {
+                    let raw = rooms[&room];
+                    let adj = prev.as_deref().map_or(0.0, |cur| edge(&room, cur));
+                    (room, raw + adj)
+                }),
             }
         };
         let top = loudest(&fresh).map(|(room, rssi)| {
@@ -2792,5 +2797,31 @@ mod tests {
         assert_eq!(p.marks().len(), 1);
         assert!(p.forget_marks("master bedroom"));
         assert!(p.marks().is_empty());
+    }
+
+    #[test]
+    fn challenger_edge_does_not_inflate_lead_when_current_room_is_silent() {
+        let p = Presence::new_for_test();
+        p.set_floors(Floors {
+            storeys: Storeys::default(),
+            rooms: HashMap::from([
+                ("view room".into(), FloorInfo { id: "up".into(), level: Some(1) }),
+                ("master bedroom".into(), FloorInfo { id: "up".into(), level: Some(1) }),
+                ("hallway".into(), FloorInfo { id: "up".into(), level: Some(1) }),
+            ]),
+        });
+        p.set_edge(&arbitrator_api::RoomEdge { room: "Hallway".into(), next_to: "Master Bedroom".into(), db: 15.0 });
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        // Start in View Room, then go silent there.
+        assert_eq!(p.record_at("p", "View Room", -60.0, 0.0, at(0)).room.as_deref(), Some("View Room"));
+        p.set_motion_at("p", Some(false), None, at(1));
+        // Over 5 minutes still, View Room is silent; Master Bedroom hears -90, Hallway hears -94.
+        // The +15 dB edge between Hallway and Master Bedroom must NOT inflate Hallway's lead over MIN_RSSI (-96).
+        for s in (400..=440).step_by(5) {
+            p.record_at("p", "Master Bedroom", -90.0, 0.0, at(s));
+            let u = p.record_at("p", "Hallway", -94.0, 0.0, at(s));
+            assert_eq!(u.room.as_deref(), Some("View Room"), "faint -94 signal must not override via unrelated challenger edge");
+        }
     }
 }

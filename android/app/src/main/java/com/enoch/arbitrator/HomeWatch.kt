@@ -131,8 +131,11 @@ object HomeWatch {
             if (p.getString(WATCHING, "").isNullOrEmpty()) return
             if (p.contains(HOME) && p.getBoolean(HOME, false) == home) return
             val now = SystemClock.elapsedRealtime()
-            arrival = if (home) trip(p, app).arrival(now, p.contains(CAR)) to now else null
-            p.edit().putBoolean(HOME, home).apply()
+            val cur = trip(p, app)
+            arrival = if (home) cur.arrival(now, p.contains(CAR)) to now else null
+            // Reset travel state across trip boundaries so a stale ride doesn't carry over.
+            val reset = cur.clearTravel().save(boot(app))
+            p.edit().putBoolean(HOME, home).putString(TRIP, reset).apply()
         }
         Log.i(TAG, if (home) "came home" else "left home")
         followTravel(app, !home)
@@ -182,7 +185,18 @@ object HomeWatch {
         val wanted = wantedAs(app)
         if (wanted != p.getString(WATCHING, "")) {
             if (wanted.isEmpty()) {
-                api?.homeWatch(beacon, false)
+                // Stop local geofence and activity tracking first so turning off works offline too.
+                runCatching { LocationServices.getGeofencingClient(app).removeGeofences(pending(app, ACTION_CIRCLE)) }
+                followTravel(app, false)
+                try {
+                    api?.homeWatch(beacon, false)
+                } catch (e: PresenceApi.HttpError) {
+                    if (e.code in 400..499) {
+                        Log.i(TAG, "homeWatch off ignored by server (${e.code})")
+                    } else {
+                        throw e
+                    }
+                }
                 stop(app)
                 return false
             }

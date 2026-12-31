@@ -1,12 +1,12 @@
 # Home Arbitrator
 
-Dec 13, 2026, updated Dec 20, 2026 · @Enoch Carter
+Dec 13, 2026, updated Dec 31, 2026 · @Enoch Carter
 
 Home Arbitrator is one Rust service that owns the house's data. It keeps its own SQLite database of rooms, devices, state, people, facts and history, fills it from Home Assistant and future sources through connectors, and serves two clients: the voice LLM and a cross-platform Slint app. The name covers both the service and the assistant that speaks for it.
 
 It runs on the MeatHandler Pi as its own binary, next to MeatHandler, and moves to the NUC later by copying one binary and one database file.
 
-**Where it stands (Dec 20, 2026):** sync, naming, voice, room presence, and structured Home Assistant-backed automations (When / If / Then wizard + legacy `homevoice_*` cleanup) run in Arbitrator, and the Slint app runs on the desktop and the phone with a redesigned warm-modern dark UI (custom controls, vector device icons, three tabs on the phone). Still to come: removing the legacy `automations.rs` from MeatHandler (`meatpi` repo), voice/text drafting for automations, activity and facts screens in the app, a second connector, and the NUC. Setup, commands and API details are in [README.md](README.md); recent change notes are in [CHANGES.md](CHANGES.md); this doc is the design and the decisions.
+**Where it stands (Dec 31, 2026):** sync, naming, voice, room presence, invite/setup, home-and-away watch, and structured Home Assistant-backed automations (When / If / Then wizard + legacy `homevoice_*` cleanup) run in Arbitrator. The voice model runs on a Raspberry Pi 5 (with the EVK as fallback), MeatHandler's old voice, weather, facts and automation modules have been removed from the `meatpi` repo, and the Slint app runs on desktop and Android with a redesigned warm-modern dark UI (custom controls, vector device icons, three tabs on the phone). Still to come: voice/text drafting for automations, activity and facts screens in the app, a second connector, and moving to the NUC. Setup, commands and API details are in [README.md](README.md); recent change notes are in [CHANGES.md](CHANGES.md); this doc is the design and the decisions.
 
 **Scope of v1:** everything the voice path in MeatHandler does today (voice route, house facts, answer gate, automations, command log), rehomed onto the Arbitrator database, plus a Slint app for Android and desktop. Car and WiCAN data stay in MeatHandler.
 

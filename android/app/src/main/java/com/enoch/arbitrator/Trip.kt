@@ -35,6 +35,9 @@ data class Trip(
 
     fun car(connected: Boolean, at: Long): Trip = copy(carConnected = connected, carLeft = if (connected) carLeft else at)
 
+    /** Clear travel-mode state at trip boundaries while keeping car connection info. */
+    fun clearTravel(): Trip = copy(ride = null, rideEnded = 0, walking = false)
+
     fun arrival(now: Long, carPicked: Boolean): Arrival {
         val ownCar = carPicked && (carConnected || carLeft?.let { justNow(it, now) } == true)
         val by = when {

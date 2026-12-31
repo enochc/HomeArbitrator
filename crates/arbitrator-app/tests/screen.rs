@@ -1020,3 +1020,34 @@ fn back_leaves_an_opened_invite_unused() {
     assert!(press(&ui, Key::Back));
     assert!(!ui.get_invite_open() && !used.get());
 }
+
+#[test]
+fn live_change_updates_room_active_count() {
+    let (ui, mut screen) = phone();
+    let active_in_living = || {
+        ui.get_floors()
+            .iter()
+            .flat_map(|f| f.rooms.iter().collect::<Vec<_>>())
+            .find(|r| r.id == 2)
+            .expect("Living Room missing")
+            .active
+    };
+    let before = active_in_living();
+    assert!(before > 0, "expected sample Living Room to have an active light");
+    let mut lamp = screen.home.as_ref().unwrap().devices.iter().find(|d| d.id == 3).unwrap().clone();
+    lamp.entities[0].state.as_mut().unwrap().value = "off".into();
+    screen.changed(&ui, vec![lamp]);
+    settle();
+    assert_eq!(active_in_living(), before - 1);
+}
+
+#[test]
+fn setup_step_change_keeps_back_key_working() {
+    let (ui, _screen) = phone();
+    setup::show(&ui, SetupStep::Name);
+    settle();
+    ui.set_setup_step(SetupStep::Rooms);
+    settle();
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_setup_step() == SetupStep::Name);
+}

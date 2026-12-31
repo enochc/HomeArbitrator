@@ -5,6 +5,38 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-31: Full-stack review fixes (server, Android, and UI/UX)
+
+Server, Home Assistant connector, Android shell, and Slint app (on branch `gemini`).
+
+### Server and Home Assistant connector
+- **Lost push wakeups prevented:** `settle()` in `arbitrator-server/src/lib.rs` now pins and enables `app.state_saved.notified()` before querying SQLite.
+- **Resync on reconnect:** `App` tracks `synced_sources` and `push.rs` triggers refresh plus `room_rules::resync()` when `Push::Subscribed` arrives for a source that has not completed discovery yet or is reconnecting.
+- **Phone rename cleanup:** `own_phone.rs` in the Home Assistant connector deletes any existing `mobile_app` config entry before registering a renamed phone so old `device_tracker` entries are not orphaned. Added a regression test in `tests/home_assistant.rs`.
+- **Own-phone watch off & normalization:** `presence/own_phone.rs` normalizes beacons with `tracker::norm_beacon` and still removes the phone from Home Assistant when disabling watch even if no name was saved locally.
+- **Empty automation list vs unreachable HA:** `automations.rs` now returns `Option` from `ha_fetch` so an empty list from Home Assistant is not reported as unreachable.
+- **Ordered live edits:** `live.rs` runs `load_home` and `note_home` inside the DB mutex closure, and `presence/mod.rs` applies `pick_led` / `set_edge` inside the DB closure right after saving.
+- **Presence tracker and health fixes:** `resolve_beacon()` no longer uses challenger-to-challenger edges to inflate the winning lead when the previous room is silent (with unit test). `household.rs` tracks a generation counter so `catch_up()` does not overwrite newer moves and prunes absent entries safely. `health.rs` tracks `last` per slot and ignores truncated/stale slots (with unit test).
+- **Clippy:** Cleared `clippy::needless_question_mark` in `arbitrator-server/tests/api.rs`.
+
+### Android shell and Rust JNI
+- **BLE beacon lifecycle:** `BleBeaconService.kt` registers `btReceiver` with `ContextCompat.RECEIVER_EXPORTED`, guards `advertiseCallback` with `destroyed`/`starting`, and removes the `!wasOnHomeWifi &&` gate before `HomeWatch.moved(this, true)`.
+- **Trip and HomeWatch cleanup:** Added `Trip.clearTravel()` (with unit test in `TripTest.kt`) and called it on leave/arrive boundaries in `HomeWatch.kt`. When disabling home watch, local geofence and travel tracking stop before the HTTP call, 4xx errors are ignored, and 5xx/network errors keep `WATCHING` set to retry notifying the server.
+- **Speech & RoomWatcher safety:** `Speech.kt` tracks `shutDown` and monotonic `activeUtterance` IDs to ignore stale callbacks and cleans up immediately on `speak()` failure. `PresenceApi.watchRoom` exposes `onOpen` and disconnects on exception so `RoomWatcher.stop()` cancels in-flight connections immediately.
+- **Activity & JNI hygiene:** `android.rs` clears global callback slots in `AppGuard::drop` and wraps `with_activity()` and `voices()` iterations in `env.with_local_frame(...)`. `MainActivity.kt` handles `nativeListenRequested`/`nativeInvite` returning `false`, guards `listenOnStart` on recreation, tracks `activeActivity` so stale `onStop()` does not hide the app, and manages `activeDialog` safely across teardown.
+
+### Rust app logic
+- **Live room counts & grouping:** `show_room_light()` updates `RoomItem.active` in `ui.get_floors()`, and `show()` resolves `view::group` for `Target::Device`.
+- **Single-flight live stream:** `set_shown_sink` passes `follow = !returning_long` to `worker.set_on_screen_follow(...)` so returning after 30+ seconds does not spawn a duplicate `GET /v1/changes` loop before `Command::CatchUp`.
+- **Prefs & setup fixes:** `Talk::set_setup_unfinished()` delegates to `save_prefs_with` for a single atomic save, `save_prefs_with()` preserves `prev.voice` when the voice list is empty, startup `setup_unfinished` uses `and_then(setup::after_login)`, and `on_joined()` sets `server_url` and resets `presence_fresh` / visit state.
+- **Automation editor & device menu:** `open_automation_editor()` resets combo indices, `build_draft_spec()` validates numeric durations/offsets and required room/target fields, `Event::Error` surfaces in `auto_editor_error` while the modal is open, `open_menu()` refreshes `menu_edit_name` when the device changed, and `wire_measure()` distinguishes too little vs too tall.
+- **Clippy:** Added `BadHeight` in `view.rs` to clear `clippy::result_unit_err`.
+
+### Slint UI/UX
+- **Scroll and layout:** Added `content-width: self.visible-width;` on `VoicePanel` and `AutomationEditorModal` `ScrollView`s; wrapped Automation editor Device state, Time window, and Wait delay rows in `FlexboxLayout`; wrapped `"30s"`, `"1m"`, `"10m"` in `@tr(...)`; clipped and elided `ActionButton` text.
+- **Overlay & Back/focus handling:** Moved `ErrorBanner` to an overlay inside `keys := FocusScope`; restored focus on `setup-step` change and forwarded `typed()` from `PersonCard` through `Phones` and `TrackingPage` to `keys.focus()`; wired `AddDevice.closed` to clear `bad_number` and restore focus; set `back-to = Page.home` from All rooms `AskLine`.
+- **Input guards & states:** Handled `mark-state == "logged"` in `tracking.slint`; updated `invite.slint` (`asking = false` on `"no_app"`, `number.accepted` guard, `closed()` callback); fixed `ConnectStep` `invited` handling; fixed `PersonCard` `quiet` `open` binding for empty beacons; guarded `accepted` handlers in `floors.slint` and `app.slint`; revealed `<= 12`-char invite codes in `ServerFields`; made disabled `ToggleSwitch` and `RoomLine` bulb `TouchArea`s consume clicks with accurate accessibility state.
+
 ## 2026-12-31: The app icon is blue
 
 App only.
