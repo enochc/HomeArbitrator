@@ -10,11 +10,11 @@ use serde_json::{json, Value};
 use super::ws;
 use crate::ConnectorError;
 
-fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
-fn list(v: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn list(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
 

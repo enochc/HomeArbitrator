@@ -6,7 +6,7 @@ use arbitrator_connectors::{
     home_assistant::{Config, HomeAssistant},
     Connector, ConnectorError, Push, Understood,
 };
-use arbitrator_core::{Action, LayoutChange};
+use arbitrator_core::{HomePlace, OwnPhone, PhoneMove, Travel, Action, LayoutChange};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -608,4 +608,102 @@ async fn someone_unknown_is_added_and_only_phones_can_be_linked() {
     let (url, _seen) = fake_ha(true).await;
     let res = connector(url, "good").household().unwrap().link_phone(Some("person.sam"), "Sam", Some("light.one")).await;
     assert!(matches!(res, Err(ConnectorError::Unsupported)));
+}
+
+/// Home Assistant's REST side and websocket on one port, as in real life.
+/// `known`: the phone is registered already. Everything asked is sent back.
+async fn ha_with_phones(known: bool) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let known = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(known));
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (tx, known) = (tx.clone(), known.clone());
+            tokio::spawn(async move {
+                let mut start = [0u8; 18];
+                while sock.peek(&mut start).await.unwrap() < start.len() {}
+                if !start.starts_with(b"GET /api/websocket") {
+                    let mut req = Vec::new();
+                    while !String::from_utf8_lossy(&req).contains("\r\n\r\n") || (req.starts_with(b"POST") && !req.ends_with(b"}")) {
+                        sock.read_buf(&mut req).await.unwrap();
+                    }
+                    let req = String::from_utf8(req).unwrap();
+                    let (head, body) = req.split_once("\r\n\r\n").unwrap();
+                    assert!(head.contains("Bearer good"));
+                    known.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let line = head.lines().next().unwrap().trim_end_matches(" HTTP/1.1");
+                    let _ = tx.send(json!({ "type": line, "body": serde_json::from_str::<Value>(body).unwrap_or_default() }));
+                    sock.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+                    return;
+                }
+                let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+                ws.send(Message::text(json!({ "type": "auth_required" }).to_string())).await.unwrap();
+                while let Some(Ok(Message::Text(t))) = ws.next().await {
+                    let m: Value = serde_json::from_str(t.as_str()).unwrap();
+                    if m["type"] == "auth" {
+                        ws.send(Message::text(json!({ "type": "auth_ok" }).to_string())).await.unwrap();
+                        continue;
+                    }
+                    let _ = tx.send(m.clone());
+                    let known = known.load(std::sync::atomic::Ordering::SeqCst);
+                    let mut entities = vec![json!({ "entity_id": "person.sam", "platform": "person", "unique_id": "sam_1" })];
+                    let mut hooks = vec![json!({ "webhook_id": "other", "domain": "mobile_app", "name": "Mobile App: Pixel" })];
+                    if known {
+                        entities.push(json!({ "entity_id": "device_tracker.sam_a", "platform": "mobile_app",
+                            "unique_id": "arbitrator-1a2b-3c4d", "config_entry_id": "e1" }));
+                        hooks.push(json!({ "webhook_id": "h1", "domain": "mobile_app", "name": "Mobile App: Sam (Arbitrator 1a2b)" }));
+                    }
+                    let result = match m["type"].as_str().unwrap() {
+                        "config/entity_registry/list" => json!(entities),
+                        "webhook/list" => json!(hooks),
+                        "webhook/handle" => json!({ "status": 200, "body": "{}" }),
+                        "person/list" => json!({ "storage": [{ "id": "sam_1", "name": "Sam", "device_trackers": [] }], "config": [] }),
+                        "get_config" => json!({ "latitude": 1.5, "longitude": -2.5, "radius": 120 }),
+                        _ => json!({}),
+                    };
+                    let res = json!({ "id": m["id"], "type": "result", "success": true, "result": result });
+                    ws.send(Message::text(res.to_string())).await.unwrap();
+                }
+            });
+        }
+    });
+    (format!("http://{addr}"), rx)
+}
+
+#[tokio::test]
+async fn a_phone_that_reports_itself_gets_a_tracker_and_says_how_it_came_home() {
+    let phone = OwnPhone { id: "1a2b-3c4d".into(), name: "Sam".into() };
+    let (url, mut seen) = ha_with_phones(false).await;
+    let ha = connector(url, "good");
+    let h = ha.household().unwrap();
+    let mut asked = || std::iter::from_fn(|| seen.try_recv().ok()).collect::<Vec<_>>();
+    assert_eq!(h.home_place().await.unwrap(), HomePlace { lat: 1.5, lon: -2.5, radius_m: 120.0 });
+    assert!(!h.phone_moved(&phone, PhoneMove::Left).await.unwrap(), "not known yet");
+    asked();
+
+    h.add_phone(&phone, Some("person.sam")).await.unwrap();
+    let all = asked();
+    let new = all.iter().find(|m| m["type"] == "POST /api/mobile_app/registrations").unwrap();
+    assert_eq!((&new["body"]["device_id"], &new["body"]["device_name"]), (&json!("arbitrator-1a2b-3c4d"), &json!("Sam (Arbitrator 1a2b)")));
+    let last = all.last().unwrap();
+    assert_eq!((&last["type"], &last["device_trackers"]), (&json!("person/update"), &json!(["device_tracker.sam_a"])));
+
+    assert!(h.phone_moved(&phone, PhoneMove::Arrived { by: Some(Travel::Driving), own_car: Some(true) }).await.unwrap());
+    let sent: Vec<_> = asked().into_iter().filter(|m| m["type"] == "webhook/handle").collect();
+    assert!(sent.iter().all(|m| m["webhook_id"] == "h1"));
+    let said: Vec<Value> = sent.iter().map(|m| serde_json::from_str(m["body"].as_str().unwrap()).unwrap()).collect();
+    assert_eq!(said[0]["data"]["attributes"], json!({ "own_car": true }));
+    assert_eq!(said[0]["data"]["state"], "driving", "before the arrival that rules start on");
+    assert_eq!(said[1], json!({ "type": "update_location", "data": { "in_zones": ["zone.home"] } }));
+
+    assert!(h.phone_moved(&phone, PhoneMove::Left).await.unwrap());
+    let sent = asked();
+    assert!(sent[1]["body"].as_str().unwrap().contains("unsure"));
+    assert!(sent[2]["body"].as_str().unwrap().contains(r#""in_zones":[]"#));
+
+    h.remove_phone(&phone).await.unwrap();
+    assert_eq!(asked().last().unwrap()["type"], "DELETE /api/config/config_entries/entry/e1");
 }

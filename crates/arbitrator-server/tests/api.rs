@@ -9,7 +9,7 @@ use arbitrator_api::{EdgeTried, EdgeTry, Home, RefreshReport, RoomEdge};
 use arbitrator_connectors::{Connector, ConnectorError, Household, LayoutSync};
 use arbitrator_core::{
     clients, db, Action, DiscoveredArea, DiscoveredDevice, DiscoveredEntity, Discovery, EntityState, LayoutChange,
-    MovedEntity, Outcome, SourcePeople, SourcePerson, SourcePhone,
+    MovedEntity, Outcome, HomePlace, OwnPhone, PhoneMove, SourcePeople, Travel, SourcePerson, SourcePhone,
 };
 use arbitrator_server::{
     presence::{edges::Edges, load_floors},
@@ -29,6 +29,8 @@ struct Fake {
     layout: Mutex<Vec<LayoutChange>>,
     /// The phone each person is followed by.
     phones: Mutex<Vec<(String, String)>>,
+    /// Phones that report themselves, and what they said last.
+    own: Mutex<Vec<(String, Option<PhoneMove>)>>,
 }
 
 #[async_trait]
@@ -88,6 +90,25 @@ impl Household for Fake {
         phones.extend(phone.map(|p| (name.to_string(), p.to_string())));
         Ok(())
     }
+    async fn home_place(&self) -> Result<HomePlace, ConnectorError> {
+        Ok(HomePlace { lat: 1.0, lon: 2.0, radius_m: 100.0 })
+    }
+    async fn add_phone(&self, phone: &OwnPhone, _: Option<&str>) -> Result<(), ConnectorError> {
+        self.own.lock().unwrap().push((phone.name.clone(), None));
+        Ok(())
+    }
+    async fn phone_moved(&self, phone: &OwnPhone, to: PhoneMove) -> Result<bool, ConnectorError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(ConnectorError::Unreachable("test".into()));
+        }
+        let mut own = self.own.lock().unwrap();
+        let known = own.iter_mut().find(|(n, _)| *n == phone.name);
+        Ok(known.map(|p| p.1 = Some(to)).is_some())
+    }
+    async fn remove_phone(&self, phone: &OwnPhone) -> Result<(), ConnectorError> {
+        self.own.lock().unwrap().retain(|(n, _)| *n != phone.name);
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -105,7 +126,7 @@ impl LayoutSync for Fake {
 fn setup() -> (Router, Arc<App>, Arc<Fake>, String) {
     let conn = db::open_in_memory().unwrap();
     let token = clients::add_client(&conn, "test", 0).unwrap();
-    let fake = Arc::new(Fake { down: AtomicBool::new(false), layout: Mutex::new(Vec::new()), phones: Mutex::default() });
+    let fake = Arc::new(Fake { down: AtomicBool::new(false), layout: Mutex::new(Vec::new()), phones: Mutex::default(), own: Mutex::default() });
     let app = App::new(conn, vec![fake.clone() as Arc<dyn Connector>], 30, Default::default()).unwrap();
     (router(app.clone()), app, fake, token)
 }
@@ -681,6 +702,48 @@ async fn a_room_edge_is_set_between_two_rooms_on_a_floor() {
     let rooms = |l: &[arbitrator_api::RoomSince]| l.iter().map(|s| s.room.clone()).collect::<Vec<_>>();
     assert_eq!((rooms(&tried.saved), rooms(&tried.tried)), (vec!["Hall".to_string()], vec!["Hall".to_string()]));
     assert_eq!(presence("/v1/presence").await.edges[0].db, 9.0, "trying saves nothing");
+}
+
+#[tokio::test]
+async fn a_phone_that_reports_itself_is_passed_on_unless_it_is_still_heard() {
+    let (r, _, fake, token) = setup();
+    let send = |method: &str, uri: &str, v: serde_json::Value| {
+        let sent = r.clone().oneshot(json_req(method, uri, &token, v));
+        async { sent.await.unwrap() }
+    };
+    let watch = |on: bool| send("PUT", "/v1/presence/home-watch", serde_json::json!({ "beacon": "1111-2222", "on": on }));
+    let moved = |home: bool| send("POST", "/v1/presence/home", serde_json::json!({ "beacon": "1111-2222", "home": home, "by": if home { Some("driving") } else { None } }));
+    let said = || fake.own.lock().unwrap().clone();
+    let sam = |home| vec![("Sam".to_string(), home)];
+
+    assert_eq!(watch(true).await.status(), StatusCode::NOT_FOUND, "nobody's phone yet");
+    send("POST", "/v1/presence/register", serde_json::json!({ "beacon": "1111-2222", "person": "Sam" })).await;
+    let circle: arbitrator_api::HomeCircle = body(watch(true).await).await;
+    assert_eq!((circle.lat, circle.lon, circle.radius_m), (1.0, 2.0, 100.0));
+    assert_eq!(said(), sam(None));
+    assert_eq!(moved(true).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(said(), sam(Some(PhoneMove::Arrived { by: Some(Travel::Driving), own_car: None })));
+
+    // GPS drifts while the phone is in the house.
+    send("POST", "/v1/presence/report", serde_json::json!({ "room": "Office", "beacon": "1111-2222", "rssi": -50.0 })).await;
+    assert_eq!(moved(false).await.status(), StatusCode::CONFLICT);
+    assert_eq!(said(), sam(Some(PhoneMove::Arrived { by: Some(Travel::Driving), own_car: None })));
+
+    // Not heard any more.
+    send("POST", "/v1/presence/forget", serde_json::json!({ "beacon": "1111-2222" })).await;
+    send("POST", "/v1/presence/register", serde_json::json!({ "beacon": "1111-2222", "person": "Sam" })).await;
+    fake.down.store(true, Ordering::SeqCst);
+    assert_eq!(moved(false).await.status(), StatusCode::BAD_GATEWAY, "the phone tries again");
+    fake.down.store(false, Ordering::SeqCst);
+    assert_eq!(moved(false).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(said(), sam(Some(PhoneMove::Left)));
+
+    // Removed at the source meanwhile: added again.
+    fake.own.lock().unwrap().clear();
+    assert_eq!(moved(true).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(said(), sam(Some(PhoneMove::Arrived { by: Some(Travel::Driving), own_car: None })));
+    assert_eq!(watch(false).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(said(), []);
 }
 
 #[tokio::test]

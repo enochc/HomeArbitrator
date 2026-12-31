@@ -21,7 +21,7 @@
 
 use std::fmt;
 
-use arbitrator_core::{Action, Discovery, LayoutChange, Outcome, SourcePeople, SourcePerson, SourceTraffic, StateChange};
+use arbitrator_core::{Action, Discovery, HomePlace, LayoutChange, Outcome, OwnPhone, PhoneMove, SourcePeople, SourcePerson, SourceTraffic, StateChange};
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
@@ -111,6 +111,16 @@ pub trait Household: Send + Sync {
     /// Make `phone` the one phone `person` is followed by, or with `None` take
     /// theirs away. Without a `person`, one called `name` is added first.
     async fn link_phone(&self, person: Option<&str>, name: &str, phone: Option<&str>) -> Result<(), ConnectorError>;
+    /// Where home is, for a phone that is to notice leaving and coming home.
+    async fn home_place(&self) -> Result<HomePlace, ConnectorError>;
+    /// Make a phone that reports to Arbitrator known at the source, and follow
+    /// `person` by it, unless they are followed by something already. Without
+    /// a `person`, one with the phone's name is added.
+    async fn add_phone(&self, phone: &OwnPhone, person: Option<&str>) -> Result<(), ConnectorError>;
+    /// Pass on that such a phone left or came home. `false` when the source
+    /// doesn't know it (any more).
+    async fn phone_moved(&self, phone: &OwnPhone, to: PhoneMove) -> Result<bool, ConnectorError>;
+    async fn remove_phone(&self, phone: &OwnPhone) -> Result<(), ConnectorError>;
 }
 
 /// How an assistant takes a sentence.

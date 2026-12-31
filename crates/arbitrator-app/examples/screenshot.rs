@@ -429,7 +429,6 @@ fn main() {
     ui.set_error_code("".into());
     ui.set_setup_names(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from("Alex"), "Sam".into(), "Robin Hill".into()])));
     ui.set_person_name("Alex".into());
-    ui.set_home_away(arbitrator_app::home_away_item("Alex", Ok(sample::home_people())));
     for (step, name) in [(SetupStep::Connect, "connect"), (SetupStep::Name, "name"), (SetupStep::Rooms, "rooms"), (SetupStep::Home, "home")] {
         ui.set_setup_step(step);
         shot(&window, &ui, 360, 700, &dir.join(format!("setup-{name}-phone.png")));
@@ -454,6 +453,8 @@ fn main() {
     ui.set_model_downloading(true);
     ui.set_model_done_mb(61);
     ui.set_is_android(true);
+    ui.set_home_watch(true);
+    ui.set_car_name("EV6".into());
     shot(&window, &ui, 360, 1500, &dir.join("settings-downloading-phone.png"));
     ui.set_model_downloading(false);
     ui.set_model_ready(true);

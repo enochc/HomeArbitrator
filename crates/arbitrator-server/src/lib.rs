@@ -221,6 +221,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/presence/register", post(presence::post_register))
         .route("/v1/presence/motion", post(presence::post_motion))
         .route("/v1/presence/away", post(presence::post_away))
+        .route("/v1/presence/home", post(presence::own_phone::post_home))
+        .route("/v1/presence/home-watch", put(presence::own_phone::put_watch))
         .route("/v1/presence/off", post(presence::post_off))
         .route("/v1/presence/scanner", post(presence::post_scanner))
         .route("/v1/presence/scanner/dismiss", post(presence::post_scanner_dismiss))

@@ -15,6 +15,8 @@ data class AppSettings(
     val bleFast: Boolean,
     /** Notify when this phone's room changes. */
     val roomAlerts: Boolean,
+    /** Tell the server when this phone leaves home and comes back. */
+    val homeWatch: Boolean,
     /** Comma-separated home Wi-Fi names; empty means any Wi-Fi. */
     val homeSsid: String,
 ) {
@@ -29,6 +31,7 @@ data class AppSettings(
                 bleBeacon = j.optBoolean("ble_beacon", true),
                 bleFast = j.optBoolean("ble_fast", false),
                 roomAlerts = j.optBoolean("room_alerts", false),
+                homeWatch = j.optBoolean("home_watch", false),
                 homeSsid = j.optString("home_ssid", ""),
             )
         }

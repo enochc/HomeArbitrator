@@ -134,6 +134,8 @@ ever read from the environment.
 | `POST /v1/presence/report` | bearer | A scanner heard a phone: `{"room": "Office", "beacon": "7a3f-19b2", "rssi": -60, "offset": 0}`. Answers the phone's `room` now and whether it `changed`. A scanner with a light to switch adds its own setting as `led`; the answer has `led` when the app picked one. Room changes go to Home Assistant as `sensor.homevoice_room_<person>` and `ARB_PRESENCE_ENTITY` (default `sensor.homevoice_room`). The scanners' old MeatHandler route lands here. |
 | `POST /v1/presence/register` | bearer | `{"beacon": "...", "person": "..."}`: this phone is this person. A name set by hand stays. `204` |
 | `POST /v1/presence/motion` | bearer | `{"beacon": "...", "moving": true, "climb_m": 2.5}`: the phone is walking or still (`null`: can't tell) and how far it has climbed. A still phone keeps its room, except in the first 60 s after a walk; a walk without stairs stays on its floor, and one flight only reaches the next floor. `204` |
+| `PUT /v1/presence/home-watch` | bearer | `{"beacon": "...", "on": true}`: this phone says itself when it leaves and comes home. Answers with the circle to watch, `lat`, `lon`, `radius_m`, asked from Home Assistant and not saved here. Home Assistant gets a tracker for the phone, linked to its person unless they are followed by something already. `on: false` removes it, `204`. `404 people_off` without such a source, `404 not_found` for a phone without a name |
+| `POST /v1/presence/home` | bearer | `{"beacon": "...", "home": true, "by": "driving", "own_car": true}`: the phone left or came home. `by` is `driving`, `biking`, `walking` or missing when it isn't sure, `own_car` is missing when no car was picked. `204`; `409 still_heard` when it says it left but a scanner hears it, and the phone tries again |
 | `POST /v1/presence/away` | bearer | `{"beacon": "..."}`: the phone left home Wi-Fi. `204` |
 | `POST /v1/presence/off` | bearer | `{"beacon": "..."}`: the phone's beacon or Bluetooth was turned off. It is in no room until it is heard again, and its room sensors say `unknown`, which rules for leaving a room skip: its person may still be there. `204` |
 | `POST /v1/presence/room` | bearer | `{"beacon": "...", "room": "..."}`: "I'm here", past what the scanners say. `204` |
@@ -364,7 +366,11 @@ same screens as the desktop. Kotlin does only what needs Android:
   in use needs it. The microphone is asked for on the first voice command,
   nearby devices and physical activity once the beacon is on and a server is
   saved, location once a Home Wi-Fi name is set, notifications once "Tell me
-  when my room changes" is on. The beacon's service itself runs without them.
+  when my room changes" is on, location all the time once "Tell when I leave and
+  come home" is on. The beacon's service itself runs without them.
+- Home and away: `HomeWatch.kt` has Google Play services watch a circle around home
+  and sends "left" or "came home" (`POST /v1/presence/home`) from a job that
+  retries. `Trip.kt` works out how the phone came home. Both work with the beacon off.
 - Room presence: `BleBeaconService.kt` advertises this phone's beacon while
   on home Wi-Fi, `MotionWatcher.kt` and `StairTracker.kt` report walking and
   stairs. They report to Arbitrator (`POST /v1/presence/register`, `/motion`,

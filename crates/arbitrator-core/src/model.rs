@@ -98,6 +98,39 @@ pub struct SourcePhone {
     pub home: Option<bool>,
 }
 
+/// A phone that tells Arbitrator itself whether it is home.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnPhone {
+    /// Its beacon's id.
+    pub id: String,
+    /// Whose it is, as called here.
+    pub name: String,
+}
+
+/// What such a phone says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneMove {
+    Left,
+    /// Came home, how if the phone is sure, and whether it was connected to
+    /// its person's own car. `None` there when no car was picked.
+    Arrived { by: Option<Travel>, own_car: Option<bool> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Travel {
+    Driving,
+    Biking,
+    Walking,
+}
+
+/// Where home is. Handed to phones and never saved here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HomePlace {
+    pub lat: f64,
+    pub lon: f64,
+    pub radius_m: f64,
+}
+
 /// Everyone a source tracks, and every phone it could track them by.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SourcePeople {

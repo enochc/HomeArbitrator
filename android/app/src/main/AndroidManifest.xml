@@ -12,12 +12,16 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <!-- Only with a Home Wi-Fi name set: Android shares the Wi-Fi name only
-         with location permission ("All the time" for the background). -->
+    <!-- With a Home Wi-Fi name set: Android shares the Wi-Fi name only with
+         location permission ("All the time" for the background). And with
+         "Tell when I leave and come home" on, to watch a circle around home. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
-    <!-- Step detector: the room only changes while the phone is moving. -->
+    <!-- Only to see whether the phone is connected to the car picked in Settings. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Step detector: the room only changes while the phone is moving. And
+         whether someone drives, bikes or walks home. -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <!-- Asked for only when "Tell me when my room changes" is turned on. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -74,6 +78,26 @@
             android:name=".BleBeaconService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <service
+            android:name=".HomeWatchJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <receiver
+            android:name=".HomeWatchReceiver"
+            android:exported="false" />
+
+        <!-- Exported, as Android's Bluetooth isn't the system itself. Only it
+             may send these two. -->
+        <receiver
+            android:name=".CarReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".BootReceiver"

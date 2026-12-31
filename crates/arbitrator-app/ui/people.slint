@@ -344,7 +344,7 @@ export component HomeAndAway inherits VerticalLayout {
             : item.state == "not_found" ? @tr("The server is older than this app and can't do this yet.")
             : item.state == "unsupported_action" ? @tr("Home Assistant doesn't let the app change this person. Pick the phone under People in its own settings.")
             : item.state != "ready" ? @tr("Home Assistant didn't answer. Try again in a moment.")
-            : item.phones.length == 0 ? @tr("Home Assistant doesn't know any phones yet. Install its app on this person's phone, sign in, and allow location all the time.")
+            : item.phones.length == 0 ? @tr("No phone says yet when it leaves home. On this person's phone, open Settings here and turn on \"Tell when I leave and come home\".")
             : @tr("Pick {}'s phone. When it leaves home, they are taken out of their room. This is saved in Home Assistant, and only home or away is used.", item.name);
         color: Theme.text-secondary;
         font-size: 14px;
@@ -370,7 +370,7 @@ export component HomeAndAway inherits VerticalLayout {
     if item.state == "ready" && item.linked: Text {
         text: item.home == 1 ? @tr("Home Assistant says: at home")
             : item.home == 0 ? @tr("Home Assistant says: away")
-            : @tr("This phone isn't saying where it is. In its Home Assistant app, turn on background location, and let the app use location all the time.");
+            : @tr("This phone isn't saying whether it is home. Check that its app may use location all the time.");
         color: item.home < 0 ? Theme.active : Theme.muted;
         font-size: 14px;
         wrap: word-wrap;

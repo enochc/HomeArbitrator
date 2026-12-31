@@ -31,6 +31,25 @@ class PresenceApi(private val login: Login) {
     /** The phone left home Wi-Fi. */
     fun away(beacon: String) = post("/v1/presence/away", JSONObject().put("beacon", beacon))
 
+    /**
+     * This phone will say when it leaves and comes home, or no longer. Turned
+     * on, the server answers with the circle around home to watch.
+     */
+    fun homeWatch(beacon: String, on: Boolean): HomeCircle? {
+        val text = send("PUT", "/v1/presence/home-watch", JSONObject().put("beacon", beacon).put("on", on))
+        if (!on) return null
+        val j = JSONObject(text)
+        return HomeCircle(j.getDouble("lat"), j.getDouble("lon"), j.getDouble("radius_m"))
+    }
+
+    /** The phone left, or came home and how. Never where it is. */
+    fun moved(beacon: String, home: Boolean, arrival: Arrival?) {
+        val body = JSONObject().put("beacon", beacon).put("home", home)
+        arrival?.by?.let { body.put("by", it) }
+        arrival?.ownCar?.let { body.put("own_car", it) }
+        send("POST", "/v1/presence/home", body)
+    }
+
     /** The beacon or Bluetooth was turned off: nobody can tell where this phone is. */
     fun off(beacon: String) = post("/v1/presence/off", JSONObject().put("beacon", beacon))
 
@@ -58,9 +77,13 @@ class PresenceApi(private val login: Login) {
     }
 
     private fun post(path: String, body: JSONObject) {
+        send("POST", path, body)
+    }
+
+    private fun send(method: String, path: String, body: JSONObject): String {
         val conn = URI(login.url + path).toURL().openConnection() as HttpURLConnection
         try {
-            conn.requestMethod = "POST"
+            conn.requestMethod = method
             conn.connectTimeout = 5_000
             conn.readTimeout = 8_000
             conn.doOutput = true
@@ -68,14 +91,17 @@ class PresenceApi(private val login: Login) {
             conn.setRequestProperty("Content-Type", "application/json")
             conn.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = conn.responseCode
-            runCatching {
-                (if (code in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() }
-            }
-            if (code !in 200..299) error("HTTP $code from $path")
+            val text = runCatching {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes().decodeToString() }
+            }.getOrNull().orEmpty()
+            if (code !in 200..299) throw HttpError(code, path)
+            return text
         } finally {
             conn.disconnect()
         }
     }
+
+    class HttpError(val code: Int, path: String) : Exception("HTTP $code from $path")
 
     companion object {
         /** null when the app has no saved login yet. */

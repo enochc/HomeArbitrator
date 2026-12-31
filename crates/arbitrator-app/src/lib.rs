@@ -2440,20 +2440,27 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
     ui.on_setup_rooms({
-        let (ui, talk, finish) = (ui.as_weak(), talk.clone(), finish_setup.clone());
+        let (ui, talk) = (ui.as_weak(), talk.clone());
         move |on| {
             let Some(ui) = ui.upgrade() else { return };
             ui.set_ble_beacon(on);
             talk.save_prefs(&ui);
-            if on {
-                ui.set_setup_step(SetupStep::Home);
-                ui.invoke_ask_home(ui.get_person_name());
-            } else {
-                finish();
-            }
+            ui.set_setup_step(SetupStep::Home);
         }
     });
-    ui.on_setup_done(finish_setup);
+    ui.on_setup_home({
+        let (ui, talk) = (ui.as_weak(), talk.clone());
+        move |on| {
+            let Some(ui) = ui.upgrade() else { return };
+            ui.set_home_watch(on);
+            talk.save_prefs(&ui);
+            finish_setup();
+        }
+    });
+    ui.on_pick_car(|| {
+        #[cfg(target_os = "android")]
+        android::pick_car();
+    });
     ui.on_save_settings({
         let (ui, worker, stored, screen, trying) = (ui.as_weak(), worker.clone(), stored.clone(), screen.clone(), trying.clone());
         move |url, token| {
@@ -2525,6 +2532,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let _ = ui_w.upgrade_in_event_loop(|ui| ui.invoke_poll_presence_now());
         }));
         let ui_w = ui.as_weak();
+        android::set_phone_sink(Box::new(move || {
+            let _ = ui_w.upgrade_in_event_loop(|ui| {
+                ui.set_phone_status(android::presence_status().into());
+                ui.set_car_name(android::car_name().into());
+            });
+        }));
+        let ui_w = ui.as_weak();
         android::set_shown_sink(Box::new(move |away| {
             let _ = ui_w.upgrade_in_event_loop(move |ui| {
                 // Nothing refreshes by itself while nobody can see it.
@@ -2553,6 +2567,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             #[cfg(target_os = "android")]
             if let Some(ui) = ui_w.upgrade() {
                 ui.set_phone_status(android::presence_status().into());
+                ui.set_car_name(android::car_name().into());
             }
             #[cfg(not(target_os = "android"))]
             let _ = &ui_w;
@@ -2600,6 +2615,7 @@ impl Talk {
         ui.set_ble_beacon(p.ble_beacon);
         ui.set_ble_fast(p.ble_fast);
         ui.set_room_alerts(p.room_alerts);
+        ui.set_home_watch(p.home_watch);
         ui.set_home_ssid(p.home_ssid.as_str().into());
         ui.set_is_android(cfg!(target_os = "android"));
         ui.set_can_measure_height(altimeter::available());
@@ -2643,6 +2659,7 @@ impl Talk {
             ble_beacon: ui.get_ble_beacon(),
             ble_fast: ui.get_ble_fast(),
             room_alerts: ui.get_room_alerts(),
+            home_watch: ui.get_home_watch(),
             home_ssid: ui.get_home_ssid().trim().to_string(),
             tracking_hidden: self.prefs.borrow().tracking_hidden.clone(),
             setup_unfinished: self.prefs.borrow().setup_unfinished,
@@ -3079,14 +3096,6 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             }
         }
         Event::HomePeople(name, res) => {
-            // Setup doesn't show a step that can't work here.
-            if ui.get_setup() && matches!(&res, Err(code) if code == "people_off" || code == "not_found") {
-                let _ = ui.as_weak().upgrade_in_event_loop(|ui| {
-                    if ui.get_setup_step() == SetupStep::Home {
-                        ui.invoke_setup_done();
-                    }
-                });
-            }
             // Someone else's details may be open by now.
             if ui.get_home_away().name == name.as_str() {
                 ui.set_home_away(home_away_item(&name, res));

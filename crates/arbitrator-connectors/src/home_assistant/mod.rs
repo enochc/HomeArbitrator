@@ -18,13 +18,14 @@
 
 mod link;
 mod map;
+mod own_phone;
 mod people;
 mod ws;
 
 use std::{collections::HashMap, time::Duration};
 
 use arbitrator_core::{
-    Action, Discovery, EntityState, LayoutChange, MovedEntity, Outcome, SourcePeople, SourceTraffic, StateChange,
+    Action, Discovery, EntityState, HomePlace, LayoutChange, MovedEntity, Outcome, OwnPhone, PhoneMove, SourcePeople, SourceTraffic, StateChange,
     TrafficCounter,
 };
 use async_trait::async_trait;
@@ -121,6 +122,21 @@ impl HomeAssistant {
         self.quiet = quiet;
         self.answer = answer;
         self
+    }
+
+    /// `f` on a connection of its own.
+    async fn session<T>(&self, f: impl AsyncFnOnce(&mut ws::Session) -> Result<T, ConnectorError>) -> Result<T, ConnectorError> {
+        ws::within(TIMEOUT, async {
+            let mut s = ws::Session::connect(&self.ws_url(), &self.cfg.token).await?;
+            let res = f(&mut s).await;
+            s.close().await;
+            res
+        })
+        .await
+    }
+
+    fn http(&self) -> own_phone::Http {
+        own_phone::Http { base: self.cfg.url.clone(), token: self.cfg.token.clone() }
     }
 
     fn ws_url(&self) -> String {
@@ -532,23 +548,27 @@ impl LayoutSync for HomeAssistant {
 #[async_trait]
 impl Household for HomeAssistant {
     async fn people(&self) -> Result<SourcePeople, ConnectorError> {
-        ws::within(TIMEOUT, async {
-            let mut s = ws::Session::connect(&self.ws_url(), &self.cfg.token).await?;
-            let res = people::people(&mut s).await;
-            s.close().await;
-            res
-        })
-        .await
+        self.session(async |s| people::people(s).await).await
     }
 
     async fn link_phone(&self, person: Option<&str>, name: &str, phone: Option<&str>) -> Result<(), ConnectorError> {
-        ws::within(TIMEOUT, async {
-            let mut s = ws::Session::connect(&self.ws_url(), &self.cfg.token).await?;
-            let res = people::link_phone(&mut s, person, name, phone).await;
-            s.close().await;
-            res
-        })
-        .await
+        self.session(async |s| people::link_phone(s, person, name, phone).await).await
+    }
+
+    async fn home_place(&self) -> Result<HomePlace, ConnectorError> {
+        self.session(async |s| own_phone::home_place(s).await).await
+    }
+
+    async fn add_phone(&self, phone: &OwnPhone, person: Option<&str>) -> Result<(), ConnectorError> {
+        self.session(async |s| own_phone::add(s, &self.http(), phone, person).await).await
+    }
+
+    async fn phone_moved(&self, phone: &OwnPhone, to: PhoneMove) -> Result<bool, ConnectorError> {
+        self.session(async |s| own_phone::report(s, phone, to).await).await
+    }
+
+    async fn remove_phone(&self, phone: &OwnPhone) -> Result<(), ConnectorError> {
+        self.session(async |s| own_phone::remove(s, &self.http(), phone).await).await
     }
 }
 

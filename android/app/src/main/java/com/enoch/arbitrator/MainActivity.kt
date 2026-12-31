@@ -5,10 +5,12 @@ import android.app.AlertDialog
 import android.app.NativeActivity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 
 /**
  * The whole app is Rust and Slint (crates/arbitrator-app); this activity
@@ -52,6 +54,9 @@ class MainActivity : NativeActivity() {
     override fun onStart() {
         super.onStart()
         RoomWatcher.setOnScreen(true)
+        // Back from Android's settings, maybe with location allowed.
+        HomeWatch.sync(this)
+        nativePhoneChanged()
         nativeShown(true)
     }
 
@@ -100,6 +105,7 @@ class MainActivity : NativeActivity() {
     fun prefsChanged() = runOnUiThread {
         BleBeacon.sync(this)
         BleBeacon.register(this)
+        HomeWatch.sync(this)
         // The Home Wi-Fi field saves on every keystroke: don't prompt mid-word.
         val ssid = AppSettings.load(this).homeSsid
         handler.removeCallbacks(askForPresence)
@@ -117,7 +123,29 @@ class MainActivity : NativeActivity() {
     fun presenceStatus(): String {
         val missing = missingPermissionNames()
         val note = if (missing.isEmpty()) "" else " Not allowed yet: ${missing.joinToString(", ")}."
-        return "Beacon: ${BleBeacon.statusText}. Motion: ${MotionWatcher.statusText}.$note"
+        val home = HomeWatch.status(this).let { if (it.isEmpty()) "" else " Home and away: $it." }
+        return "Beacon: ${BleBeacon.statusText}. Motion: ${MotionWatcher.statusText}.$home$note"
+    }
+
+    /** The car picked with [pickCar], "" for none. */
+    fun carName(): String = HomeWatch.carName(this)
+
+    /** Pick your car from the Bluetooth devices this phone is paired with. */
+    fun pickCar() = runOnUiThread {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !granted(Manifest.permission.BLUETOOTH_CONNECT)) {
+            ask(listOf(Manifest.permission.BLUETOOTH_CONNECT), REQUEST_CAR)
+            return@runOnUiThread
+        }
+        val devices = HomeWatch.pairedDevices(this)
+        val names = devices.map { it.second } + "No car"
+        AlertDialog.Builder(this)
+            .setTitle(if (devices.isEmpty()) "No paired devices. Is Bluetooth on?" else "Which one is your car?")
+            .setItems(names.toTypedArray()) { _, i ->
+                HomeWatch.pickCar(this, devices.getOrNull(i))
+                nativePhoneChanged()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // Measuring a floor's height with the barometer (no permission needed).
@@ -138,7 +166,9 @@ class MainActivity : NativeActivity() {
     // ahead of time: the microphone for the first voice command, nearby
     // devices and physical activity once the beacon is on and the app has a
     // server, location once a Home Wi-Fi name is set, notifications once
-    // "Tell me when my room changes" is on.
+    // "Tell me when my room changes" is on. Location all the time and physical
+    // activity once "Tell when I leave and come home" is on, and nearby
+    // devices when a car is picked.
 
     private fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
@@ -195,6 +225,68 @@ class MainActivity : NativeActivity() {
             .show()
     }
 
+    private fun homeWatchPermissions(): List<String> = buildList {
+        // Android wants precise location requested together with approximate.
+        if (!BleBeacon.hasFineLocation(this@MainActivity)) {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        // Whether you drive, bike or walk home. It works without.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) add(Manifest.permission.ACTIVITY_RECOGNITION)
+    }
+
+    /**
+     * What noticing home and away needs, asked for once each time it is
+     * turned on: say why, then location, then Android's page for "Allow all
+     * the time". False if there was nothing to ask.
+     */
+    private fun askHomeWatch(settings: AppSettings): Boolean {
+        val prefs = getSharedPreferences("app", MODE_PRIVATE)
+        if (!settings.homeWatch) {
+            prefs.edit().remove(HOME_ASKED_KEY).apply()
+            return false
+        }
+        if (asking || Login.load(this) == null || prefs.getBoolean(HOME_ASKED_KEY, false)) return false
+        prefs.edit().putBoolean(HOME_ASKED_KEY, true).apply()
+        if (BleBeacon.hasBackgroundLocation(this)) return ask(homeWatchPermissions(), REQUEST_HOME)
+        asking = true
+        AlertDialog.Builder(this)
+            .setTitle("Location all the time")
+            .setMessage(
+                "To notice when you leave home and come back, Android watches a circle around the house, also " +
+                    "while the app is closed. That needs location set to \"Allow all the time\".\n\n" +
+                    "Only \"left\" or \"came home\" and how you travelled is sent, never where you are."
+            )
+            .setPositiveButton("Continue") { _, _ ->
+                asking = false
+                if (!ask(homeWatchPermissions(), REQUEST_HOME)) askHomeInBackground()
+            }
+            .setNegativeButton("Not now") { _, _ -> promptAnswered() }
+            .setOnCancelListener { promptAnswered() }
+            .show()
+        return true
+    }
+
+    /** The last step, on Android's own settings page. */
+    private fun askHomeInBackground() {
+        when {
+            BleBeacon.hasBackgroundLocation(this) -> promptAnswered()
+            !BleBeacon.hasFineLocation(this) -> {
+                promptAnswered()
+                if (!shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) openAppSettings()
+            }
+            else -> {
+                asking = true
+                requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), REQUEST_HOME_BACKGROUND)
+            }
+        }
+    }
+
+    /** Refused before, so Android no longer shows its prompt: the app's page in its settings has the switch. */
+    private fun openAppSettings() {
+        runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) }
+    }
+
     /** Short names of what a feature in use needs but isn't allowed, for Settings. */
     private fun missingPermissionNames(): List<String> = buildList {
         val settings = AppSettings.load(this@MainActivity)
@@ -216,14 +308,19 @@ class MainActivity : NativeActivity() {
     private fun startPresence() {
         BleBeacon.sync(this)
         BleBeacon.register(this)
+        HomeWatch.sync(this)
         askPresencePermissions()
     }
 
     private fun askPresencePermissions() {
         val settings = AppSettings.load(this)
-        if (presenceInUse(settings) && !ask(presencePermissions(settings), REQUEST_PRESENCE)) {
-            askBackgroundLocation(settings)
-        }
+        if (presenceInUse(settings) && ask(presencePermissions(settings), REQUEST_PRESENCE)) return
+        askNext(settings)
+    }
+
+    /** What can only be asked for by itself, one at a time. */
+    private fun askNext(settings: AppSettings) {
+        if (!askHomeWatch(settings) && presenceInUse(settings)) askBackgroundLocation(settings)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -239,14 +336,33 @@ class MainActivity : NativeActivity() {
             }
             return
         }
+        if (requestCode == REQUEST_HOME) {
+            asking = false
+            askHomeInBackground()
+            return
+        }
         promptAnswered()
-        if (requestCode == REQUEST_PRESENCE) askBackgroundLocation(AppSettings.load(this))
+        when (requestCode) {
+            REQUEST_PRESENCE -> askNext(AppSettings.load(this))
+            REQUEST_CAR -> when {
+                granted(permissions.firstOrNull() ?: return) -> pickCar()
+                !shouldShowRequestPermissionRationale(permissions[0]) -> openAppSettings()
+            }
+            REQUEST_HOME_BACKGROUND ->
+                if (!BleBeacon.hasBackgroundLocation(this) &&
+                    !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                ) {
+                    openAppSettings()
+                }
+        }
     }
 
     /** A presence prompt is done: start what can run, and a voice command that waited gets its turn. */
     private fun promptAnswered() {
         asking = false
         BleBeacon.sync(this)
+        HomeWatch.sync(this)
+        nativePhoneChanged()
         if (pendingListen) listen("")
     }
 
@@ -256,6 +372,11 @@ class MainActivity : NativeActivity() {
         private const val REQUEST_MIC = 1
         private const val REQUEST_PRESENCE = 2
         private const val REQUEST_BACKGROUND_LOCATION = 3
+        private const val REQUEST_HOME = 4
+        private const val REQUEST_HOME_BACKGROUND = 5
+        private const val REQUEST_CAR = 6
+        /** What home and away needs was asked for since it was turned on. */
+        private const val HOME_ASKED_KEY = "home_watch_asked"
         /** The Home Wi-Fi name "all the time" location was last asked for. */
         private const val BACKGROUND_ASKED_KEY = "background_location_asked_for"
 
@@ -276,6 +397,10 @@ class MainActivity : NativeActivity() {
         /** This phone's room changed while the app was on screen. */
         @JvmStatic
         external fun nativeRoomChanged()
+
+        /** A permission was answered or a car was picked. */
+        @JvmStatic
+        external fun nativePhoneChanged()
 
         /** The app came on screen (true) or left it. */
         @JvmStatic

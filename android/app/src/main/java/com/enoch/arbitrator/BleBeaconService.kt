@@ -19,6 +19,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -276,7 +277,11 @@ class BleBeaconService : Service() {
 
     private val btReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == BluetoothAdapter.ACTION_STATE_CHANGED) updateAdvertising()
+            when (intent.action) {
+                BluetoothAdapter.ACTION_STATE_CHANGED -> updateAdvertising()
+                // Location went off or on: Android forgot the circle around home.
+                LocationManager.PROVIDERS_CHANGED_ACTION -> HomeWatch.sync(context, again = true)
+            }
         }
     }
 
@@ -287,7 +292,7 @@ class BleBeaconService : Service() {
         ContextCompat.registerReceiver(
             this,
             btReceiver,
-            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply { addAction(LocationManager.PROVIDERS_CHANGED_ACTION) },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         btReceiverRegistered = true
@@ -485,6 +490,8 @@ class BleBeaconService : Service() {
                 return
             }
         }
+        // Back after having been away. Only a network named in Settings says it is home.
+        if (!wasOnHomeWifi && wantedSsids.isNotEmpty()) HomeWatch.moved(this, true)
         // Back on home Wi-Fi: cancel any pending away notification.
         wasOnHomeWifi = true
         awayJob?.cancel()
@@ -606,11 +613,12 @@ class BleBeaconService : Service() {
     }
 }
 
-/** Restarts room presence advertising after a phone reboot when enabled. */
+/** Restarts what is turned on after a phone reboot or an app update. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             BleBeacon.sync(context)
+            HomeWatch.sync(context, again = true)
         }
     }
 }

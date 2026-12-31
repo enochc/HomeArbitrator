@@ -34,6 +34,8 @@ pub struct Prefs {
     pub ble_fast: bool,
     /// Notify when this phone's room changes.
     pub room_alerts: bool,
+    /// Tell the server when this phone leaves home and comes back.
+    pub home_watch: bool,
     /// Home Wi-Fi name; empty means any Wi-Fi.
     pub home_ssid: String,
 
@@ -55,6 +57,7 @@ impl Default for Prefs {
             ble_beacon: true,
             ble_fast: false,
             room_alerts: false,
+            home_watch: false,
             home_ssid: String::new(),
             setup_unfinished: false,
         }

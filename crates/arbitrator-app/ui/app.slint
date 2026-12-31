@@ -432,6 +432,10 @@ component Settings inherits ScrollView {
     in-out property <bool> ble-beacon;
     in-out property <bool> ble-fast;
     in-out property <bool> room-alerts;
+    in-out property <bool> home-watch;
+    // The car picked on this phone, "" for none.
+    in property <string> car-name;
+    callback pick-car();
     in-out property <string> home-ssid;
     in property <string> phone-status;
     // The server's answer gate: may the model answer any question?
@@ -690,6 +694,34 @@ component Settings inherits ScrollView {
                         edited => { root.prefs-text-changed(); }
                     }
                 }
+                SettingsDivider {}
+                SettingRow {
+                    title: @tr("Tell when I leave and come home");
+                    note: @tr("Sends only \"left\" or \"came home\" and how you travelled, never where you are. Needs location set to \"Allow all the time\".");
+                    VerticalLayout {
+                        alignment: center;
+                        ToggleSwitch {
+                            label: @tr("Tell when I leave and come home");
+                            checked <=> root.home-watch;
+                            active-color: Theme.accent;
+                            toggled => { root.prefs-changed(); }
+                        }
+                    }
+                }
+                if root.home-watch: SettingsDivider {}
+                if root.home-watch: SettingRow {
+                    title: @tr("Your car");
+                    note: root.car-name == "" ? @tr("Optional. Pick it from this phone's Bluetooth devices, so your home knows you came in your own car.")
+                        : @tr("{}. Your home only hears whether you came in it.", root.car-name);
+                    VerticalLayout {
+                        alignment: center;
+                        ActionButton {
+                            text: root.car-name == "" ? @tr("Choose") : @tr("Change");
+                            compact: true;
+                            clicked => { root.pick-car(); }
+                        }
+                    }
+                }
             }
 
             SettingsCard {
@@ -813,7 +845,9 @@ export component AppWindow inherits Window {
     callback setup-connected();
     callback setup-name-done();
     callback setup-rooms(bool);
-    callback setup-done();
+    callback setup-home(bool);
+    // Android: which paired Bluetooth device is the car.
+    callback pick-car();
     // Where Back goes from the pages under More.
     property <Page> back-to: Page.more;
     property <string> more-name: root.narrow ? @tr("More") : @tr("Set up");
@@ -844,6 +878,9 @@ export component AppWindow inherits Window {
     in-out property <bool> ble-beacon: true;
     in-out property <bool> ble-fast;
     in-out property <bool> room-alerts;
+    in-out property <bool> home-watch;
+    // The car picked on this phone, "" for none.
+    in property <string> car-name;
     in-out property <string> home-ssid;
 
     // Push-to-talk.
@@ -1636,12 +1673,10 @@ export component AppWindow inherits Window {
                         refused: root.login-refused;
                         name <=> root.person-name;
                         names: root.setup-names;
-                        home-away: root.home-away;
                         connect(u, t) => { root.save-settings(u, t); }
                         name-done => { root.setup-name-done(); }
                         rooms(on) => { root.setup-rooms(on); }
-                        pick-phone(phone) => { root.pick-phone(root.person-name, phone); }
-                        done => { root.setup-done(); }
+                        home(on) => { root.setup-home(on); }
                     }
 
                     if root.page == Page.settings: VerticalLayout {
@@ -1679,6 +1714,9 @@ export component AppWindow inherits Window {
                             ble-beacon <=> root.ble-beacon;
                             ble-fast <=> root.ble-fast;
                             room-alerts <=> root.room-alerts;
+                            home-watch <=> root.home-watch;
+                            car-name: root.car-name;
+                            pick-car => { root.pick-car(); }
                             home-ssid <=> root.home-ssid;
                             phone-status: root.phone-status;
                             gate-known: root.gate-known;

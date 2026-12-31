@@ -32,6 +32,9 @@ static LISTEN: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 /// Where news of this phone's room change goes while the app is on screen.
 static ROOM: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 
+/// Where news of a permission or the picked car goes.
+static PHONE: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
+
 /// Where news of the app leaving the screen or being back goes, and since
 /// when it is away. Wall-clock time: the monotonic clock stops while the
 /// phone sleeps.
@@ -231,6 +234,21 @@ pub fn presence_status() -> String {
     .unwrap_or_default()
 }
 
+/// The car picked on this phone, empty for none.
+pub fn car_name() -> String {
+    with_activity(|env, a| {
+        let obj = env.call_method(a, "carName", "()Ljava/lang/String;", &[])?.l()?;
+        get_string(env, obj)
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// Have the shell ask which paired Bluetooth device is the car.
+pub fn pick_car() {
+    with_activity(|env, a| env.call_method(a, "pickCar", "()V", &[]).map(|_| ()));
+}
+
 /// The barometer floor meter (`FloorMeter.kt`), see `altimeter.rs`.
 pub fn floor_meter_available() -> bool {
     with_activity(|env, a| env.call_method(a, "floorMeterAvailable", "()Z", &[])?.z()).unwrap_or(false)
@@ -262,6 +280,11 @@ pub fn set_listen_sink(f: Box<dyn Fn() + Send>) {
 /// What to do when this phone's room changes while the app is on screen.
 pub fn set_room_sink(f: Box<dyn Fn() + Send>) {
     *ROOM.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
+}
+
+/// What to do when a permission was answered or a car picked.
+pub fn set_phone_sink(f: Box<dyn Fn() + Send>) {
+    *PHONE.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
 }
 
 /// What to do when the app leaves the screen (`None`) or is back, given how
@@ -314,6 +337,14 @@ pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeVoicesReady<
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativeRoomChanged<'l>(_env: JNIEnv<'l>, _class: JObject<'l>) {
     if let Some(f) = ROOM.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        f();
+    }
+}
+
+/// A permission was answered or a car was picked.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_enoch_arbitrator_MainActivity_nativePhoneChanged<'l>(_env: JNIEnv<'l>, _class: JObject<'l>) {
+    if let Some(f) = PHONE.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
         f();
     }
 }

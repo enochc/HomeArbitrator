@@ -902,7 +902,10 @@ fn setup_asks_one_thing_at_a_time() {
         move || said.borrow_mut().push(what.into())
     };
     ui.on_setup_name_done(note("name"));
-    ui.on_setup_done(note("done"));
+    ui.on_setup_home({
+        let said = said.clone();
+        move |on| said.borrow_mut().push(format!("home {on}"))
+    });
     ui.on_setup_rooms({
         let said = said.clone();
         move |on| said.borrow_mut().push(format!("rooms {on}"))
@@ -944,10 +947,10 @@ fn setup_asks_one_thing_at_a_time() {
     find(&ui, 160.0, (100..700).step_by(8), || last() == "rooms false").expect("no Not now button");
 
     // Back goes to the step before.
-    ui.set_home_away(home_away_item("Alex", Ok(sample::home_people())));
     ui.set_setup_step(SetupStep::Home);
     settle();
-    find(&ui, 50.0, (300..800).step_by(8), || last() == "done").expect("no Done button");
+    find(&ui, 60.0, (100..700).step_by(8), || last() == "home true").expect("no Turn on button");
+    find(&ui, 160.0, (100..700).step_by(8), || last() == "home false").expect("no Not now button");
     for step in [SetupStep::Rooms, SetupStep::Name] {
         assert!(press(&ui, Key::Back));
         assert!(ui.get_setup_step() == step);

@@ -145,6 +145,9 @@ BLE scanners (NanoC6 boards and Pi Zeros) hear each phone's beacon and post sigh
 - **The phone hears at once.** While its owner walks, the phone holds one request open (`GET /v1/presence/watch`) that answers when the room changes. No always-on connection and no Google push service: the room can't change while the phone is still, so nothing is open then.
 - **Faster beacon while walking.** Ten a second instead of one, because the scanners listen only a quarter of the time and otherwise took 5 to 15 seconds to notice a move.
 - **Home Assistant says who left.** Its phone app knows by GPS when someone leaves home, and Home Assistant pushes that. They are taken out of their room once no scanner hears their phone. Each person's phone is picked on the People page and saved in Home Assistant. Only home or away is used, never a location.
+- **The app can say it itself.** With "Tell when I leave and come home" on, Android wakes the app when the phone crosses a circle around the house (Home Assistant's home zone, 150 m at least), so nobody needs the Home Assistant app. The phone sends only "left" or "came home", how it came (driving, biking, walking or not sure) and whether it was connected to the car picked on it. Home Assistant gets a tracker per phone, `<name> (Arbitrator ....)`, and an "Arrived by" sensor with an `own_car` attribute, set just before the tracker turns to home so rules can use it.
+- **No false arrivals.** A phone the scanners hear can't have left, so GPS drifting indoors is turned away and never becomes "left, then came home". An arrival the server hears more than 3 minutes late says "unsure" for how. Someone followed by another phone or tracker in Home Assistant stays with that until this one is picked under **Home and away**, so two sources never take turns.
+- **Noticing takes a while.** Android says 2 to 3 minutes on average in the background, less while moving. Joining a home Wi-Fi named in Settings counts as an arrival too. If it is too slow for a garage door, brief GPS near home while connected to the car is the next step.
 - **People can correct it.** "I'm here" in the app overrides the scanners, and phones can be renamed or removed.
 - **Voice uses it.** "Turn off the lights" acts on the speaker's room, looked up from the phone's beacon.
 
@@ -189,7 +192,9 @@ On desktop the same Slint app runs with no shell. Talk uses Whisper on the compu
 | --- | --- | --- |
 | Microphone | The app first listens | Voice commands |
 | Nearby devices, physical activity | Room tracking is turned on, in setup or in Settings | Broadcast the beacon, notice walking |
-| Location, then "All the time" | A Home Wi-Fi name is set | Android treats the Wi-Fi name as location. The app never looks up where the phone is |
+| Location, then "All the time" | A Home Wi-Fi name is set | Android treats the Wi-Fi name as location. The beacon never looks up where the phone is |
+| Location all the time, physical activity | "Tell when I leave and come home" is turned on | Android watches the circle around home while the app is closed. Physical activity tells driving, biking and walking apart, and may be refused |
+| Nearby devices | A car is picked | To list paired Bluetooth devices and see when the car connects. Which car stays on the phone |
 | Notifications | "Tell me when my room changes" is turned on | Show the new room |
 
 The beacon itself runs without notifications.

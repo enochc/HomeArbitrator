@@ -599,6 +599,44 @@ pub struct HomePhone {
     pub of: Option<String>,
 }
 
+/// `PUT /v1/presence/home-watch`: this phone will say itself when it leaves
+/// and comes home, or with `on: false` no longer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HomeWatch {
+    pub beacon: String,
+    pub on: bool,
+}
+
+/// The answer to turning [`HomeWatch`] on: the circle for the phone to watch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HomeCircle {
+    pub lat: f64,
+    pub lon: f64,
+    pub radius_m: f64,
+}
+
+/// `POST /v1/presence/home`: this phone came home (`true`) or left.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PhoneMoved {
+    pub beacon: String,
+    pub home: bool,
+    /// How they came home. `None` when the phone isn't sure.
+    #[serde(default)]
+    pub by: Option<ArrivedBy>,
+    /// Whether the phone was connected to the car picked on it. `None`
+    /// without one. Which car stays on the phone.
+    #[serde(default)]
+    pub own_car: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrivedBy {
+    Driving,
+    Biking,
+    Walking,
+}
+
 /// `PUT /v1/people/phone`: follow `name` by this phone from now on, or with
 /// no `phone` by none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -954,6 +992,8 @@ pub mod codes {
     pub const PRESENCE_OFF: &str = "presence_off";
     /// No source knows who is home.
     pub const PEOPLE_OFF: &str = "people_off";
+    /// A phone says it left home, but the scanners still hear it.
+    pub const STILL_HEARD: &str = "still_heard";
     /// Automation changes require Home Assistant REST access on the server.
     pub const AUTOMATIONS_OFF: &str = "automations_off";
     /// A ready-made light rule for a room with no lights.

@@ -15,6 +15,27 @@ Setup and docs only.
 - A typical request takes 1.4 s instead of 4.6 s, and reading the device list after
   a restart 7.5 s instead of 49 s. See "The voice LLM" in the README.
 
+## 2026-12-30: The app notices home and away itself
+
+App and server. The app needs the new server for this.
+
+- New in Settings on a phone, and in the first launch in place of picking a Home
+  Assistant phone: **Tell when I leave and come home**. Android watches a circle
+  around the house and wakes the app when it is crossed, so nobody needs the Home
+  Assistant app for this. Off until someone turns it on; only then does the app ask for
+  location "Allow all the time", and it opens Android's page for it.
+- Only "left" or "came home" is sent, with how: driving, biking, walking or not sure.
+  With **Your car** picked from the phone's Bluetooth devices, also whether it was
+  connected to that. Never a location, and never which car.
+- Home Assistant gets a tracker per phone and an "Arrived by" sensor. The tracker is
+  linked to its person only when they aren't followed by anything yet. Others keep
+  what they have until this phone is picked under **Home and away**, so both can be
+  compared side by side.
+- A phone the scanners still hear hasn't left. GPS drifting indoors would otherwise
+  look like leaving and coming home, which could open a door.
+- A phone that can't reach the server tries again and sends only where it is by then.
+- Uses Google Play services' location library, new in the app.
+
 ## 2026-12-30: Questions reach the model with their question mark
 
 Server only.

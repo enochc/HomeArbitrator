@@ -750,6 +750,17 @@ impl Presence {
         names
     }
 
+    pub fn name_of(&self, beacon: &str) -> Option<String> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).names.get(&norm_beacon(beacon)).cloned()
+    }
+
+    /// A scanner hears this phone, or did a moment ago.
+    pub fn heard_at(&self, beacon: &str, now: Instant) -> bool {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let last = st.beacons.get(&norm_beacon(beacon)).and_then(|t| t.last_any);
+        last.is_some_and(|seen| now.saturating_duration_since(seen) <= STALE_AFTER)
+    }
+
     /// The people `who` picks by name have left home: take each out of their
     /// room, once no scanner hears their phone. The flag says that one still
     /// does, so it's worth asking again.

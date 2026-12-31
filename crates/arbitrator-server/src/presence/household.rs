@@ -151,11 +151,11 @@ fn take_out(app: &Arc<App>, now: Instant) -> bool {
 
 // ---------- What the app shows and changes ----------
 
-fn source(app: &App) -> Option<&Arc<dyn Connector>> {
+pub(super) fn source(app: &App) -> Option<&Arc<dyn Connector>> {
     app.connectors.iter().find(|c| c.household().is_some())
 }
 
-fn refused(e: ConnectorError) -> Response {
+pub(super) fn refused(e: ConnectorError) -> Response {
     tracing::warn!("presence: people: {e}");
     let status = match e {
         ConnectorError::Unsupported => StatusCode::UNPROCESSABLE_ENTITY,
