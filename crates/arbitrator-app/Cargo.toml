@@ -6,6 +6,16 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+# `cargo bundle` makes "Home Arbitrator.app" from this (cargo install cargo-bundle).
+[package.metadata.bundle]
+name = "Home Arbitrator"
+identifier = "com.enoch.arbitrator"
+icon = ["assets/icon-512.png", "assets/icon-128.png"]
+category = "public.app-category.utilities"
+
+[package.metadata.bundle.osx]
+info_plist_exts = ["assets/Info.plist.ext"]
+
 [lib]
 # cdylib is what Android loads (M5); rlib lets the desktop binary link the same code.
 crate-type = ["cdylib", "rlib"]

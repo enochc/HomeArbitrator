@@ -2782,7 +2782,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
 
     #[cfg(target_os = "macos")]
-    dock::set_icon();
+    dock::set_icon_after_launch();
 
     let res = ui.run();
     flush_prefs();
