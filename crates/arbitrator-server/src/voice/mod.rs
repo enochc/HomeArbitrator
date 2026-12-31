@@ -7,6 +7,8 @@
 //!    weather questions are answered directly. The sun comes from `sun.sun` in
 //!    the database (pushed by Home Assistant), the forecast from Home
 //!    Assistant's REST API.
+//!    "Play ..." goes to the speaker in the room as a request for its own
+//!    assistant, and "tell the TV ..." shows a message on it (media.rs).
 //! 2. "What room am I in" is answered from the room the phone sent.
 //!    Questions about a device's state ("is the porch light on") or a room's
 //!    ("are the lights on") are answered from the database (state.rs).
@@ -32,6 +34,7 @@
 mod house;
 pub mod lexicon;
 mod logic;
+mod media;
 mod state;
 mod weather;
 
@@ -421,6 +424,18 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
         v.edited();
         return direct_reply(heard, "memory", ok, say, started);
     }
+    // Before the questions: a message for the TV may be about the time or the
+    // weather, and so may a song.
+    if media::may_be(heard) {
+        match snapshot(&app.lock_db()) {
+            Ok(snap) => {
+                if let Some(out) = play_or_show(app, rt, heard, room, &snap, started) {
+                    return out;
+                }
+            }
+            Err(e) => tracing::error!("voice: could not read the database: {e}"),
+        }
+    }
     if let Some(say) = house::clock_answer(heard, house::now()) {
         return direct_reply(heard, "clock", true, say, started);
     }
@@ -583,6 +598,38 @@ fn run_inner(app: &App, rt: &Handle, heard: &str, room: Option<&str>) -> Value {
         "gate": gate,
         "ms": started.elapsed().as_millis() as u64,
     })
+}
+
+/// Music for a speaker, or a message for a TV. None when it's neither.
+fn play_or_show(app: &App, rt: &Handle, heard: &str, room: Option<&str>, snap: &Snapshot, started: Instant) -> Option<Value> {
+    let rooms: Vec<RoomName> = snap.home.rooms.iter().map(Into::into).collect();
+    let (action, entity_id, ok, say) = match media::command(heard, room, &rooms, &snap.entities)? {
+        media::Media::Say(say) => ("answer", String::new(), false, say),
+        media::Media::Do { action, id, text, say } => {
+            let name = entity_name(snap, &id);
+            let off = snap.home.devices.iter().flat_map(|d| &d.entities).any(|e| {
+                e.id == id && e.state.as_ref().is_some_and(|s| s.value == "off")
+            });
+            let source = snap.sources.get(&id);
+            let connector = source.and_then(|s| app.connectors.iter().find(|c| c.id() == s));
+            let (ok, say) = match connector {
+                _ if off && action == media::SHOW => (false, lex().say("tv_is_off", &[("name", &name)])),
+                None => (false, lex().say("cant_reach", &[("name", &name)])),
+                Some(c) => {
+                    let a = Action { external_id: id.clone(), action: action.into(), option: Some(text), ..Default::default() };
+                    match rt.block_on(c.execute(&a)) {
+                        Ok(_) => (true, say),
+                        Err(e) => (false, no_response(snap, c.id(), &a, &e)),
+                    }
+                }
+            };
+            (action, id, ok, say)
+        }
+    };
+    let mut out = direct_reply(heard, "media", ok, say, started);
+    out["action"] = json!(action);
+    out["entity_id"] = json!(entity_id);
+    Some(out)
 }
 
 /// "Remember that ...", "forget ...", "what do you remember".

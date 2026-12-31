@@ -59,7 +59,7 @@ async fn fake_ha(token_ok: bool) -> (String, tokio::sync::mpsc::UnboundedReceive
                 ]),
                 "person/list" => json!({ "storage": [{ "id": "sam_1", "name": "Sam", "device_trackers": ["device_tracker.router"] }], "config": [] }),
                 "person/update" | "person/create" => json!({}),
-                "call_service" => json!({ "context": {} }),
+                "call_service" | "execute_script" => json!({ "context": {} }),
                 "config/floor_registry/create" => json!({ "floor_id": "upstairs", "name": m["name"], "level": m["level"] }),
                 "config/area_registry/update" => json!({ "area_id": m["area_id"] }),
                 "config/entity_registry/update" => json!({ "entity_entry": { "entity_id": m["entity_id"] } }),
@@ -148,6 +148,24 @@ async fn execute_sends_one_call_service() {
     assert_eq!(call["service"], "turn_on");
     assert_eq!(call["service_data"], json!({ "brightness_pct": 40.0 }));
     assert_eq!(call["target"], json!({ "entity_id": "light.one" }));
+}
+
+#[tokio::test]
+async fn text_goes_out_as_one_script_step() {
+    let (url, mut seen) = fake_ha(true).await;
+    let action = Action {
+        external_id: "media_player.tv".into(),
+        action: "show_message".into(),
+        option: Some("Dinner is ready".into()),
+        ..Default::default()
+    };
+    let sent = connector(url, "good").execute_all(&[action]).await;
+    assert!(sent[0].is_ok(), "{sent:?}");
+    let _auth = seen.recv().await.unwrap();
+    let call = seen.recv().await.unwrap();
+    assert_eq!(call["type"], "execute_script");
+    assert_eq!(call["sequence"].as_array().unwrap().len(), 1);
+    assert_eq!(call["sequence"][0]["data"], json!({ "message": "Dinner is ready" }));
 }
 
 #[tokio::test]

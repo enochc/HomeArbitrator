@@ -1,6 +1,7 @@
 {
   "_about": "Voice vocabulary and spoken replies for one language. Words are matched whole, after lower-casing and turning punctuation into spaces; an entry can be several words. Copy this file to add a language, then point ARB_VOICE_LEXICON at it. Keys left out fall back to English.",
   "_about_questions": "A sentence is a question when it opens with one of question_starts or ends with one of question_ends (such as Japanese か; put a space in front to match a whole word only, as in Turkish ' mi'). question_form is how a question is written for the model, with {text} as the words heard: '{text}?' in English, '¿{text}?' in Spanish, '{text};' in Greek.",
+  "_about_patterns": "play, tv_message and tv_not_message are whole sentences with slots: {what} is what to play, {tv} a TV and {message} the words for its screen. A slot can stand anywhere, so the verb may come last. say.play_request is how the speaker's own assistant is asked, in the language it is set to.",
   "language": "en",
   "on_off_verbs": [
     "turn",
@@ -268,6 +269,45 @@
     "turned",
     "switched"
   ],
+  "play": [
+    "play {what}",
+    "please play {what}",
+    "can you play {what}",
+    "could you play {what}",
+    "will you play {what}",
+    "would you play {what}",
+    "start playing {what}"
+  ],
+  "place_links": [
+    "in the",
+    "on the",
+    "in",
+    "on"
+  ],
+  "tv_words": [
+    "tv",
+    "t v",
+    "television"
+  ],
+  "tv_message": [
+    "tell the {tv} that {message}",
+    "tell the {tv} {message}",
+    "show a message on the {tv} saying {message}",
+    "show a message on the {tv} that says {message}",
+    "put a message on the {tv} saying {message}",
+    "put a message on the {tv} that says {message}",
+    "send a message to the {tv} saying {message}",
+    "send a message to the {tv} that says {message}",
+    "show the message {message} on the {tv}",
+    "put the message {message} on the {tv}",
+    "send the message {message} to the {tv}",
+    "say {message} on the {tv}",
+    "write {message} on the {tv}",
+    "message the {tv} {message}"
+  ],
+  "tv_not_message": [
+    "tell the {tv} to {message}"
+  ],
   "hints": {
     "climate": [
       "temp",
@@ -352,6 +392,15 @@
     "one_already_off": "{name} is already off.",
     "group_already_on": "The {group} are already on.",
     "group_already_off": "The {group} are already off.",
+    "play_request": "play {what}",
+    "asked_to_play": "Asking {name} to play {what}.",
+    "no_player_there": "I don't see a speaker in the {room} that I can ask to play that. Try saying another room.",
+    "which_player": "I can ask more than one speaker: {names}. Say which one.",
+    "no_player_room": "I don't know which room you're in. Say where to play it, like \"play jazz in the family room\".",
+    "shown_on_tv": "Showing that on {name}.",
+    "tv_is_off": "{name} is off, so nobody would see that.",
+    "no_message_tv": "I don't see a TV that can show messages.",
+    "which_tv": "I can show that on more than one TV: {names}. Say which one.",
     "one_silent": "{name} isn't responding right now.",
     "some_silent": "{count} {kinds} aren't responding right now."
   }

@@ -493,7 +493,8 @@ async fn post_action(
     }
     // A button has no state worth waiting for, and a hold-to-dim stop must
     // not queue behind its start.
-    if entity.domain == "button" {
+    // Nor does a request or a message show in any state.
+    if entity.domain == "button" || matches!(req.action.as_str(), "ask_assistant" | "show_message") {
         return Json(device).into_response();
     }
     let asked = vec![Asked { settles: true, ..Asked::of(id, entity) }];

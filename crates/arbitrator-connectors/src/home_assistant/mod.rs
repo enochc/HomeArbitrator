@@ -35,7 +35,7 @@ use tokio::sync::mpsc;
 
 use crate::{Assistant, Connector, ConnectorError, Household, LayoutSync, Push, PushSource, Understood};
 pub use map::{
-    actions_for, build_discovery, entity_state, ignored_entities, repeatable, service_for, tidy_name, wanted_domain,
+    actions_for, build_discovery, entity_state, ignored_entities, repeatable, service_for, text_step, tidy_name, wanted_domain,
     DEFAULT_DOMAINS, DEFAULT_IGNORE_PLATFORMS,
 };
 
@@ -434,6 +434,11 @@ impl Connector for HomeAssistant {
     }
 
     async fn execute(&self, action: &Action) -> Result<Outcome, ConnectorError> {
+        if let Some(step) = text_step(action) {
+            let msg = json!({ "type": "execute_script", "sequence": [step] });
+            let sent = ws::within(TIMEOUT, self.command(msg, repeatable(&action.action))).await;
+            return sent.map(|_| Outcome { ok: true });
+        }
         let service = service_for(action).ok_or(ConnectorError::Unsupported)?;
         self.call_service(&service, &[&action.external_id], repeatable(&action.action)).await
     }

@@ -225,6 +225,13 @@ request, for voice and for the "Lights follow people" rule: the ones picked in
 the room's settings (`room_lights.rs`). With none picked, voice still takes
 every light there.
 
+Two actions take text, in `option`: `ask_assistant` has an Echo carry out a
+request as if it had been spoken to it, and `show_message` puts a message on
+an LG TV. Voice uses them for "play jazz in the family room" and "tell the TV
+dinner is ready" (`voice/media.rs`). They need Home Assistant's Alexa Devices
+and LG webOS TV integrations, each Echo and TV in its room, and a token of an
+administrator.
+
 Layout write-back is the other direction, and works the same way for any
 source. A connector that keeps its own rooms and floors implements
 `LayoutSync` and returns it from `Connector::layout`. The server then sends

@@ -5,6 +5,16 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-31: Music on an Echo and messages on the TV
+
+Server only. Needs one refresh after the deploy, and the two integrations in Home Assistant.
+
+- **"Play ...":** goes to the Echo in the speaker's room, or the room or Echo named at the end ("play jazz in the family room"), as if it had been said to it. Uses Home Assistant's Alexa Devices integration. "On the TV" goes to a Fire TV stick listed there, if there is one.
+- **"Tell the TV dinner is ready":** shows the message on an LG TV through the LG webOS TV integration. A TV that is off gets nothing, and the reply says so.
+- Entities behind them list two new actions, `ask_assistant` and `show_message`, which take text as the action's `option` (`text_action` and `text_step` in `home_assistant/map.rs`). Another source can offer the same actions.
+- The sentences are patterns in `voice/lang/en.json` (`play`, `tv_message`), so a translation can put the words in any order.
+- Checked against Home Assistant 2026.12.2 with both integrations loaded and stand-ins for Amazon and the TV, not yet with a real Echo or TV.
+
 ## 2026-12-31: Color wheel for lights
 
 App only; the server already took a saturation.

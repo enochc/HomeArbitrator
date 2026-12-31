@@ -159,7 +159,7 @@ The model is Qwen2.5-1.5B-Instruct Q4\_0 under llama-server on a Raspberry Pi 5.
 - **Grammar from capabilities.** The one-line action grammar is generated from `entities`, so each device still only gets the actions that fit it.
 - **State questions skip the model.** "Is the porch light on" or "what's the loft at" are answered straight from `state`, in milliseconds and without guessing.
 - **Keep-warm follows the data.** A warm-up request runs when llama-server comes up, or when devices, names or facts change the prompt.
-- **Pipeline order:** direct answers (memory, clock, sun, weather, "what room am I in", device state), then the phrase matcher, then Home Assistant Assist, then the model.
+- **Pipeline order:** music for an Echo and messages for the TV, direct answers (memory, clock, sun, weather, "what room am I in", device state), then the phrase matcher, then Home Assistant Assist, then the model.
 - **Common commands skip the model.** On/off, brightness, color, warm or cool white and thermostat settings are matched directly, by device name or by room.
 - **The answer gate is a switch.** It is open by default, so the model may answer anything except date arithmetic, which it gets wrong. Closed, it answers only math, unit conversions, house facts and small talk. The app marks replies the model wrote.
 - **Words live in a language file.** What voice listens for and the replies it builds come from `voice/lang/en.json`; `ARB_VOICE_LEXICON` points at a translation. That includes how a question is recognized (by its opening or its ending) and how it is written for the model (`{text}?`, `¿{text}?`).

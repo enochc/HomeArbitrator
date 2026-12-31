@@ -343,7 +343,9 @@ pub struct ActionRequest {
     /// `next`, `previous`, and the actions that take an `option` from the
     /// entity's [`Controls`]: `set_preset`, `set_direction`, `set_mode`,
     /// `set_fan_mode`, `set_swing_mode`, `set_effect`, `select_source`,
-    /// `set_sound_mode`.
+    /// `set_sound_mode`. Two take any text as their `option`:
+    /// `ask_assistant` (a request for the speaker's own assistant, such as
+    /// "play some jazz") and `show_message` (a message on the TV's screen).
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<f64>,

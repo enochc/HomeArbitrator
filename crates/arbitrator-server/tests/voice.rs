@@ -30,7 +30,12 @@ fn entity(id: &str, name: &str, domain: &str, value: &str) -> DiscoveredEntity {
         domain: domain.into(),
         device: Some(DiscoveredDevice { external_id: id.into(), name: name.into(), area: Some("k".into()) }),
         area: None,
-        actions: if domain == "light" { vec!["turn_on".into(), "turn_off".into()] } else { vec![] },
+        actions: match (domain, id) {
+            ("light", _) => vec!["turn_on".into(), "turn_off".into()],
+            (_, "media_player.echo") => vec!["ask_assistant".into()],
+            ("media_player", _) => vec!["show_message".into()],
+            _ => vec![],
+        },
         via: vec![],
         hidden: false,
         controls: None,
@@ -53,6 +58,9 @@ impl Connector for Fake {
             entities: vec![
                 entity("light.k", "Kitchen light", "light", "off"),
                 entity("binary_sensor.back_door", "Back door", "binary_sensor", "off"),
+                entity("media_player.echo", "Echo", "media_player", "idle"),
+                entity("media_player.tv", "TV", "media_player", "on"),
+                entity("media_player.old_tv", "Old TV", "media_player", "off"),
             ],
         })
     }
@@ -127,6 +135,28 @@ async fn commands_run_through_the_connector_and_are_logged() {
         .await
         .unwrap();
     assert_eq!(logged, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn music_and_tv_messages_reach_the_connector() {
+    let (r, _, fake, token) = setup().await;
+    let v = say(&r, &token, "play what time is it in the kitchen").await;
+    assert_eq!((v["source"].as_str(), v["ok"].as_bool()), (Some("media"), Some(true)), "{v}");
+    assert_eq!(v["say"], "Asking Echo to play what time is it.");
+    let v = say(&r, &token, "tell the TV that it will rain today").await;
+    assert_eq!((v["say"].as_str(), v["entity_id"].as_str()), (Some("Showing that on TV."), Some("media_player.tv")), "{v}");
+    // A TV that is off gets nothing.
+    let v = say(&r, &token, "tell the old TV hello").await;
+    assert_eq!((v["ok"].as_bool(), v["say"].as_str()), (Some(false), Some("Old TV is off, so nobody would see that.")));
+    let done = fake.done.lock().unwrap();
+    let got: Vec<_> = done.iter().map(|a| (a.external_id.as_str(), a.action.as_str(), a.option.as_deref().unwrap())).collect();
+    assert_eq!(
+        got,
+        [
+            ("media_player.echo", "ask_assistant", "play what time is it"),
+            ("media_player.tv", "show_message", "It will rain today"),
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

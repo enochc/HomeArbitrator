@@ -412,6 +412,8 @@ pub fn repeatable(action: &str) -> bool {
             | "start_dimming"
             | "stop_dimming"
             | "cycle_white"
+            | "ask_assistant"
+            | "show_message"
     )
 }
 
@@ -456,6 +458,47 @@ pub fn believed_state_service(platform: Option<&str>, domain: &str) -> Option<&'
     match (platform, domain) {
         (Some("bond"), "light") => Some("set_light_power_tracked_state"),
         (Some("bond"), "switch") => Some("set_switch_power_tracked_state"),
+        _ => None,
+    }
+}
+
+/// Longest text for an action that takes one.
+const MAX_TEXT_LEN: usize = 500;
+
+/// The action a media player takes free text for (in `option`), by the
+/// integration behind it. An Echo carries out a request as if it had been
+/// spoken to it; an LG TV shows a message over whatever is on.
+pub fn text_action(platform: Option<&str>, domain: &str) -> Option<&'static str> {
+    match (platform, domain) {
+        (Some("alexa_devices"), "media_player") => Some("ask_assistant"),
+        (Some("webostv"), "media_player") => Some("show_message"),
+        _ => None,
+    }
+}
+
+/// The script step for a [`text_action`]. Neither service takes an entity:
+/// Alexa's wants the device, and each LG TV has a notify service of its own,
+/// named after its integration entry. Home Assistant looks both up from the
+/// entity when it runs the step, so a renamed TV or a new Echo needs nothing
+/// here. `None` for other actions, and without text.
+pub fn text_step(a: &Action) -> Option<Value> {
+    // It goes into a quoted string of the templates below.
+    let id = &a.external_id;
+    if !id.starts_with("media_player.") || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.')) {
+        return None;
+    }
+    let text = a.option.as_deref().map(str::trim).filter(|t| !t.is_empty() && t.chars().count() <= MAX_TEXT_LEN)?;
+    // Someone's words are never a template.
+    let text = text.replace('{', "(").replace('}', ")");
+    match a.action.as_str() {
+        "ask_assistant" => Some(json!({
+            "action": "alexa_devices.send_text_command",
+            "data": { "device_id": format!("{{{{ device_id('{id}') }}}}"), "text_command": text },
+        })),
+        "show_message" => Some(json!({
+            "action": format!("notify.{{{{ config_entry_attr(config_entry_id('{id}'), 'title') | slugify }}}}"),
+            "data": { "message": text },
+        })),
         _ => None,
     }
 }
@@ -649,6 +692,7 @@ pub fn build_discovery(
             if believed_state_service(platform, &domain).is_some() {
                 a.push("set_believed_on".into());
             }
+            a.extend(text_action(platform, &domain).map(str::to_string));
             a
         };
         let controls = entity_controls(&domain, s, &actions);
@@ -720,6 +764,50 @@ mod tests {
         assert_eq!(route(Some("hue"), Some("Hue")), ["hue"]);
         assert_eq!(route(Some("hue"), Some("Signify Netherlands B.V.")), ["hue", "Signify Netherlands B.V."]);
         assert_eq!(route(None, None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn echos_and_lg_tvs_take_text() {
+        let states = json!([
+            { "entity_id": "media_player.echo", "state": "idle", "attributes": { "friendly_name": "Echo" } },
+            { "entity_id": "media_player.tv", "state": "on", "attributes": { "friendly_name": "TV" } },
+            { "entity_id": "media_player.other", "state": "on", "attributes": { "friendly_name": "Other" } }
+        ]);
+        let entities = json!([
+            { "entity_id": "media_player.echo", "platform": "alexa_devices" },
+            { "entity_id": "media_player.tv", "platform": "webostv" },
+            { "entity_id": "media_player.other", "platform": "sonos" }
+        ]);
+        let d = build_discovery(&states, &json!([]), None, &json!([]), &entities, &[], &[]);
+        let takes = |id: &str, action: &str| {
+            d.entities.iter().find(|e| e.external_id == id).unwrap().actions.iter().any(|a| a == action)
+        };
+        assert!(takes("media_player.echo", "ask_assistant") && !takes("media_player.echo", "show_message"));
+        assert!(takes("media_player.tv", "show_message") && !takes("media_player.tv", "ask_assistant"));
+        assert!(!takes("media_player.other", "ask_assistant") && !takes("media_player.other", "show_message"));
+    }
+
+    #[test]
+    fn text_goes_out_as_plain_words() {
+        let a = |id: &str, action: &str, text: &str| Action {
+            external_id: id.into(),
+            action: action.into(),
+            option: Some(text.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            text_step(&a("media_player.echo", "ask_assistant", " play jazz ")).unwrap(),
+            json!({ "action": "alexa_devices.send_text_command",
+                    "data": { "device_id": "{{ device_id('media_player.echo') }}", "text_command": "play jazz" } })
+        );
+        let tv = text_step(&a("media_player.tv", "show_message", "{{ states('lock.front') }}")).unwrap();
+        assert_eq!(tv["action"], "notify.{{ config_entry_attr(config_entry_id('media_player.tv'), 'title') | slugify }}");
+        assert_eq!(tv["data"]["message"], "(( states('lock.front') ))");
+        assert!(text_step(&a("media_player.tv", "show_message", "  ")).is_none());
+        assert!(text_step(&a("media_player.tv') }}", "show_message", "hi")).is_none());
+        assert!(text_step(&a("light.tv", "show_message", "hi")).is_none());
+        assert!(text_step(&a("media_player.tv", "turn_on", "hi")).is_none());
+        assert!(!repeatable("show_message") && !repeatable("ask_assistant"));
     }
 
     #[test]

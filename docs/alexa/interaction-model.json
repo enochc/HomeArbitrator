@@ -220,6 +220,18 @@
           ]
         },
         {
+          "name": "Say_tell",
+          "slots": [
+            {
+              "name": "rest",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "tell {rest}"
+          ]
+        },
+        {
           "name": "Say_pause",
           "slots": [
             {

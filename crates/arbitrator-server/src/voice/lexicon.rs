@@ -58,6 +58,16 @@ pub struct Lexicon {
     pub ask_on_off: Vec<String>,
     pub whole_house: Vec<String>,
     pub on_off_fillers: Vec<String>,
+    /// Ways to ask for something to be played, with `{what}` where it goes.
+    pub play: Vec<String>,
+    /// Words that link a request to a place or device at its end ("in the").
+    pub place_links: Vec<String>,
+    /// Words for a TV, also found in the names of the things plugged into it.
+    pub tv_words: Vec<String>,
+    /// Ways to put a message on a TV, with `{tv}` and `{message}`. The first
+    /// that fits wins. One that also fits `tv_not_message` is a command.
+    pub tv_message: Vec<String>,
+    pub tv_not_message: Vec<String>,
     /// Device kind -> word starts that point at it (thermostat, lock, cover).
     pub hints: HashMap<String, Vec<String>>,
     say: HashMap<String, String>,
