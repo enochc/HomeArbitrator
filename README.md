@@ -399,6 +399,18 @@ runs on whatever JDK your setup picks (`JAVA_HOME`, `org.gradle.java.home` or
 Android Studio's Gradle JDK); any JDK from 17 to 26 works. The app compiles to
 Java 17 bytecode either way.
 
+To share the app with family, build a copy into Google Drive:
+
+```bash
+scripts/app-share.sh   # My Drive/Home Arbitrator/HomeArbitrator.apk
+```
+
+It prints the file's link, which stays the same when you run it again for a new
+version. Share the file in Drive with each person's address; the script never
+shares it. This copy has no server address in it, so it comes from the invite
+or is typed during setup. People install a new version over the old one and
+stay logged in, as long as both are signed with the same key.
+
 `local.properties` (gitignored) needs `sdk.dir`, which Android Studio writes
 when you open `android/`. The release build is signed with the debug key for
 now.
