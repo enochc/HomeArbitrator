@@ -1028,6 +1028,9 @@ export component AppWindow inherits Window {
     // it could control.
     in property <bool> room-menu-follow-on;
     in property <bool> room-menu-follow-any;
+    // The rule is on here and the server has the sunset setting; and that setting.
+    in property <bool> room-menu-sunset-known;
+    in property <bool> room-menu-sunset-on;
     in property <[RuleLightItem]> room-menu-lights;
     in-out property <string> room-menu-merge-name;
     // The room's scanners that reported since the server started, and whether
@@ -1158,6 +1161,7 @@ export component AppWindow inherits Window {
     in property <int> off-after: -1;
     callback set-room-rule(string, int, bool);
     callback set-off-after(string, int);
+    callback set-lights-at-sunset(int, bool);
     callback set-light-follows(int, bool);
 
     // Phones and narrow windows get one page at a time and three tabs; wider
@@ -2081,6 +2085,38 @@ export component AppWindow inherits Window {
                             enabled: !root.busy && (root.room-menu-follow-on || root.room-menu-follow-any);
                             active-color: Theme.accent;
                             toggled(on) => { root.set-room-rule("lights_follow", root.room-menu-room, on); }
+                        }
+                    }
+                }
+                if root.room-menu-sunset-known: HorizontalLayout {
+                    padding-left: 12px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: @tr("Also at sunset");
+                            color: Theme.text;
+                            font-size: 14px;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: @tr("Lights come on when the sun sets if someone is already here.");
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ToggleSwitch {
+                            label: @tr("Also at sunset");
+                            checked: root.room-menu-sunset-on;
+                            controlled: true;
+                            enabled: !root.busy;
+                            active-color: Theme.accent;
+                            toggled(on) => { root.set-lights-at-sunset(root.room-menu-room, on); }
                         }
                     }
                 }

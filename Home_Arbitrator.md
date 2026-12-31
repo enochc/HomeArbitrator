@@ -125,7 +125,7 @@ The main routes; the README covers most of them in more detail:
 | `GET /v1/presence/watch` | Held open until one phone's room changes |
 | `POST /v1/presence/report`, `/register`, `/motion`, `/away`, `/room`, `/mark`, `/unmark`, `/name`, `/forget`, `/scanner`, `/scanner/dismiss`, `/edge`, `/edge/try` | Scanner sightings, and what phones and people report |
 | `POST /v1/alexa` | A private Alexa skill, "Alexa, tell Arbi to ...". Off unless set up; see [docs/alexa/README.md](docs/alexa/README.md) |
-| `PUT /v1/rooms/{id}/rules/{rule}` | Switch a ready-made rule on or off in one room (`lights_follow`: from sunset to sunrise, lights on when someone comes in, off when the last person leaves; `lights_follow` on a device puts it in or takes it out) |
+| `PUT /v1/rooms/{id}/rules/{rule}` | Switch a ready-made rule on or off in one room (`lights_follow`: from sunset to sunrise, lights on when someone comes in, off when the last person leaves, and on at sunset for someone already there unless `lights_at_sunset` is off for the room; `lights_follow` on a device puts it in or takes it out) |
 | `GET`, `POST /v1/automations`, `PUT`, `DELETE /v1/automations/{id}`, `POST /v1/automations/{id}/state`, `/run` | Structured When / If / Then automations compiled to Home Assistant (`arbitrator_*`), plus listing/removing legacy `homevoice_*` automations and toggling/running other HA automations |
 
 Not built yet: `GET /v1/events?since=` (activity feed).

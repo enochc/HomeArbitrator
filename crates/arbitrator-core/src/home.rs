@@ -1,6 +1,6 @@
 //! The read model behind `GET /v1/home`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use arbitrator_api::{Device, Entity, Floor, Home, House, Room, State};
 use rusqlite::{Connection, Result};
@@ -72,6 +72,12 @@ pub fn lights_follow(conn: &Connection) -> Result<HashMap<i64, bool>> {
     conn.prepare_cached("SELECT id, lights_follow FROM devices WHERE lights_follow IS NOT NULL")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()
+}
+
+/// The rooms where "Lights follow people" leaves the lights alone at sunset,
+/// even with someone there.
+pub fn no_lights_at_sunset(conn: &Connection) -> Result<HashSet<i64>> {
+    conn.prepare_cached("SELECT id FROM rooms WHERE lights_at_sunset = 0")?.query_map([], |r| r.get(0))?.collect()
 }
 
 fn load_devices(conn: &Connection, only: Option<i64>, include_hidden: bool) -> Result<Vec<Device>> {

@@ -257,6 +257,10 @@ pub struct RoomPatch {
     pub aliases: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
     pub floor_id: Option<Option<i64>>,
+    /// Whether "Lights follow people" also turns the lights on at sunset when
+    /// someone is already in the room. On until it is switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lights_at_sunset: Option<bool>,
 }
 
 /// `POST /v1/floors` makes a floor; `PATCH /v1/floors/{id}` changes one
@@ -928,7 +932,8 @@ pub struct AutomationsResponse {
 /// The ready-made rules a room can have. The app words them.
 pub mod room_rules {
     /// After dark: lights on when the first person comes in, off when the
-    /// last one leaves.
+    /// last one leaves. Also on at sunset with someone already there, unless
+    /// the room has that switched off.
     pub const LIGHTS_FOLLOW: &str = "lights_follow";
 }
 
@@ -945,6 +950,10 @@ pub struct RoomRule {
     /// Every device there the rule could control, in it or not.
     #[serde(default)]
     pub lights: Vec<RuleLight>,
+    /// Lights also come on at sunset when someone is already there. Change it
+    /// with `lights_at_sunset` in [`RoomPatch`]. `None` from a server without it.
+    #[serde(default)]
+    pub at_sunset: Option<bool>,
 }
 
 /// A light, or a plug that may power one, a room rule could control.

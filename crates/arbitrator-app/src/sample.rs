@@ -410,6 +410,7 @@ pub fn automations() -> arbitrator_api::AutomationsResponse {
                     enabled: r.name == "Bedroom",
                     controls: lights.iter().filter(|l| l.included).map(|l| l.name.clone()).collect(),
                     lights,
+                    at_sunset: Some(true),
                 }
             })
             .collect(),
