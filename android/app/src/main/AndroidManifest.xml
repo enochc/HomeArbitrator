@@ -57,6 +57,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The button on the page an invite's link leads to
+                 (arbitrator-server's join.html). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="homearbitrator" android:host="join" />
+            </intent-filter>
         </activity>
 
         <receiver

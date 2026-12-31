@@ -954,3 +954,32 @@ fn setup_asks_one_thing_at_a_time() {
     }
     assert!(!press(&ui, Key::Back));
 }
+
+#[test]
+fn an_invites_text_ends_with_its_link() {
+    let (ui, _screen) = phone();
+    ui.set_add_code("ABCD-EFGH".into());
+    ui.set_invite_link(setup::invite_link("https://h.example.net", "ABCDEFGH").into());
+    for download in ["", "https://files.example.net/app"] {
+        ui.set_app_download(download.into());
+        let text = ui.get_invite_text();
+        assert!(text.contains(download) && text.contains("ABCD-EFGH"), "{text}");
+        assert!(text.ends_with(" https://h.example.net/v1/join#ABCDEFGH"), "{text}");
+    }
+}
+
+#[test]
+fn back_leaves_an_opened_invite_unused() {
+    let (ui, _screen) = phone();
+    let used = Rc::new(std::cell::Cell::new(false));
+    ui.on_accept_invite({
+        let used = used.clone();
+        move || used.set(true)
+    });
+    ui.set_invite_server("https://h.example.net".into());
+    ui.set_invite_open(true);
+    settle();
+    assert!(ui.get_dialog_open());
+    assert!(press(&ui, Key::Back));
+    assert!(!ui.get_invite_open() && !used.get());
+}

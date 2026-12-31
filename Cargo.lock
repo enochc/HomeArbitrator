@@ -373,6 +373,7 @@ dependencies = [
  "slint-build",
  "tts",
  "ureq",
+ "url",
  "whisper-rs",
 ]
 

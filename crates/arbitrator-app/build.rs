@@ -1,7 +1,8 @@
 fn main() {
     let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
     slint_build::compile_with_config("ui/app.slint", config).expect("compile ui/app.slint");
-    default_server();
+    built_in_setting("ARB_APP_SERVER");
+    built_in_setting("ARB_APP_DOWNLOAD");
     android_libcxx_shim();
 }
 
@@ -27,20 +28,20 @@ fn android_libcxx_shim() {
     println!("cargo:rustc-link-lib=static:+whole-archive=arbitrator_libcxx_shim");
 }
 
-/// The server the app points at before anything is saved comes from
-/// `ARB_APP_SERVER`, in the environment or the workspace's `.env` (gitignored),
-/// so the home's real address never lands in the repo. Unset means empty.
-fn default_server() {
-    const KEY: &str = "ARB_APP_SERVER";
+/// The server the app points at before anything is saved (`ARB_APP_SERVER`) and
+/// where an invite says to get the app (`ARB_APP_DOWNLOAD`) come from the
+/// environment or the workspace's `.env` (gitignored), so the home's real
+/// addresses never land in the repo. Unset means empty.
+fn built_in_setting(key: &str) {
     let env_file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.env");
-    println!("cargo:rerun-if-env-changed={KEY}");
+    println!("cargo:rerun-if-env-changed={key}");
     println!("cargo:rerun-if-changed={}", env_file.display());
     let from_file = || {
         std::fs::read_to_string(&env_file).ok()?.lines().find_map(|line| {
             let (k, v) = line.trim().split_once('=')?;
-            (k.trim() == KEY).then(|| v.trim().trim_matches('"').to_string())
+            (k.trim() == key).then(|| v.trim().trim_matches('"').to_string())
         })
     };
-    let value = std::env::var(KEY).ok().or_else(from_file).unwrap_or_default();
-    println!("cargo:rustc-env={KEY}={value}");
+    let value = std::env::var(key).ok().or_else(from_file).unwrap_or_default();
+    println!("cargo:rustc-env={key}={value}");
 }

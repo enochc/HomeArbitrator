@@ -5,6 +5,7 @@ import { EdgeItem, EdgePanel, EdgeSpan, SensorPanel, SensorRow, SensorRules } fr
 import { FloorsPage } from "floors.slint";
 import { ExchangeItem, VoicePanel } from "voice.slint";
 import { Icons } from "icons.slint";
+import { AddDevice, InviteQuestion } from "invite.slint";
 import { AskLine, BottomNav, ListCard, ListRow, MorePage, Page, PageHeader, RoomsList, ScannerWarning, Sidebar } from "nav.slint";
 import { PeoplePage } from "people.slint";
 import { SetupPage, SetupStep } from "setup.slint";
@@ -397,6 +398,9 @@ component Settings inherits ScrollView {
     // Shown for a new device to type; empty before one is asked for.
     in property <string> add-code;
     callback make-code();
+    in property <string> invite-state;
+    in property <string> invite-text;
+    callback invite(string);
     // How many questions came back after a reset; -1 before one.
     in-out property <int> answers-reset;
     callback reset-answers();
@@ -697,27 +701,16 @@ component Settings inherits ScrollView {
 
             SettingsCard {
                 title: @tr("Add a device");
-                Text {
-                    text: root.add-code == "" ? @tr("Let another phone or tablet control this home, such as a family member's. It gets a code to type in.")
-                        : @tr("Open this app on the new device and type this code. It works once, for 15 minutes.");
-                    color: Theme.muted;
-                    font-size: 14px;
-                    wrap: word-wrap;
-                }
-                if root.add-code != "": Text {
-                    text: root.add-code;
-                    color: Theme.text;
-                    font-size: 30px;
-                    font-weight: 700;
-                    letter-spacing: 2px;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    padding-top: 4px;
-                    ActionButton {
-                        text: root.add-code == "" ? @tr("Show a code") : @tr("New code");
-                        enabled: !root.busy;
-                        clicked => { root.make-code(); }
+                AddDevice {
+                    is-android: root.is-android;
+                    busy: root.busy;
+                    code: root.add-code;
+                    invite-state: root.invite-state;
+                    invite-text: root.invite-text;
+                    make-code => { root.make-code(); }
+                    invite(number) => {
+                        root.typed();
+                        root.invite(number);
                     }
                 }
             }
@@ -840,6 +833,23 @@ export component AppWindow inherits Window {
     in property <string> add-code;
     callback make-code();
     callback code-made(int);
+    // The code as a link, in a message to send. The link comes last, so
+    // nothing after it is taken for a part of it.
+    in property <string> invite-link;
+    in-out property <string> invite-state;
+    // Where to get the app; may be empty.
+    in property <string> app-download;
+    out property <string> invite-text: root.app-download == ""
+        ? @tr("You're invited to our home in the Home Arbitrator app. Install the app first if you don't have it, then tap the link. It works once, for 20 minutes. If the app asks for a code, it's {}. {}", root.add-code, root.invite-link)
+        : @tr("You're invited to our home in the Home Arbitrator app. If you don't have the app, install it first: {} Then tap the link below. It works once, for 20 minutes. If the app asks for a code, it's {}. {}", root.app-download, root.add-code, root.invite-link);
+    callback invite(string);
+    // An invite was opened on this device. During the first step of setup it
+    // fills that in; else it is asked about first.
+    in-out property <bool> invited;
+    in-out property <bool> invite-open;
+    in property <string> invite-server;
+    callback open-invite(string);
+    callback accept-invite();
 
     // First launch: until its steps are done, only they show.
     in-out property <bool> setup;
@@ -1243,7 +1253,9 @@ export component AppWindow inherits Window {
     // time: a dialog, a page, then a room for the list of all rooms. False
     // when nothing is left: then Back leaves the app.
     public function go-back() -> bool {
-        if root.auto-editor-open {
+        if root.invite-open {
+            root.invite-open = false;
+        } else if root.auto-editor-open {
             root.auto-editor-open = false;
         } else if root.room-menu-open {
             if root.room-menu-merge-into != 0 {
@@ -1293,11 +1305,12 @@ export component AppWindow inherits Window {
     // Keys only arrive while something has the focus, and a text box takes
     // the focus with it when its dialog closes. So it comes back here each
     // time a layer opens or closes.
-    property <string> layers: (root.auto-editor-open ? "e" : "")
+    property <string> layers: (root.invite-open ? "i" : "")
+        + (root.auto-editor-open ? "e" : "")
         + (!root.room-menu-open ? "" : root.room-menu-flooring ? "rf" : root.room-menu-edging ? "re" : root.room-menu-merging ? "rm" : "r")
         + (!root.menu-open ? "" : root.menu-part == DeviceMenuPart.controls ? "m" : root.menu-part == DeviceMenuPart.settings ? "ms" : "ml")
         + (root.height-floor != 0 ? "h" : "");
-    out property <bool> dialog-open: root.auto-editor-open || root.room-menu-open || root.menu-open;
+    out property <bool> dialog-open: root.invite-open || root.auto-editor-open || root.room-menu-open || root.menu-open;
     changed page => {
         keys.focus();
         // Leaving Talk turns the microphone off.
@@ -1672,6 +1685,7 @@ export component AppWindow inherits Window {
                         url: root.server-url;
                         token: root.token;
                         refused: root.login-refused;
+                        invited: root.invited;
                         name <=> root.person-name;
                         names: root.setup-names;
                         home-away: root.home-away;
@@ -1699,6 +1713,9 @@ export component AppWindow inherits Window {
                             save(u, t) => { root.save-settings(u, t); }
                             add-code: root.add-code;
                             make-code => { root.make-code(); }
+                            invite-state: root.invite-state;
+                            invite-text: root.invite-text;
+                            invite(number) => { root.invite(number); }
                             server-trouble: root.error-code == "no_server" || root.error-code == "unauthorized" || root.error-code == "bad_code" || root.error-code == "network";
                             typed => { keys.focus(); }
                             answers-reset <=> root.answers-reset;
@@ -2340,6 +2357,19 @@ export component AppWindow inherits Window {
             add-action => { root.auto-add-action(); }
             remove-action(i) => { root.auto-remove-action(i); }
             save => { root.save-automation(); }
+        }
+
+        if root.invite-open: MenuDialog {
+            title: @tr("You're invited");
+            inset-top: root.inset-top;
+            inset-bottom: root.inset-bottom;
+            close => { root.invite-open = false; }
+            InviteQuestion {
+                server: root.invite-server;
+                busy: root.busy;
+                accept => { root.accept-invite(); }
+                decline => { root.invite-open = false; }
+            }
         }
     }
 }

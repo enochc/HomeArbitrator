@@ -725,7 +725,11 @@ async fn a_code_lets_one_device_in() {
     let res = r.clone().oneshot(req("POST", "/v1/clients/code", None)).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     let made: JoinCode = body(r.clone().oneshot(req("POST", "/v1/clients/code", Some(&token))).await.unwrap()).await;
-    assert_eq!(made.valid_s, 900);
+    assert_eq!(made.valid_s, 1200);
+    // An invite's page needs no token, and neither has nor takes a code.
+    let res = r.clone().oneshot(req("GET", "/v1/join", None)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
 
     let res = r.clone().oneshot(join("22222222")).await.unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);

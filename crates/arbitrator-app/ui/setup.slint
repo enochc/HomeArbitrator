@@ -49,6 +49,8 @@ component ConnectStep inherits Step {
     in property <bool> busy;
     // The server turned the code (or a token) down.
     in property <bool> refused;
+    // The address and the code came with an invite.
+    in property <bool> invited;
     callback connect(string, string);
     // An address that came with the app stays out of the way.
     property <bool> url-open;
@@ -57,11 +59,18 @@ component ConnectStep inherits Step {
         root.address = root.url;
         root.url-open = root.url == "";
     }
+    // An invite was opened while this shows.
+    changed url => {
+        root.address = root.url;
+        root.url-open = root.url == "";
+    }
+    changed token => { token-edit.text = root.token; }
     function go() {
         if !root.busy && root.address != "" && token-edit.text != "" { root.connect(root.address, token-edit.text); }
     }
-    title: @tr("Welcome");
-    text: @tr("To connect this device to your home, you need a code. On a device that's already connected, open Settings and look for “Add a device”.");
+    title: root.invited ? @tr("You're invited") : @tr("Welcome");
+    text: root.invited ? @tr("This connects this device to the home at {}. Only go on if you know who sent the invite.", root.address)
+        : @tr("To connect this device to your home, you need a code. On a device that's already connected, open Settings and look for “Add a device”.");
     if root.url-open: VerticalLayout {
         spacing: 6px;
         Caption { text: @tr("Server address"); }
@@ -82,7 +91,7 @@ component ConnectStep inherits Step {
             accepted => { root.go(); }
         }
         if root.refused: Text {
-            text: @tr("That code didn't work. Check it, or ask for a new one: each works once, for 15 minutes.");
+            text: @tr("That code didn't work. Check it, or ask for a new one: each works once, for 20 minutes.");
             color: Theme.danger;
             font-size: 14px;
             wrap: word-wrap;
@@ -186,6 +195,7 @@ export component SetupPage inherits ScrollView {
     in property <string> url;
     in property <string> token;
     in property <bool> refused;
+    in property <bool> invited;
     in-out property <string> name;
     in property <[string]> names;
     in property <HomeAwayItem> home-away;
@@ -208,6 +218,7 @@ export component SetupPage inherits ScrollView {
                 token: root.token;
                 busy: root.busy;
                 refused: root.refused;
+                invited: root.invited;
                 connect(u, t) => { root.connect(u, t); }
             }
             if root.step == SetupStep.name: NameStep {
