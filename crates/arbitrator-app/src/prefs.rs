@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::colors::Color;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -26,6 +28,8 @@ pub struct Prefs {
     pub voice: String,
     /// Rooms left out of the Room tracking page's mark buttons.
     pub tracking_hidden: Vec<String>,
+    /// Light colors picked last, newest first.
+    pub recent_colors: Vec<Color>,
 
     // Phone only. Desktop keeps them so one file works on both.
     /// Send the room presence beacon.
@@ -54,6 +58,7 @@ impl Default for Prefs {
             reply_volume: 80,
             voice: String::new(),
             tracking_hidden: Vec::new(),
+            recent_colors: Vec::new(),
             ble_beacon: true,
             ble_fast: false,
             room_alerts: false,
@@ -96,21 +101,23 @@ impl Prefs {
     /// Save to the settings file. The error is a short reason people can
     /// read, shown under the "couldn't save" banner.
     pub fn save(&self) -> Result<(), String> {
+        self.save_quietly()?;
+        #[cfg(target_os = "android")]
+        crate::android::prefs_changed();
+        Ok(())
+    }
+
+    /// [`save`](Self::save), for what the phone's services don't use: they
+    /// aren't told to read the file again.
+    pub fn save_quietly(&self) -> Result<(), String> {
         let Some(path) = settings_file() else {
             log::warn!("could not save settings: no settings folder");
             return Err("no settings folder found".into());
         };
-        match self.save_to(&path) {
-            Ok(()) => {
-                #[cfg(target_os = "android")]
-                crate::android::prefs_changed();
-                Ok(())
-            }
-            Err(e) => {
-                log::warn!("could not save settings to {}: {e}", path.display());
-                Err(format!("{}: {e}", path.display()))
-            }
-        }
+        self.save_to(&path).map_err(|e| {
+            log::warn!("could not save settings to {}: {e}", path.display());
+            format!("{}: {e}", path.display())
+        })
     }
 }
 
@@ -141,7 +148,7 @@ mod tests {
 
         assert_eq!(Prefs::load_from(&path), Prefs::default());
 
-        let p = Prefs { person_name: "Sam".into(), reply_volume: 55, speak_replies: false, ..Prefs::default() };
+        let p = Prefs { person_name: "Sam".into(), reply_volume: 55, speak_replies: false, recent_colors: vec![Color { hue: 210, saturation: 60 }], ..Prefs::default() };
         p.save_to(&path).unwrap();
         assert_eq!(Prefs::load_from(&path), p);
 

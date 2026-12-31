@@ -1,5 +1,6 @@
 import { AboutSlint, ComboBox, LineEdit, ScrollView, Spinner } from "std-widgets.slint";
 import { AutomationCardItem, AutomationEditorModal, AutomationsView, DraftListItem, RoomRuleGroup, RoomRuleItem, RuleLightItem } from "automations.slint";
+import { ColorItem, ColorLightItem, ColorPicker } from "colors.slint";
 import { Divider, MenuDialog, MenuRow } from "dialog.slint";
 import { EdgeItem, EdgePanel, EdgeSpan, SensorPanel, SensorRow, SensorRules } from "edges.slint";
 import { FloorsPage } from "floors.slint";
@@ -13,7 +14,7 @@ import { Theme } from "theme.slint";
 import { TrackingPage } from "tracking.slint";
 import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, IconButton, Labels, PersonItem, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceMenuPart, DraftListItem, EdgeItem, EdgeSpan, ExchangeItem, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SensorRow, SensorRules, SetupStep, TrackingRoomItem }
+export { AutomationCardItem, ChangeItem, ColorItem, ColorLightItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceMenuPart, DraftListItem, EdgeItem, EdgeSpan, ExchangeItem, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SensorRow, SensorRules, SetupStep, TrackingRoomItem }
 
 // The pages of the device menu. A device without controls of its own opens on
 // its settings.
@@ -995,6 +996,14 @@ export component AppWindow inherits Window {
     in property <int> people-count;
     in property <[DebugEventItem]> debug-events;
 
+    // The color wheel, over the page or the device menu it was opened from.
+    in-out property <bool> color-open;
+    in property <image> color-wheel;
+    in property <int> color-device;
+    // The light in that device, or "" for the device's own.
+    in property <string> color-entity;
+    in property <ColorLightItem> color-light;
+    in property <[ColorItem]> recent-colors;
     in-out property <bool> menu-open;
     in property <int> menu-device;
     in property <string> menu-name;
@@ -1187,6 +1196,9 @@ export component AppWindow inherits Window {
     callback room-lights(int, string, float);
     // (device, entity, action, value, option): a device menu control.
     callback device-control(int, string, string, float, string);
+    // (device, entity id or "" for the device's own)
+    callback open-colors(int, string);
+    callback pick-color(ColorItem);
     callback save-settings(string, string);
     callback open-menu(int);
     callback use-route(int, string);
@@ -1305,6 +1317,8 @@ export component AppWindow inherits Window {
     public function go-back() -> bool {
         if root.invite-open {
             root.invite-open = false;
+        } else if root.color-open {
+            root.color-open = false;
         } else if root.auto-editor-open {
             root.auto-editor-open = false;
         } else if root.room-menu-open {
@@ -1356,11 +1370,12 @@ export component AppWindow inherits Window {
     // the focus with it when its dialog closes. So it comes back here each
     // time a layer opens or closes.
     property <string> layers: (root.invite-open ? "i" : "")
+        + (root.color-open ? "c" : "")
         + (root.auto-editor-open ? "e" : "")
         + (!root.room-menu-open ? "" : root.room-menu-flooring ? "rf" : root.room-menu-edging ? "re" : root.room-menu-merging ? "rm" : "r")
         + (!root.menu-open ? "" : root.menu-part == DeviceMenuPart.controls ? "m" : root.menu-part == DeviceMenuPart.settings ? "ms" : "ml")
         + (root.height-floor != 0 ? "h" : "");
-    out property <bool> dialog-open: root.invite-open || root.auto-editor-open || root.room-menu-open || root.menu-open;
+    out property <bool> dialog-open: root.invite-open || root.auto-editor-open || root.room-menu-open || root.menu-open || root.color-open;
     property <bool> show-error: root.error-code != "" && !(root.setup && root.login-refused);
     changed page => {
         keys.focus();
@@ -1550,6 +1565,7 @@ export component AppWindow inherits Window {
                             devices: root.devices;
                             lights(name, value) => { root.room-lights(root.room-id, name, value); }
                             action(id, entity, name, value) => { root.device-action(id, entity, name, value); }
+                            colors(id) => { root.open-colors(id, ""); }
                             menu(id) => { root.open-menu(id); }
                             if root.dup-shown: VerticalLayout {
                                 padding-top: 12px;
@@ -1881,6 +1897,7 @@ export component AppWindow inherits Window {
                 controls: root.menu-controls;
                 busy: root.menu-busy;
                 control(entity, action, value, option) => { root.device-control(root.menu-device, entity, action, value, option); }
+                colors(entity) => { root.open-colors(root.menu-device, entity); }
             }
             if root.menu-part == DeviceMenuPart.controls: ListCard {
                 ListRow {
@@ -2454,6 +2471,25 @@ export component AppWindow inherits Window {
             add-action => { root.auto-add-action(); }
             remove-action(i) => { root.auto-remove-action(i); }
             save => { root.save-automation(); }
+        }
+
+        if root.color-open: MenuDialog {
+            property <bool> dragging;
+            title: root.color-light.name;
+            part: @tr("Color");
+            // The wheel keeps the finger.
+            scrolls: !self.dragging;
+            inset-top: root.inset-top;
+            inset-bottom: root.inset-bottom;
+            close => { root.color-open = false; }
+            ColorPicker {
+                wheel: root.color-wheel;
+                light: root.color-light;
+                recent: root.recent-colors;
+                changed dragging => { parent.dragging = self.dragging; }
+                picked(c) => { root.pick-color(c); }
+                white(kelvin) => { root.device-control(root.color-device, root.color-entity, "set_color_temp", kelvin, ""); }
+            }
         }
 
         if root.invite-open: MenuDialog {

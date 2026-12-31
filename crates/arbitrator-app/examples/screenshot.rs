@@ -84,14 +84,16 @@ fn main() {
     shot(&window, &ui, 1000, 640, &dir.join("desktop.png"));
     shot(&window, &ui, 400, 820, &dir.join("phone.png"));
     shot(&window, &ui, 330, 700, &dir.join("narrow.png"));
-    // The lamp's colors, behind the circle.
-    let (position, button) = (LogicalPosition::new(359.0, 188.0), PointerEventButton::Left);
-    window.set_size(PhysicalSize::new(400, 820));
-    window.dispatch_event(WindowEvent::PointerPressed { position, button });
-    window.dispatch_event(WindowEvent::PointerReleased { position, button });
-    shot(&window, &ui, 400, 820, &dir.join("colors-phone.png"));
-    window.dispatch_event(WindowEvent::PointerPressed { position, button });
-    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    // The lamp's color wheel, before and after some colors were picked.
+    screen.open_colors(&ui, 3, "");
+    shot(&window, &ui, 360, 780, &dir.join("colors-first-phone.png"));
+    let picked = [(28.0, 70.0), (210.0, 60.0), (330.0, 85.0), (130.0, 100.0), (265.0, 75.0), (50.0, 35.0)];
+    let recent: Vec<_> = picked.iter().map(|(h, s)| arbitrator_app::colors::Color::new(*h, *s)).collect();
+    arbitrator_app::show_recent_colors(&ui, &recent);
+    shot(&window, &ui, 360, 780, &dir.join("colors-phone.png"));
+    shot(&window, &ui, 320, 560, &dir.join("colors-narrow.png"));
+    shot(&window, &ui, 1000, 640, &dir.join("colors.png"));
+    ui.set_color_open(false);
     // A room with one light, and that light not answering.
     screen.room = Some(1);
     screen.render(&ui);
@@ -143,7 +145,7 @@ fn main() {
     shot(&window, &ui, 320, 560, &dir.join("device-settings-fan-narrow.png"));
     ui.set_menu_part(DeviceMenuPart::Combine);
     shot(&window, &ui, 400, 820, &dir.join("device-combine-phone.png"));
-    // A fan whose light has colors: they open from the circle.
+    // A fan whose light has colors: the wheel opens over its menu.
     let mut colored = sample::home();
     let light = colored.devices.iter_mut().find(|d| d.id == 13).unwrap().entities.iter_mut().find(|e| e.domain == "light").unwrap();
     light.state.as_mut().unwrap().attributes.insert("supported_color_modes".into(), serde_json::json!(["color_temp", "hs"]));
@@ -151,10 +153,9 @@ fn main() {
     colored.render(&ui);
     ui.set_menu_part(DeviceMenuPart::Controls);
     shot(&window, &ui, 360, 700, &dir.join("controls-colors-closed-phone.png"));
-    let (position, button) = (LogicalPosition::new(311.0, 478.0), PointerEventButton::Left);
-    window.dispatch_event(WindowEvent::PointerPressed { position, button });
-    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    colored.open_colors(&ui, 13, "light.loft_fan_light");
     shot(&window, &ui, 360, 700, &dir.join("controls-colors-phone.png"));
+    ui.set_color_open(false);
     screen.render(&ui);
     // A device with nothing but its switch opens on its settings.
     screen.open_menu(&ui, 2);

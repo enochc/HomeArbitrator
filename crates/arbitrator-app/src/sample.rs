@@ -94,6 +94,8 @@ pub fn home() -> Home {
                     "on",
                     json!({
                         "brightness": 128,
+                        "color_mode": "xy",
+                        "hs_color": [28.0, 70.0],
                         "supported_color_modes": ["color_temp", "xy"],
                         "min_color_temp_kelvin": 2000,
                         "max_color_temp_kelvin": 6500,

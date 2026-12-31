@@ -420,6 +420,7 @@ export global Labels {
         if h < 210 { return @tr("Light blue"); }
         if h < 260 { return @tr("Blue"); }
         if h < 300 { return @tr("Purple"); }
+        if h >= 345 { return @tr("Red"); }
         return @tr("Pink");
     }
 
@@ -886,7 +887,7 @@ export component Pill inherits Rectangle {
 }
 
 // Shrinks from `size` down to 12 px so a row of them fits narrow tiles.
-component Swatch inherits Rectangle {
+export component Swatch inherits Rectangle {
     in property <color> fill;
     in property <bool> enabled: true;
     in property <length> size: 22px;
@@ -951,7 +952,7 @@ component RoundButton inherits Rectangle {
     }
 }
 
-// Shows a light's color choices, or hides them again.
+// Opens a light's color wheel; or shows its whites, or hides them again.
 component ColorButton inherits Rectangle {
     // Any color, or whites only.
     in property <bool> any-color;
@@ -980,7 +981,7 @@ component ColorButton inherits Rectangle {
 }
 
 // Warm, soft and cool white.
-component Whites inherits HorizontalLayout {
+export component Whites inherits HorizontalLayout {
     in property <bool> enabled: true;
     // From 0, the warmest the light has, to 1, the coolest.
     callback chosen(float);
@@ -988,33 +989,6 @@ component Whites inherits HorizontalLayout {
     Swatch { size: 30px; fill: #ffc078; label: @tr("Warm white"); enabled: root.enabled; clicked => { root.chosen(0); } }
     Swatch { size: 30px; fill: #fff1dc; label: @tr("Soft white"); enabled: root.enabled; clicked => { root.chosen(0.5); } }
     Swatch { size: 30px; fill: #dfeaff; label: @tr("Cool white"); enabled: root.enabled; clicked => { root.chosen(1); } }
-}
-
-// What a light's color circle opens: eight hues and three whites, or
-// whichever of the two the light has.
-component ColorChoices inherits VerticalLayout {
-    in property <bool> hues;
-    in property <bool> whites;
-    in property <bool> enabled: true;
-    callback hue(float);
-    callback white(float);
-    spacing: 10px;
-    if root.hues: HorizontalLayout {
-        spacing: 6px;
-        alignment: space-between;
-        for hue in [0, 30, 55, 120, 190, 230, 280, 320]: Swatch {
-            size: 30px;
-            fill: hsv(hue, 0.85, 1.0);
-            label: Labels.hue(hue);
-            enabled: root.enabled;
-            clicked => { root.hue(hue); }
-        }
-    }
-    if root.whites: Whites {
-        alignment: start;
-        enabled: root.enabled;
-        chosen(t) => { root.white(t); }
-    }
 }
 
 // The next white of a light that only cycles through them: half warm, half cool.
@@ -1162,13 +1136,15 @@ export component DeviceTile inherits Rectangle {
     in property <DeviceItem> device;
     // (entity id or "" for the device's own, action, value)
     callback action(string, string, float);
+    // Open the color wheel for it.
+    callback colors();
     callback menu();
 
     property <bool> unavailable: device.status == "unavailable";
     // Only this device's own request locks it, never another one's.
     property <bool> busy: device.busy;
     property <bool> can-press: !root.unavailable && !root.busy;
-    property <bool> colors-open;
+    property <bool> whites-open;
     // Too narrow for a name beside a thermostat's buttons.
     property <bool> tight: self.width < 340px;
 
@@ -1284,7 +1260,7 @@ export component DeviceTile inherits Rectangle {
             if device.show-close: Pill { text: @tr("Close"); height: 40px; horizontal-stretch: 1; enabled: root.can-press; clicked => { root.action("", "close", 0); } }
         }
 
-        // A light's brightness, with its colors behind the circle.
+        // A light's brightness, with its colors or whites behind the circle.
         if device.can-dim || device.can-color || device.can-warmth: HorizontalLayout {
             spacing: 14px;
             padding-right: 4px;
@@ -1306,18 +1282,17 @@ export component DeviceTile inherits Rectangle {
                 alignment: center;
                 ColorButton {
                     any-color: device.can-color;
-                    open: root.colors-open;
-                    clicked => { root.colors-open = !root.colors-open; }
+                    open: root.whites-open && !device.can-color;
+                    clicked => {
+                        if device.can-color { root.colors(); } else { root.whites-open = !root.whites-open; }
+                    }
                 }
             }
         }
-        if root.colors-open && (device.can-color || device.can-warmth): ColorChoices {
-            padding-right: 4px;
-            hues: device.can-color;
-            whites: device.can-warmth;
+        if root.whites-open && device.can-warmth && !device.can-color: Whites {
+            alignment: start;
             enabled: root.can-press;
-            hue(h) => { root.action("", "set_color", h); }
-            white(t) => { root.action("", "set_color_temp", device.warm-kelvin + t * (device.cool-kelvin - device.warm-kelvin)); }
+            chosen(t) => { root.action("", "set_color_temp", device.warm-kelvin + t * (device.cool-kelvin - device.warm-kelvin)); }
         }
 
         // Fan speed, blinds position or media volume. A fan's zero would
@@ -1469,10 +1444,11 @@ export component DeviceControls inherits VerticalLayout {
     in property <bool> busy;
     // (entity id, action, value, option)
     callback control(string, string, float, string);
+    // Open the color wheel for one of its lights (entity id).
+    callback colors(string);
     spacing: 12px;
 
-    for c in root.controls: row := VerticalLayout {
-        property <bool> colors-open;
+    for c in root.controls: VerticalLayout {
         spacing: 6px;
         HorizontalLayout {
             spacing: 8px;
@@ -1503,16 +1479,8 @@ export component DeviceControls inherits VerticalLayout {
             }
             if c.kind == "hue": ColorButton {
                 any-color: true;
-                open: row.colors-open;
-                clicked => { row.colors-open = !row.colors-open; }
+                clicked => { root.colors(c.entity); }
             }
-        }
-        if c.kind == "hue" && row.colors-open: ColorChoices {
-            hues: true;
-            whites: c.maximum > 0;
-            enabled: !root.busy;
-            hue(h) => { root.control(c.entity, c.action, h, ""); }
-            white(t) => { root.control(c.entity, "set_color_temp", c.minimum + t * (c.maximum - c.minimum), ""); }
         }
         if c.kind == "slider": DimmerSlider {
             label: Labels.control(c);
@@ -1724,6 +1692,7 @@ export component DeviceGrid inherits Rectangle {
     in property <RoomLightItem> light;
     callback action(int, string, string, float);
     callback lights(string, float);
+    callback colors(int);
     callback menu(int);
     changed room => { view.content-y = 0; }
 
@@ -1766,6 +1735,7 @@ export component DeviceGrid inherits Rectangle {
                         if self.mine && !d.reading: DeviceTile {
                             device: d;
                             action(entity, name, value) => { root.action(d.id, entity, name, value); }
+                            colors => { root.colors(d.id); }
                             menu => { root.menu(d.id); }
                         }
                         if self.mine && d.reading: ReadingRow {

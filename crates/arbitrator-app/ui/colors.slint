@@ -1,0 +1,171 @@
+// Where a light's color is picked: the wheel, the colors picked last, and the
+// light's own whites.
+import { Theme } from "theme.slint";
+import { Labels, Swatch, Whites } from "widgets.slint";
+
+// A picked color: hue in degrees, saturation in percent.
+export struct ColorItem {
+    hue: float,
+    saturation: float,
+}
+
+// The light the wheel is open for.
+export struct ColorLightItem {
+    name: string,
+    // What the light shows now, if it says so.
+    known: bool,
+    now: ColorItem,
+    // Its warmest and coolest white in kelvin; 0 if it has none.
+    warm-kelvin: float,
+    cool-kelvin: float,
+    // An action on it is on its way, or it doesn't respond.
+    locked: bool,
+}
+
+// Every hue around the circle, white in the middle. The finger moves a ring
+// over it, and the light gets the color it is let go on.
+component ColorWheel inherits Rectangle {
+    in property <image> picture;
+    in property <bool> known;
+    in property <ColorItem> now;
+    in property <bool> enabled: true;
+    out property <bool> dragging;
+    callback picked(ColorItem);
+
+    property <ColorItem> held;
+    property <ColorItem> shown: root.dragging ? root.held : root.now;
+    property <length> radius: self.width / 2;
+
+    pure function at(x: length, y: length) -> ColorItem {
+        let dx = (x - root.radius) / 1px;
+        let dy = (y - root.radius) / 1px;
+        let turn = Math.atan2(dx, -dy) / 1deg;
+        return {
+            hue: Math.mod(turn + 360, 360),
+            saturation: Math.min(100, Math.sqrt(dx * dx + dy * dy) / (root.radius / 1px) * 100),
+        };
+    }
+    function step(by: float) {
+        if root.enabled {
+            root.picked({
+                hue: Math.mod(root.now.hue + by + 360, 360),
+                saturation: root.known && root.now.saturation >= 1 ? root.now.saturation : 100,
+            });
+        }
+    }
+
+    accessible-role: slider;
+    accessible-label: @tr("Color wheel");
+    accessible-enabled: root.enabled;
+    accessible-value: Math.round(root.shown.hue);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 359;
+    accessible-value-step: 15;
+    accessible-action-increment => { root.step(15); }
+    accessible-action-decrement => { root.step(-15); }
+
+    height: self.width;
+    opacity: root.enabled ? 1 : 0.45;
+    animate opacity { duration: 120ms; delay: 150ms; }
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.picture;
+        image-fit: fill;
+    }
+
+    // Larger under a finger, so the color shows around it.
+    if root.known || root.dragging: Rectangle {
+        property <length> out: root.radius * root.shown.saturation / 100;
+        width: root.dragging ? 56px : 28px;
+        height: self.width;
+        x: root.radius + self.out * Math.sin(root.shown.hue * 1deg) - self.width / 2;
+        y: root.radius - self.out * Math.cos(root.shown.hue * 1deg) - self.height / 2;
+        border-radius: self.width / 2;
+        background: hsv(root.shown.hue, root.shown.saturation / 100, 1);
+        border-width: 3px;
+        border-color: #ffffff;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: #000000a0;
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                let dx = (self.mouse-x - root.radius) / 1px;
+                let dy = (self.mouse-y - root.radius) / 1px;
+                // The corners around the circle are not part of it.
+                if Math.sqrt(dx * dx + dy * dy) * 1px <= root.radius + 6px {
+                    root.held = root.at(self.mouse-x, self.mouse-y);
+                    root.dragging = true;
+                }
+            } else if ev.kind == PointerEventKind.move && root.dragging {
+                root.held = root.at(self.mouse-x, self.mouse-y);
+            } else if ev.kind == PointerEventKind.up && root.dragging {
+                root.held = root.at(self.mouse-x, self.mouse-y);
+                root.dragging = false;
+                root.picked(root.held);
+            } else if ev.kind == PointerEventKind.cancel {
+                root.dragging = false;
+            }
+        }
+    }
+}
+
+component Caption inherits Text {
+    color: Theme.text-secondary;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+export component ColorPicker inherits VerticalLayout {
+    in property <image> wheel;
+    in property <ColorLightItem> light;
+    in property <[ColorItem]> recent;
+    out property <bool> dragging;
+    callback picked(ColorItem);
+    callback white(float);
+    spacing: 14px;
+
+    HorizontalLayout {
+        alignment: center;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        ColorWheel {
+            width: Math.min(root.width - 60px, 280px);
+            picture: root.wheel;
+            known: root.light.known;
+            now: root.light.now;
+            enabled: !root.light.locked;
+            changed dragging => { root.dragging = self.dragging; }
+            picked(c) => { root.picked(c); }
+        }
+    }
+    if root.recent.length > 0: VerticalLayout {
+        spacing: 8px;
+        Caption { text: @tr("Recent colors"); }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 10px;
+            for c in root.recent: Swatch {
+                size: 34px;
+                fill: hsv(c.hue, c.saturation / 100, 1);
+                label: c.saturation < 8 ? @tr("White") : Labels.hue(c.hue);
+                enabled: !root.light.locked;
+                clicked => { root.picked(c); }
+            }
+        }
+    }
+    if root.light.cool-kelvin > 0: VerticalLayout {
+        spacing: 8px;
+        Caption { text: @tr("White"); }
+        Whites {
+            alignment: start;
+            enabled: !root.light.locked;
+            chosen(t) => { root.white(root.light.warm-kelvin + t * (root.light.cool-kelvin - root.light.warm-kelvin)); }
+        }
+    }
+}

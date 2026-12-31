@@ -1051,3 +1051,89 @@ fn setup_step_change_keeps_back_key_working() {
     assert!(press(&ui, Key::Back));
     assert!(ui.get_setup_step() == SetupStep::Name);
 }
+
+#[test]
+fn a_color_is_picked_on_the_wheel() {
+    use std::cell::RefCell;
+    let (ui, mut screen) = phone();
+    let opened = Rc::new(RefCell::new(None));
+    ui.on_open_colors({
+        let opened = opened.clone();
+        move |device, entity| *opened.borrow_mut() = Some((device, entity.to_string()))
+    });
+    find(&ui, 359.0, (290..340).step_by(6), || opened.borrow().is_some()).expect("the lamp's color circle");
+    assert_eq!(opened.borrow().clone(), Some((3, String::new())));
+
+    screen.open_colors(&ui, 3, "");
+    settle();
+    assert!(ui.get_color_open() && ui.get_dialog_open());
+    let shown = ui.get_color_light();
+    assert!(shown.known && shown.now.hue == 28.0 && shown.now.saturation == 70.0);
+    assert_eq!((shown.warm_kelvin, shown.cool_kelvin), (2000.0, 6500.0));
+
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    ui.on_pick_color({
+        let picked = picked.clone();
+        move |c| picked.borrow_mut().push((c.hue, c.saturation))
+    });
+    // The wheel is 272 wide in the middle of the window. Above its center is
+    // red, so a tap there says how far up the center is. Starting higher would be
+    // beside the dialog, which closes it.
+    let up = find(&ui, 200.0, (290..400).step_by(10), || !picked.borrow().is_empty()).expect("the wheel") as f32;
+    let (hue, saturation) = picked.borrow_mut().remove(0);
+    assert_eq!(hue, 0.0);
+    let center = up + saturation / 100.0 * 136.0;
+
+    // A quarter turn clockwise, about halfway out.
+    tap(&ui, 270.0, center);
+    // Dragged across and past the edge: only where it is let go counts, at
+    // the edge's full color.
+    drag(&ui, (200.0, center - 40.0), (30.0, center));
+    // The corners beside the circle do nothing.
+    tap(&ui, 200.0 - 132.0, center - 132.0);
+    let near = |a: f32, b: f32| (a - b).abs() < 1.5;
+    let all = picked.borrow().clone();
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(near(all[0].0, 90.0) && near(all[0].1, 51.5), "{all:?}");
+    assert!(near(all[1].0, 270.0) && all[1].1 == 100.0, "{all:?}");
+
+    // What was asked shows at once, and the wheel waits for the light.
+    let blue = ActionRequest { action: "set_color".into(), value: Some(240.0), saturation: Some(80.0), ..Default::default() };
+    screen.set_acting(&ui, Target::Device(3), true);
+    screen.ask(&ui, Target::Device(3), blue);
+    settle();
+    let shown = ui.get_color_light();
+    assert!(shown.locked && shown.now.hue == 240.0 && shown.now.saturation == 80.0);
+    tap(&ui, 270.0, center);
+    assert_eq!(picked.borrow().len(), 2);
+    screen.set_acting(&ui, Target::Device(3), false);
+    assert!(!ui.get_color_light().locked);
+
+    // A color picked before is one tap away.
+    arbitrator_app::show_recent_colors(&ui, &[arbitrator_app::colors::Color { hue: 210, saturation: 60 }]);
+    settle();
+    picked.borrow_mut().clear();
+    find(&ui, 50.0, (center as i32 + 100..780).step_by(8), || !picked.borrow().is_empty()).expect("the recent color");
+    assert_eq!(picked.borrow()[0], (210.0, 60.0));
+
+    assert!(press(&ui, Key::Back));
+    assert!(!ui.get_color_open());
+}
+
+#[test]
+fn a_fan_lights_wheel_closes_back_to_its_menu() {
+    let (ui, mut screen) = phone();
+    let light = screen.home.as_mut().unwrap().devices.iter_mut().find(|d| d.id == 13).unwrap();
+    let light = light.entities.iter_mut().find(|e| e.domain == "light").unwrap();
+    light.state.as_mut().unwrap().attributes.insert("supported_color_modes".into(), serde_json::json!(["color_temp", "hs"]));
+    screen.open_menu(&ui, 13);
+    screen.open_colors(&ui, 13, "light.loft_fan_light");
+    settle();
+    assert!(ui.get_color_open() && !ui.get_color_light().known, "it reports no color, so none is marked");
+    assert!(press(&ui, Key::Back));
+    assert!(!ui.get_color_open() && ui.get_menu_open());
+
+    // The Kitchen's light only has whites.
+    screen.open_colors(&ui, 1, "");
+    assert!(!ui.get_color_open());
+}

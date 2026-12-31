@@ -8,6 +8,7 @@ pub mod android;
 mod dock;
 pub mod altimeter;
 pub mod client;
+pub mod colors;
 pub mod debug;
 pub mod edges;
 pub mod live;
@@ -539,6 +540,7 @@ impl Screen {
         if ui.get_menu_open() {
             self.open_menu(ui, ui.get_menu_device() as i64);
         }
+        self.show_colors(ui);
         if ui.get_room_menu_open() {
             self.open_room_menu(ui, ui.get_room_menu_room() as i64);
         }
@@ -1183,6 +1185,43 @@ impl Screen {
         ui.set_menu_open(true);
     }
 
+    /// Open the color wheel for a device's light (`entity` empty: its own).
+    pub fn open_colors(&self, ui: &AppWindow, device: i64, entity: &str) {
+        if ui.get_color_wheel().size().width == 0 {
+            ui.set_color_wheel(colors::wheel(WHEEL_PX));
+        }
+        ui.set_color_device(device as i32);
+        ui.set_color_entity(entity.into());
+        ui.set_color_open(true);
+        self.show_colors(ui);
+    }
+
+    /// Keep an open color wheel current. A light that is gone, or no longer
+    /// takes colors, closes it.
+    fn show_colors(&self, ui: &AppWindow) {
+        if !ui.get_color_open() {
+            return;
+        }
+        let device = ui.get_color_device() as i64;
+        let light = self.home.as_ref().and_then(|h| h.devices.iter().find(|d| d.id == device)).and_then(|d| {
+            let c = view::light_color(d, &ui.get_color_entity(), self.asked_of(device).as_ref())?;
+            let (hue, saturation) = c.now.unwrap_or_default();
+            let (warm, cool) = c.whites.unwrap_or_default();
+            Some(ColorLightItem {
+                name: d.name.as_str().into(),
+                known: c.now.is_some(),
+                now: ColorItem { hue: hue as f32, saturation: saturation as f32 },
+                warm_kelvin: warm as f32,
+                cool_kelvin: cool as f32,
+                locked: self.is_acting(device) || view::tile(d).status == "unavailable",
+            })
+        });
+        match light {
+            Some(light) => ui.set_color_light(light),
+            None => ui.set_color_open(false),
+        }
+    }
+
     /// The room whose main switch works this device's light.
     fn room_of_light(&self, device: i64) -> Option<i64> {
         self.home.as_ref().and_then(|h| view::room_of_light(h, device))
@@ -1259,6 +1298,9 @@ impl Screen {
             if ui.get_menu_open() {
                 self.show_controls(ui, d);
             }
+        }
+        if ui.get_color_device() as i64 == device {
+            self.show_colors(ui);
         }
     }
 
@@ -1591,6 +1633,14 @@ fn control_item(r: view::ControlRow) -> ControlItem {
         }
     }
     item
+}
+
+/// The color wheel's picture: sharp on a phone's three pixels per dot.
+const WHEEL_PX: u32 = 840;
+
+/// The colors picked last, under the wheel.
+pub fn show_recent_colors(ui: &AppWindow, recent: &[colors::Color]) {
+    ui.set_recent_colors(model(recent.iter().map(|c| ColorItem { hue: c.hue.into(), saturation: c.saturation.into() })));
 }
 
 /// Actions whose `value` means something; the rest send none.
@@ -2097,6 +2147,32 @@ pub fn run() -> Result<(), slint::PlatformError> {
         move |room, action, value| {
             let value = action_takes_value(&action).then_some(value as f64);
             act(Target::Room(room as i64), ActionRequest { action: action.to_string(), value, ..Default::default() });
+        }
+    });
+    ui.on_open_colors({
+        let (ui, screen) = (ui.as_weak(), screen.clone());
+        move |device, entity| {
+            let Some(ui) = ui.upgrade() else { return };
+            screen.borrow().open_colors(&ui, device as i64, &entity);
+        }
+    });
+    ui.on_pick_color({
+        let (ui, act, talk) = (ui.as_weak(), act.clone(), talk.clone());
+        move |c| {
+            let Some(ui) = ui.upgrade() else { return };
+            let color = colors::Color::new(c.hue as f64, c.saturation as f64);
+            let entity = ui.get_color_entity();
+            act(
+                Target::Device(ui.get_color_device() as i64),
+                ActionRequest {
+                    action: "set_color".into(),
+                    value: Some(color.hue.into()),
+                    saturation: Some(color.saturation.into()),
+                    entity_id: (!entity.is_empty()).then(|| entity.to_string()),
+                    ..Default::default()
+                },
+            );
+            talk.remember_color(&ui, color);
         }
     });
     ui.on_device_control({
@@ -2824,6 +2900,7 @@ impl Talk {
         ui.set_room_alerts(p.room_alerts);
         ui.set_home_watch(p.home_watch);
         ui.set_home_ssid(p.home_ssid.as_str().into());
+        show_recent_colors(ui, &p.recent_colors);
         ui.set_is_android(cfg!(target_os = "android"));
         ui.set_can_measure_height(altimeter::available());
         ui.set_speech_out(self.speaker.borrow().available());
@@ -2877,6 +2954,7 @@ impl Talk {
             home_watch: ui.get_home_watch(),
             home_ssid: ui.get_home_ssid().trim().to_string(),
             tracking_hidden: prev.tracking_hidden.clone(),
+            recent_colors: prev.recent_colors.clone(),
             setup_unfinished: setup_unfinished.unwrap_or(prev.setup_unfinished),
         };
         drop(prev);
@@ -2902,6 +2980,13 @@ impl Talk {
             });
         }
         show_save_error(ui, save_res);
+    }
+
+    fn remember_color(&self, ui: &AppWindow, color: colors::Color) {
+        let mut p = self.prefs.borrow_mut();
+        colors::remember(&mut p.recent_colors, color);
+        show_recent_colors(ui, &p.recent_colors);
+        show_save_error(ui, p.save_quietly());
     }
 
     fn hide_tracking_rooms(&self, ui: &AppWindow, hidden: &[String]) {

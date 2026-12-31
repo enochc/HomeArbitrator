@@ -904,6 +904,33 @@ fn part_light(d: &Device) -> Option<&Entity> {
         .find(|l| l.state.as_ref().is_none_or(|s| s.value != "unavailable"))
 }
 
+/// What the color wheel shows for one light of a device.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LightColor {
+    /// (hue in degrees, saturation in percent) it shows now, if it says so.
+    pub now: Option<(f64, f64)>,
+    /// Its whites, warmest and coolest in kelvin.
+    pub whites: Option<(i32, i32)>,
+}
+
+/// `entity` empty means the light the device's tile is for. `None` when that
+/// light takes no color. `asked` is what the device was just asked.
+pub fn light_color(d: &Device, entity: &str, asked: Option<&ActionRequest>) -> Option<LightColor> {
+    let l = if entity.is_empty() { main_entity(d) } else { d.entities.iter().find(|e| e.id == entity) }?;
+    let whites = light_rows(l).into_iter().find_map(|r| match r.kind {
+        ControlKind::Color { whites } => Some(whites),
+        _ => None,
+    })?;
+    let reported = || {
+        let hs = l.state.as_ref()?.attributes.get("hs_color")?.as_array()?;
+        Some((hs.first()?.as_f64()?, hs.get(1)?.as_f64()?))
+    };
+    let asked = asked
+        .filter(|r| r.action == "set_color" && r.entity_id.as_deref().unwrap_or_default() == entity)
+        .and_then(|r| Some((r.value?, r.saturation.unwrap_or(100.0))));
+    Some(LightColor { now: asked.or_else(reported), whites })
+}
+
 /// A light's white, color and effect controls. A fan's light has no tile of
 /// its own for them, so they go in the device menu.
 fn light_rows(l: &Entity) -> Vec<ControlRow> {

@@ -5,6 +5,14 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2026-12-31: Color wheel for lights
+
+App only; the server already took a saturation.
+
+- **Color wheel:** a light's color circle opens a wheel with every hue around it and white in the middle (`ui/colors.slint`, drawn by `src/colors.rs`) instead of eight fixed colors. Tap or drag; the light changes once, when the finger lets go. A ring marks the color the light reports. A fan light's wheel opens over its device menu.
+- **Recent colors:** the last six picked colors are under the wheel, shared by all lights and kept on this device (`recent_colors` in settings.json). Nearly identical shades take one place. Saving them doesn't restart the phone's presence services.
+- Lights with whites only still show their three whites in the tile.
+
 ## 2026-12-31: Fixes after a second look at the review fixes
 
 Server, Android shell and Slint app, on top of the `gemini` branch.
