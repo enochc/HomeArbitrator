@@ -633,6 +633,8 @@ async fn ha_with_phones(known: bool) -> (String, tokio::sync::mpsc::UnboundedRec
                     let req = String::from_utf8(req).unwrap();
                     let (head, body) = req.split_once("\r\n\r\n").unwrap();
                     assert!(head.contains("Bearer good"));
+                    // The real one answers 201, then fails to set the phone up.
+                    assert!(!req.starts_with("POST") || body.contains("os_version"));
                     known.store(true, std::sync::atomic::Ordering::SeqCst);
                     let line = head.lines().next().unwrap().trim_end_matches(" HTTP/1.1");
                     let _ = tx.send(json!({ "type": line, "body": serde_json::from_str::<Value>(body).unwrap_or_default() }));

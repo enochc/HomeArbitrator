@@ -35,6 +35,9 @@ App and server. The app needs the new server for this.
   look like leaving and coming home, which could open a door.
 - A phone that can't reach the server tries again and sends only where it is by then.
 - Uses Google Play services' location library, new in the app.
+- Fixed after the first try: Home Assistant couldn't set the phone up, because its
+  version was missing from the registration, so every report was refused. A phone that
+  is registered again also no longer takes over from the one its person goes by.
 
 ## 2026-12-30: Questions reach the model with their question mark
 

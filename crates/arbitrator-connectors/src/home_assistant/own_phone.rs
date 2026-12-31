@@ -95,16 +95,17 @@ fn entity<'a>(entities: &'a Value, phone: &OwnPhone) -> Option<&'a Value> {
 /// Which people need other trackers so that `tracker` is `person`'s and nobody
 /// else's. Someone who is followed by something already stays with that until
 /// another phone is picked for them: two that disagree would have them coming
-/// and going. Home Assistant gives a `new` tracker to whoever the server is
-/// logged in as, which is taken back here.
-fn links(people: &Value, tracker: &str, new: bool, person: Option<&str>) -> Vec<(String, Vec<String>)> {
+/// and going. `picked` says this one was theirs before it was registered.
+/// `people` can't tell: Home Assistant gives the tracker to whoever the server
+/// is logged in as each time it is registered, which is taken back here.
+fn links(people: &Value, tracker: &str, picked: bool, person: Option<&str>) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for p in list(people) {
         let Some(id) = text(p, "id") else { continue };
         let now: Vec<&str> = p.get("device_trackers").into_iter().flat_map(list).filter_map(Value::as_str).collect();
         let mut want: Vec<&str> = now.iter().copied().filter(|t| *t != tracker).collect();
         let theirs = person == Some(id);
-        if theirs && (want.is_empty() || (!new && now.contains(&tracker))) {
+        if theirs && (want.is_empty() || (picked && now.contains(&tracker))) {
             want.push(tracker);
         }
         if want.len() != now.len() {
@@ -114,17 +115,26 @@ fn links(people: &Value, tracker: &str, new: bool, person: Option<&str>) -> Vec<
     out
 }
 
+fn follows(people: &Value, tracker: &str, person: Option<&str>) -> bool {
+    let theirs = list(people).find(|p| person.is_some() && text(p, "id") == person);
+    theirs.and_then(|p| p.get("device_trackers")).into_iter().flat_map(list).any(|t| t == tracker)
+}
+
 /// Register the phone if needed, and have `person` (an entity id) followed by
 /// it. Without one, someone with the phone's name is added.
 pub(super) async fn add(s: &mut ws::Session, http: &Http, phone: &OwnPhone, person: Option<&str>) -> Result<(), ConnectorError> {
     let registry = json!({ "type": "config/entity_registry/list" });
     let mut entities = s.request(registry.clone()).await?;
-    let new = entity(&entities, phone).is_none();
+    let id = person.and_then(|p| list(&entities).find(|e| text(e, "entity_id") == Some(p))).and_then(|e| text(e, "unique_id")).map(str::to_string);
+    let id = id.as_deref();
+    let before = s.request(json!({ "type": "person/list" })).await?;
+    let picked = entity(&entities, phone).and_then(|e| text(e, "entity_id")).is_some_and(|t| follows(&before["storage"], t, id));
     if webhook(s, phone).await?.is_none() {
+        // Home Assistant calls "os_version" optional, but can't set the phone up without it.
         let body = json!({
             "app_id": APP_ID, "app_name": "Home Arbitrator", "app_version": env!("CARGO_PKG_VERSION"),
             "device_id": device_id(phone), "device_name": device_name(phone),
-            "manufacturer": "Home Arbitrator", "model": "Phone", "os_name": "Phone", "supports_encryption": false,
+            "manufacturer": "Home Arbitrator", "model": "Phone", "os_name": "Phone", "os_version": "1", "supports_encryption": false,
         });
         http.send("POST", "/api/mobile_app/registrations", Some(body)).await?;
         entities = s.request(registry).await?;
@@ -132,9 +142,8 @@ pub(super) async fn add(s: &mut ws::Session, http: &Http, phone: &OwnPhone, pers
     let tracker = entity(&entities, phone)
         .and_then(|e| text(e, "entity_id"))
         .ok_or_else(|| ConnectorError::Source("the phone was registered but has no tracker".into()))?;
-    let id = person.and_then(|p| list(&entities).find(|e| text(e, "entity_id") == Some(p))).and_then(|e| text(e, "unique_id"));
     let saved = s.request(json!({ "type": "person/list" })).await?;
-    for (id, trackers) in links(&saved["storage"], tracker, new, id) {
+    for (id, trackers) in links(&saved["storage"], tracker, picked, id) {
         s.request(json!({ "type": "person/update", "person_id": id, "device_trackers": trackers })).await?;
     }
     if person.is_none() {
@@ -189,8 +198,8 @@ mod tests {
 
     const T: &str = "device_tracker.sam_arbitrator";
 
-    fn after(sam: &[&str], alex: &[&str], new: bool, person: Option<&str>) -> Vec<(String, Vec<String>)> {
-        links(&json!([{ "id": "sam", "device_trackers": sam }, { "id": "alex", "device_trackers": alex }]), T, new, person)
+    fn after(sam: &[&str], alex: &[&str], picked: bool, person: Option<&str>) -> Vec<(String, Vec<String>)> {
+        links(&json!([{ "id": "sam", "device_trackers": sam }, { "id": "alex", "device_trackers": alex }]), T, picked, person)
     }
 
     fn one(id: &str, trackers: &[&str]) -> Vec<(String, Vec<String>)> {
@@ -199,19 +208,20 @@ mod tests {
 
     #[test]
     fn a_phone_goes_to_its_person_and_to_nobody_else() {
-        assert_eq!(after(&[], &[], true, Some("sam")), one("sam", &[T]));
+        assert_eq!(after(&[], &[], false, Some("sam")), one("sam", &[T]));
         // Home Assistant gave it to the server's own user, who has a phone.
-        assert_eq!(after(&[], &["device_tracker.pixel", T], true, Some("sam")).len(), 2);
-        assert_eq!(after(&[T], &[], true, Some("sam")), []);
+        assert_eq!(after(&[], &["device_tracker.pixel", T], false, Some("sam")).len(), 2);
+        assert_eq!(after(&[T], &[], false, Some("sam")), []);
         assert_eq!(after(&[], &[T], false, None), one("alex", &[]));
     }
 
     #[test]
     fn someone_followed_already_stays_with_that_until_this_phone_is_picked() {
         let pixel = "device_tracker.pixel";
-        assert_eq!(after(&[pixel], &[], true, Some("sam")), []);
-        assert_eq!(after(&[pixel, T], &[], true, Some("sam")), one("sam", &[pixel]));
+        assert_eq!(after(&[pixel], &[], false, Some("sam")), []);
+        assert_eq!(after(&[pixel, T], &[], false, Some("sam")), one("sam", &[pixel]));
+        assert_eq!(after(&[T], &[pixel], true, Some("sam")), []);
         // Picked on the People page, next to a router's tracker.
-        assert_eq!(after(&["device_tracker.router", T], &[], false, Some("sam")), []);
+        assert_eq!(after(&["device_tracker.router", T], &[], true, Some("sam")), []);
     }
 }
