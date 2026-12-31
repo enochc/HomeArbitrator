@@ -718,8 +718,8 @@ component Settings inherits ScrollView {
                 if root.home-watch: SettingsDivider {}
                 if root.home-watch: SettingRow {
                     title: @tr("Your car");
-                    note: root.car-name == "" ? @tr("Optional. Pick it from this phone's Bluetooth devices, so your home knows you came in your own car.")
-                        : @tr("{}. Your home only hears whether you came in it.", root.car-name);
+                    note: root.car-name == "" ? @tr("Optional, only for things like opening the garage door. You're marked home with or without it.")
+                        : @tr("{}. Only for things like opening the garage door. You're marked home with or without it.", root.car-name);
                     VerticalLayout {
                         alignment: center;
                         ActionButton {
