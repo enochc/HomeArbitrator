@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use arbitrator_api::ActionRequest;
-use arbitrator_app::{handle_event, home_away_item, sample, worker::{Event, Target}, AppWindow, setup, DeviceMenuPart, Page, Screen, SetupStep};
+use arbitrator_app::{applog, handle_event, home_away_item, sample, show_log, worker::{Event, Target}, AppWindow, setup, DeviceMenuPart, Page, Screen, SetupStep};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent, WindowEventDispatchResult};
 use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
@@ -1240,4 +1240,30 @@ fn a_fan_lights_wheel_closes_back_to_its_menu() {
     // The Kitchen's light only has whites.
     screen.open_colors(&ui, 1, "");
     assert!(!ui.get_color_open());
+}
+
+#[test]
+fn the_app_log_shows_what_was_kept() {
+    let (ui, _screen) = phone();
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    ui.on_load_log({
+        let (ui, asked) = (ui.as_weak(), asked.clone());
+        move || {
+            let ui = ui.unwrap();
+            asked.borrow_mut().push(ui.get_log_everything());
+            let line = applog::Line { at_ms: 0, level: log::Level::Warn, source: "worker".into(), text: "network".into(), times: 2 };
+            show_log(&ui, &[line], 0);
+        }
+    });
+    ui.set_page(Page::Log);
+    settle();
+    assert_eq!(*asked.borrow(), [false], "read when it opens, errors first");
+    assert_eq!(ui.get_log_lines().row_count(), 1);
+
+    // "Everything", beside "Errors" under the header.
+    let found = find(&ui, 120.0, (90..200).step_by(6), || ui.get_log_everything());
+    assert!(found.is_some() && asked.borrow().last() == Some(&true));
+
+    assert!(press(&ui, Key::Back));
+    assert!(ui.get_page() == Page::More);
 }

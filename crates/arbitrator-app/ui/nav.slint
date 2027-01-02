@@ -19,6 +19,7 @@ export enum Page {
     floors,
     settings,
     tracking,
+    log,
 }
 
 // "‹ All rooms": the way back, named after where it goes.
@@ -558,6 +559,12 @@ export component MorePage inherits ScrollView {
                 note: @tr("Signals, walk test, event log");
                 clicked => { root.open(Page.tracking); }
             }
+            ListRow {
+                icon: Icons.log;
+                title: @tr("App log");
+                note: @tr("Errors on this device");
+                clicked => { root.open(Page.log); }
+            }
         }
     }
 }
@@ -688,7 +695,7 @@ export component Sidebar inherits Rectangle {
             SideRow {
                 icon: Icons.settings;
                 text: @tr("Set up");
-                active: root.page == Page.more || root.page == Page.devices || root.page == Page.floors || root.page == Page.settings || root.page == Page.tracking;
+                active: root.page == Page.more || root.page == Page.devices || root.page == Page.floors || root.page == Page.settings || root.page == Page.tracking || root.page == Page.log;
                 badge: root.look-alikes;
                 clicked => { root.open(Page.more); }
             }

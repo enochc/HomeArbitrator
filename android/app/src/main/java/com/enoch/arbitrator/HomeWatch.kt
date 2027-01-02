@@ -172,7 +172,7 @@ object HomeWatch {
         val app = context.applicationContext
         worker.execute {
             val again = runCatching { tell(app) }
-                .onFailure { Log.w(TAG, "not told yet: ${it.message}") }
+                .onFailure { AppLog.warn(app, TAG, "not told yet: ${it.message}") }
                 .getOrDefault(true)
             done(again)
         }
@@ -277,14 +277,14 @@ object HomeWatch {
         runCatching {
             LocationServices.getGeofencingClient(app).addGeofences(request, pending(app, ACTION_CIRCLE))
                 .addOnSuccessListener { trouble = "" }
-                .addOnFailureListener { circleFailed("${it.message}") }
-        }.onFailure { circleFailed("${it.message}") }
+                .addOnFailureListener { circleFailed(app, "${it.message}") }
+        }.onFailure { circleFailed(app, "${it.message}") }
         // The app was restarted while away.
         if (p.contains(HOME) && !p.getBoolean(HOME, false)) followTravel(app, true)
     }
 
-    private fun circleFailed(why: String) {
-        Log.w(TAG, "can't watch home: $why")
+    private fun circleFailed(app: Context, why: String) {
+        AppLog.warn(app, TAG, "can't watch home: $why")
         circleSet = false
         trouble = "Android can't watch home right now, check that Location is on"
     }
@@ -306,7 +306,7 @@ object HomeWatch {
         }
         runCatching {
             client.requestActivityTransitionUpdates(ActivityTransitionRequest(transitions), intent)
-                .addOnFailureListener { Log.w(TAG, "can't tell how this phone travels: ${it.message}") }
+                .addOnFailureListener { AppLog.warn(app, TAG, "can't tell how this phone travels: ${it.message}") }
         }
     }
 
@@ -320,7 +320,7 @@ object HomeWatch {
     internal fun crossed(context: Context, intent: Intent) {
         val event = GeofencingEvent.fromIntent(intent) ?: return
         if (event.hasError()) {
-            circleFailed("error ${event.errorCode}")
+            circleFailed(context, "error ${event.errorCode}")
             return
         }
         when (event.geofenceTransition) {

@@ -127,12 +127,12 @@ fn settings_file() -> Option<PathBuf> {
 }
 
 #[cfg(not(target_os = "android"))]
-fn config_dir() -> Option<PathBuf> {
+pub(crate) fn config_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("home-arbitrator"))
 }
 
 #[cfg(target_os = "android")]
-fn config_dir() -> Option<PathBuf> {
+pub(crate) fn config_dir() -> Option<PathBuf> {
     crate::android::files_dir()
 }
 

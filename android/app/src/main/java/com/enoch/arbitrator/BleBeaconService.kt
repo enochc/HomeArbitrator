@@ -160,7 +160,7 @@ object BleBeacon {
             val api = PresenceApi.from(app)
             if (name.isEmpty() || api == null) return@execute
             runCatching { api.register(id(app), name) }
-                .onFailure { Log.w("ArbitratorBLE", "beacon register failed: ${it.message}") }
+                .onFailure { AppLog.warn(app, "ArbitratorBLE", "beacon register failed: ${it.message}") }
         }
     }
 
@@ -180,7 +180,7 @@ object BleBeacon {
                 // On again meanwhile: nothing to report.
                 if (prefs.getBoolean(HEARD, false)) return@execute
                 val sent = runCatching { PresenceApi.from(app)?.off(id(app)) }
-                    .onFailure { Log.w("ArbitratorBLE", "beacon off report failed: ${it.message}") }
+                    .onFailure { AppLog.warn(app, "ArbitratorBLE", "beacon off report failed: ${it.message}") }
                 if (sent.isSuccess) return@execute
             }
             prefs.edit().putBoolean(HEARD, true).apply()
@@ -275,7 +275,7 @@ class BleBeaconService : Service() {
                 return
             }
             advertising = false
-            Log.w(TAG, "advertise failed: $errorCode")
+            AppLog.warn(this@BleBeaconService, TAG, "advertise failed: $errorCode")
             BleBeacon.statusText = "BLE advertise error ($errorCode)"
         }
     }
@@ -561,7 +561,7 @@ class BleBeaconService : Service() {
                 if (destroyed) return@launch
                 val sent = withContext(Dispatchers.IO) {
                     runCatching { PresenceApi.from(this@BleBeaconService)?.away(BleBeacon.id(this@BleBeaconService)) }
-                        .onFailure { Log.w(TAG, "away report failed: ${it.message}") }
+                        .onFailure { AppLog.warn(this@BleBeaconService, TAG, "away report failed: ${it.message}") }
                         .isSuccess
                 }
                 if (sent) break

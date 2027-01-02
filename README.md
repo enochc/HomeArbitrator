@@ -411,6 +411,9 @@ same screens as the desktop. Kotlin does only what needs Android:
 - `PttWidget.kt`: the home screen push-to-talk button. It opens the app
   listening and shows the last reply.
 
+- `AppLog.kt`: keeps the services' warnings in a small file, for the app's
+  log page (More > App log).
+
 Settings live in `settings.json` in the app's files folder, where the
 presence services will read them too.
 

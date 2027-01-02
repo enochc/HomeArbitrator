@@ -278,7 +278,7 @@ class MotionWatcher(
             val beacon = BleBeacon.id(context)
             for (attempt in 0 until 3) {
                 val ok = runCatching { api.motion(beacon, state, climb, why, (SystemClock.elapsedRealtimeNanos() - eventNs) / 1_000_000, extra) }
-                    .onFailure { Log.w(TAG, "motion report failed: ${it.message}") }
+                    .onFailure { AppLog.warn(context, TAG, "motion report failed: ${it.message}") }
                     .isSuccess
                 if (ok) {
                     main.post {

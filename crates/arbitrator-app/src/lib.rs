@@ -7,6 +7,7 @@ pub mod android;
 #[cfg(target_os = "macos")]
 mod dock;
 pub mod altimeter;
+pub mod applog;
 pub mod client;
 pub mod colors;
 pub mod debug;
@@ -1429,6 +1430,18 @@ impl Screen {
     }
 }
 
+/// The app's own log on its page, newest first.
+pub fn show_log(ui: &AppWindow, lines: &[applog::Line], now_ms: i64) {
+    ui.set_log_copied(false);
+    ui.set_log_lines(model(lines.iter().map(|l| LogLineItem {
+        time: applog::time_text(l.at_ms, now_ms).into(),
+        source: l.source.as_str().into(),
+        text: l.text.as_str().into(),
+        problem: l.problem(),
+        times: l.times as i32,
+    })));
+}
+
 fn model<T: Clone + 'static>(items: impl Iterator<Item = T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(items.collect::<Vec<T>>())))
 }
@@ -1678,6 +1691,9 @@ fn action_takes_value(action: &str) -> bool {
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
+    if let Some(dir) = prefs::config_dir() {
+        applog::keep_in(dir);
+    }
     let ui = AppWindow::new()?;
     let screen = Rc::new(RefCell::new(Screen::default()));
 
@@ -2217,6 +2233,27 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let option = (!option.is_empty()).then(|| option.to_string());
             act(Target::Device(device as i64), ActionRequest { action: action.to_string(), value, entity_id, option, ..Default::default() });
         }
+    });
+    ui.on_load_log({
+        let ui = ui.as_weak();
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                show_log(&ui, &applog::lines(ui.get_log_everything()), applog::now_ms());
+            }
+        }
+    });
+    ui.on_clear_log({
+        let ui = ui.as_weak();
+        move || {
+            applog::clear();
+            if let Some(ui) = ui.upgrade() {
+                ui.invoke_load_log();
+            }
+        }
+    });
+    ui.on_log_text({
+        let ui = ui.as_weak();
+        move || ui.upgrade().map(|ui| applog::as_text(&applog::lines(ui.get_log_everything())).into()).unwrap_or_default()
     });
     ui.on_dismiss_error({
         let ui = ui.as_weak();

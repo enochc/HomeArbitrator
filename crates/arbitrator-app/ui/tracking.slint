@@ -4,7 +4,7 @@ import { ScrollView } from "std-widgets.slint";
 import { ListCard, ListRow } from "nav.slint";
 import { PersonCard } from "people.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, DebugEventItem, Labels, PersonItem, ScannerStatusItem, SignalBar, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
+import { FilterPill, ActionButton, DebugEventItem, Labels, PersonItem, ScannerStatusItem, SignalBar, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
 
 // What is unfolded, so it still is after a look at another page.
 global Unfolded {
@@ -12,37 +12,6 @@ global Unfolded {
     in-out property <bool> scanners;
     in-out property <bool> phones;
     in-out property <bool> log;
-}
-
-component FilterPill inherits Rectangle {
-    in property <string> text;
-    in property <bool> active;
-    in property <bool> enabled: true;
-    callback clicked();
-    height: 34px;
-    min-width: label.preferred-width + 22px;
-    preferred-width: self.min-width;
-    border-radius: self.height / 2;
-    background: root.active ? Theme.accent.with-alpha(0.22)
-        : touch.pressed ? Theme.border
-        : touch.has-hover ? Theme.surface-hover
-        : Theme.surface-alt;
-    border-width: 1px;
-    border-color: root.active ? Theme.accent : Theme.border;
-    opacity: root.enabled ? 1 : 0.45;
-    label := Text {
-        text: root.text;
-        color: root.active ? Theme.text : Theme.muted;
-        font-size: 13px;
-        font-weight: root.active ? 600 : 400;
-        vertical-alignment: center;
-        horizontal-alignment: center;
-    }
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
 }
 
 component ScannerStatusRow inherits Rectangle {

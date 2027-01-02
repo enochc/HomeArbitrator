@@ -3,7 +3,6 @@ package com.enoch.arbitrator
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Log
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -17,7 +16,7 @@ import javax.crypto.spec.GCMParameterSpec
  * a 12-byte IV, then AES-GCM output. Rust reads and writes it through
  * MainActivity (src/secrets.rs).
  */
-class SecretStore(context: Context) {
+class SecretStore(private val context: Context) {
 
     private val file = File(context.filesDir, "login.bin")
 
@@ -30,7 +29,7 @@ class SecretStore(context: Context) {
         String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES), Charsets.UTF_8)
     }.getOrElse {
         // A key lost with a restore or reset can't decrypt old files.
-        Log.w(TAG, "saved login unreadable: $it")
+        AppLog.warn(context, TAG, "saved login unreadable: $it")
         null
     }
 
@@ -44,7 +43,7 @@ class SecretStore(context: Context) {
         check(tmp.renameTo(file))
         true
     }.getOrElse {
-        Log.w(TAG, "could not save login: $it")
+        AppLog.warn(context, TAG, "could not save login: $it")
         false
     }
 

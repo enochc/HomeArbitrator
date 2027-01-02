@@ -28,6 +28,8 @@ path = "src/main.rs"
 # Reading an invite's link (src/setup.rs).
 url = "2"
 arbitrator-api.workspace = true
+# Times in the app log (src/applog.rs).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 log = "0.4"
 serde.workspace = true
 serde_json.workspace = true

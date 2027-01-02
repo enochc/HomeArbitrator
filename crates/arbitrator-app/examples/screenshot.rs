@@ -5,7 +5,9 @@
 
 use std::rc::Rc;
 
+use arbitrator_app::applog::Line;
 use arbitrator_app::{sample, AppWindow, DeviceMenuPart, Page, Screen, SetupStep};
+use log::Level;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
@@ -42,6 +44,20 @@ fn shot(window: &MinimalSoftwareWindow, ui: &AppWindow, w: u32, h: u32, path: &s
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header().unwrap().write_image_data(&rgb).unwrap();
     println!("wrote {}", path.display());
+}
+
+/// Made-up lines for the app's log, newest first.
+fn log_lines() -> Vec<Line> {
+    // Noon UTC, so it is the same day nearly everywhere.
+    let noon = 1_798_891_200_000;
+    let line = |min: i64, level, source: &str, text: &str, times| Line { at_ms: noon - min * 60_000, level, source: source.into(), text: text.into(), times };
+    vec![
+        line(0, Level::Warn, "worker", "request failed: network (https://home.example/v1/home: Connection Failed: Connect error: connection timed out)", 1),
+        line(2, Level::Warn, "MotionWatcher", "motion report failed: timeout", 3),
+        line(41, Level::Warn, "worker", "action failed: source_unavailable (Home Assistant didn't answer)", 1),
+        line(65, Level::Error, "app", "crashed: panicked at src/view.rs:12:3: index out of bounds", 1),
+        line(1500, Level::Warn, "ArbitratorBLE", "beacon register failed: Unable to resolve host", 12),
+    ]
 }
 
 fn main() {
@@ -130,6 +146,14 @@ fn main() {
         shot(&window, &ui, 1000, 640, &dir.join(format!("{name}.png")));
         shot(&window, &ui, 400, 820, &dir.join(format!("{name}-phone.png")));
     }
+    ui.set_page(Page::Log);
+    arbitrator_app::show_log(&ui, &[], 0);
+    shot(&window, &ui, 360, 780, &dir.join("log-empty-phone.png"));
+    let lines = log_lines();
+    arbitrator_app::show_log(&ui, &lines, lines[0].at_ms);
+    shot(&window, &ui, 1000, 640, &dir.join("log.png"));
+    shot(&window, &ui, 360, 780, &dir.join("log-phone.png"));
+    shot(&window, &ui, 320, 560, &dir.join("log-narrow.png"));
     ui.set_page(Page::Home);
     screen.room = Some(3);
     screen.render(&ui);

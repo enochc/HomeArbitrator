@@ -7,6 +7,7 @@ import { FloorsPage } from "floors.slint";
 import { ExchangeItem, VoicePanel } from "voice.slint";
 import { Icons } from "icons.slint";
 import { AddDevice, InviteQuestion } from "invite.slint";
+import { LogLineItem, LogPage } from "logs.slint";
 import { AskLine, BottomNav, ListCard, ListRow, MorePage, Page, PageHeader, RoomsList, ScannerWarning, Sidebar } from "nav.slint";
 import { PeoplePage } from "people.slint";
 import { SetupPage, SetupStep } from "setup.slint";
@@ -14,7 +15,7 @@ import { Theme } from "theme.slint";
 import { TrackingPage } from "tracking.slint";
 import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, IconButton, Labels, PersonItem, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
 
-export { AutomationCardItem, ChangeItem, ColorItem, ColorLightItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceMenuPart, DraftListItem, EdgeItem, EdgeSpan, ExchangeItem, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SensorRow, SensorRules, SetupStep, TrackingRoomItem }
+export { AutomationCardItem, ChangeItem, ColorItem, ColorLightItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceMenuPart, DraftListItem, EdgeItem, EdgeSpan, ExchangeItem, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, LogLineItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SensorRow, SensorRules, SetupStep, TrackingRoomItem }
 
 // The pages of the device menu. A device without controls of its own opens on
 // its settings.
@@ -916,6 +917,15 @@ export component AppWindow inherits Window {
 
     property <bool> settings-open: root.page == Page.settings;
     changed settings-open => { if self.settings-open { root.settings-shown(); } else { root.settings-closed(); } }
+    // The app's own log, read when its page opens.
+    in property <[LogLineItem]> log-lines;
+    in-out property <bool> log-everything;
+    in-out property <bool> log-copied;
+    callback load-log();
+    callback clear-log();
+    callback log-text() -> string;
+    property <bool> log-open: root.page == Page.log;
+    changed log-open => { if self.log-open { root.load-log(); } }
     property <bool> automations-open: root.page == Page.automations;
     changed automations-open => { if self.automations-open { root.load-automations(); } }
     // Android: the beacon's and motion gate's state, read when Settings opens.
@@ -1838,6 +1848,30 @@ export component AppWindow inherits Window {
                             prefs-text-changed => { root.prefs-text-changed(); }
                             test-voice => { root.test-voice(); }
                             download-model => { root.download-model(); }
+                        }
+                    }
+
+                    if root.page == Page.log: VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        PageHeader {
+                            title: @tr("App log");
+                            back: root.back-name;
+                            can-refresh: true;
+                            go-back => { root.go-back(); }
+                            refresh => { root.load-log(); }
+                        }
+                        LogPage {
+                            vertical-stretch: 1;
+                            lines: root.log-lines;
+                            everything: root.log-everything;
+                            copied <=> root.log-copied;
+                            show(everything) => {
+                                root.log-everything = everything;
+                                root.load-log();
+                            }
+                            clear => { root.clear-log(); }
+                            as-text => { root.log-text() }
                         }
                     }
 

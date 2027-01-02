@@ -86,7 +86,7 @@ class RoomWatcher(private val context: Context, private val scope: CoroutineScop
             inFlight.set(null)
             if (!isActive) return
             val now = answer.getOrElse {
-                Log.w(TAG, "room watch failed: ${it.message}")
+                AppLog.warn(context, TAG, "room watch failed: ${it.message}")
                 // An unreachable or older server: try again on the next walk.
                 if (++failures >= MAX_FAILURES) return
                 delay(2_000L * failures)
@@ -131,7 +131,7 @@ class RoomWatcher(private val context: Context, private val scope: CoroutineScop
             .setContentIntent(open)
             .build()
         // One notification, replaced on each move. Permission can go away at any time.
-        runCatching { nm.notify(NOTIFICATION_ID, n) }.onFailure { Log.w(TAG, "notify failed: ${it.message}") }
+        runCatching { nm.notify(NOTIFICATION_ID, n) }.onFailure { AppLog.warn(context, TAG, "notify failed: ${it.message}") }
     }
 
     companion object {

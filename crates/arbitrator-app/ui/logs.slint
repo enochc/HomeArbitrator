@@ -1,0 +1,117 @@
+// What the app logged on this device (src/applog.rs), newest first.
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ActionButton, FilterPill } from "widgets.slint";
+
+export struct LogLineItem {
+    time: string,
+    source: string,
+    text: string,
+    problem: bool,
+    times: int,
+}
+
+component LogRow inherits Rectangle {
+    in property <LogLineItem> item;
+    accessible-role: list-item;
+    accessible-label: root.item.time + ", " + root.item.text;
+    height: body.preferred-height;
+    body := VerticalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.item.time;
+                color: root.item.problem ? Theme.active : Theme.muted;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.item.times > 1 ? @tr("{0}, {1} times", root.item.source, root.item.times) : root.item.source;
+                color: Theme.muted;
+                font-size: 13px;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        Text {
+            text: root.item.text;
+            color: Theme.text-secondary;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+    }
+    Rectangle {
+        y: parent.height - self.height;
+        height: 1px;
+        background: Theme.border-subtle;
+    }
+}
+
+export component LogPage inherits VerticalLayout {
+    in property <[LogLineItem]> lines;
+    in property <bool> everything;
+    // They were just copied.
+    in-out property <bool> copied;
+    // The same lines, to paste somewhere.
+    callback as-text() -> string;
+    callback show(bool);
+    callback clear();
+
+    padding: Theme.gap;
+    padding-top: 0px;
+    spacing: 10px;
+
+    // Only there to be copied from.
+    copier := TextInput {
+        width: 0px;
+        height: 0px;
+        opacity: 0;
+        single-line: false;
+        read-only: true;
+        accessible-role: none;
+    }
+
+    FlexboxLayout {
+        spacing: 8px;
+        FilterPill { text: @tr("Errors"); active: !root.everything; clicked => { root.show(false); } }
+        FilterPill { text: @tr("Everything"); active: root.everything; clicked => { root.show(true); } }
+    }
+    if root.lines.length == 0: Text {
+        text: root.everything ? @tr("Nothing logged yet.") : @tr("No errors on this device.");
+        color: Theme.muted;
+        font-size: 15px;
+        wrap: word-wrap;
+    }
+    ListView {
+        vertical-stretch: 1;
+        for l in root.lines: LogRow {
+            width: parent.visible-width;
+            item: l;
+        }
+    }
+    FlexboxLayout {
+        spacing: 8px;
+        ActionButton {
+            text: root.copied ? @tr("Copied") : @tr("Copy");
+            enabled: root.lines.length > 0;
+            clicked => {
+                copier.text = root.as-text();
+                copier.select-all();
+                copier.copy();
+                copier.text = "";
+                root.copied = true;
+            }
+        }
+        ActionButton {
+            text: @tr("Clear");
+            variant: "ghost";
+            enabled: root.lines.length > 0;
+            clicked => { root.clear(); }
+        }
+    }
+}

@@ -47,7 +47,8 @@ static LEFT: Mutex<Option<SystemTime>> = Mutex::new(None);
 /// Called by NativeActivity once the activity is up.
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
-    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("arbitrator"));
+    let config = android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("arbitrator");
+    crate::applog::install(Box::new(android_logger::AndroidLogger::new(config)), log::LevelFilter::Info);
     let run = RUNS.fetch_add(1, Ordering::Relaxed) + 1;
     *APP.lock().unwrap_or_else(|p| p.into_inner()) = Some((run, app.clone()));
     // Android can start the next activity before the old one's

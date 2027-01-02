@@ -26,6 +26,15 @@ App only.
 - While Arbitrator restarts behind MeatHandler, the app says so instead of "Something went wrong".
 - Errors a connection doesn't fix (a refused login, a light that didn't respond) stay until dismissed or the next action.
 
+## 2027-01-02: The app's own log, on the device
+
+App only, phone and desktop.
+
+- **App log:** under More (Set up on a desktop). Errors first, or everything; newest on top, with a count for the same line in a row. Copy puts it on the clipboard, Clear empties it.
+- `src/applog.rs` keeps a copy of what the app logs: the last 200 problems and the last 200 other lines, in memory. Warnings, errors and crashes are also written to `log-app.txt` in the settings folder (64 KB at most), so they can be read after a restart. Other lines, which include what was said to the app, never reach a file.
+- On Android the background services (beacon, motion, home and away) write their warnings to `log-phone.txt` through `AppLog.kt` (about 32 KB at most), and the page shows both.
+- Nothing is sent anywhere.
+
 ## 2026-12-31: A welcome on the TV, and typing it a message
 
 Server and app. Migration 0012 (`rooms.tv_welcome`). For TVs that list `show_message` (LG webOS), in the room they are in.
