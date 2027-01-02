@@ -5,6 +5,18 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2027-01-02: Picking up the phone is not the stairs
+
+Server and phone app. Either can be updated first, but the height check needs both.
+
+On 2027-01-01 presence had someone upstairs for over two hours while they sat in the Family Room, then welcomed them back on the TV. The phone had reported climbs without steps: lifting or squeezing it moves the air pressure it measures.
+
+- **False climbs no longer add up (server).** A climb that changed no room was carried into every walk after it, so the phone ended up metres above the roof and going down a floor didn't count. Now it is carried once, only if a floor is that way, and never past the last floor.
+- **Slow changes don't count (phone).** Without steps, 60% of the climb has to happen within 10 s. Climbs with steps are as before, and nothing waits longer.
+- **Back at the same height (phone and server).** The phone remembers the pressure from before a climb without steps and compares for 15 minutes. Within 0.7 m of it for 3 s, it says so (`height_back`), and the server puts it back on the floor it was on. A saved altitude per floor wouldn't work, as weather moves the pressure by more than a storey in a day.
+- Going back to the room from before such a climb, within 16 minutes, doesn't show a welcome on the TV.
+- **For the log:** the phone sends the last minute of air pressure with a climb without steps, and "room changed" lines now give the real reason. Before, the room was worked out again first, which could overwrite it.
+
 ## 2026-12-31: A welcome on the TV, and typing it a message
 
 Server and app. Migration 0012 (`rooms.tv_welcome`). For TVs that list `show_message` (LG webOS), in the room they are in.

@@ -1,6 +1,7 @@
 package com.enoch.arbitrator
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URI
@@ -21,10 +22,17 @@ class PresenceApi(private val login: Login) {
      * Walking or still (null: can't tell), and metres climbed since the walk
      * began. [why] and [lagMs] (how old the sensor reading was) are for the log.
      */
-    fun motion(beacon: String, moving: Boolean?, climbM: Float?, why: String, lagMs: Long) {
+    fun motion(beacon: String, moving: Boolean?, climbM: Float?, why: String, lagMs: Long, notes: ClimbNotes) {
         val body = JSONObject().put("beacon", beacon).put("moving", moving ?: JSONObject.NULL)
         if (climbM != null) body.put("climb_m", climbM.toDouble())
         body.put("why", why).put("lag_ms", lagMs)
+        if (notes.noSteps) body.put("no_steps", true)
+        if (notes.heightBack) body.put("height_back", true)
+        if (notes.pressure.isNotEmpty()) {
+            val readings = JSONArray()
+            notes.pressure.forEach { (ago, hPa) -> readings.put(JSONArray().put(ago.toDouble()).put(hPa.toDouble())) }
+            body.put("pressure", readings)
+        }
         post("/v1/presence/motion", body)
     }
 
@@ -114,3 +122,10 @@ class PresenceApi(private val login: Login) {
         fun from(context: Context): PresenceApi? = Login.load(context)?.let { PresenceApi(it) }
     }
 }
+
+/**
+ * What a report says about a climb without steps: that this walk began with
+ * one, that the phone is back at the height from before it, and the air
+ * pressure of the minute before (seconds ago and hPa), for the log.
+ */
+class ClimbNotes(val noSteps: Boolean, val heightBack: Boolean, val pressure: List<Pair<Float, Float>>)

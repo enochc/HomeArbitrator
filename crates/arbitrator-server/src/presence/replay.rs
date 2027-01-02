@@ -67,8 +67,13 @@ pub fn run(p: &Presence, events: &[Value]) -> Vec<Entered> {
                 }
             }
             "motion" => {
+                let first = !p.is_moving(&b);
                 p.set_motion_at(&b, e["moving"].as_bool(), e["climb_m"].as_f64(), clock(t));
-                if let Some(room) = p.recheck_at(&b, clock(t)).filter(|u| u.changed).and_then(|u| u.room) {
+                if e["no_steps"] == true {
+                    p.climb_without_steps_at(&b, first, clock(t));
+                }
+                let back = (e["height_back"] == true).then(|| p.height_back_at(&b, clock(t))).flatten().filter(|u| u.changed);
+                if let Some(room) = back.or_else(|| p.recheck_at(&b, clock(t))).filter(|u| u.changed).and_then(|u| u.room) {
                     entered(t, &b, room, false);
                     recheck.push((t + stay, b.clone()));
                 }

@@ -612,7 +612,20 @@ pub struct PhoneMotion {
     why: Option<String>,
     #[serde(default)]
     lag_ms: Option<i64>,
+    /// This walk began with a climb and no steps, which may not be stairs.
+    #[serde(default)]
+    no_steps: bool,
+    /// The phone is back at the height from before the last such climb.
+    #[serde(default)]
+    height_back: bool,
+    /// For the log: the air pressure (hPa) in the minute before such a climb,
+    /// oldest first, each with how many seconds ago it was read.
+    #[serde(default)]
+    pressure: Vec<(f32, f32)>,
 }
+
+/// Pressure readings of one climb that go in the log.
+const MAX_PRESSURES: usize = 120;
 
 #[derive(Debug, Deserialize)]
 pub struct PhoneAway {
@@ -652,10 +665,26 @@ pub async fn post_motion(State(app): State<Arc<App>>, body: Result<Json<PhoneMot
     let now = Instant::now();
     let beacon = tracker::norm_beacon(&req.beacon);
     let why: Option<String> = req.why.map(|w| w.chars().take(40).collect());
+    let was_moving = app.presence.tracker.is_moving(&beacon);
     if app.presence.tracker.set_motion_at(&req.beacon, req.moving, req.climb_m, now) {
         tracing::info!(%beacon, moving = ?req.moving, climb_m = ?req.climb_m, ?why, lag_ms = ?req.lag_ms, "presence: motion");
     }
-    app.presence.trace.add(json!({ "e": "motion", "beacon": beacon, "moving": req.moving, "climb_m": req.climb_m, "why": why, "lag_ms": req.lag_ms }));
+    if req.no_steps {
+        app.presence.tracker.climb_without_steps_at(&beacon, !was_moving, now);
+    }
+    if !req.pressure.is_empty() {
+        let readings: Vec<String> = req.pressure.iter().take(MAX_PRESSURES).map(|(ago, hpa)| format!("{ago:.1}:{hpa:.2}")).collect();
+        tracing::info!(%beacon, readings = %readings.join(" "), "presence: air pressure before a climb without steps");
+    }
+    app.presence.trace.add(json!({
+        "e": "motion", "beacon": beacon, "moving": req.moving, "climb_m": req.climb_m, "why": why, "lag_ms": req.lag_ms,
+        "no_steps": req.no_steps, "height_back": req.height_back,
+    }));
+    if req.height_back {
+        if let Some(upd) = app.presence.tracker.height_back_at(&beacon, now).filter(|u| u.changed) {
+            room_changed(&app, upd);
+        }
+    }
     if req.moving == Some(true) && app.presence.floors_due(now) {
         // A walk starts from the floors as they are in the database now.
         load_floors(&app).await;
@@ -718,9 +747,13 @@ pub const UNKNOWN: &str = "unknown";
 
 
 /// Someone walked into another room: [`announce`] it, and welcome them on the
-/// TV where that is on. Not for a phone that only gave its name again.
+/// TV where that is on. Not for a phone that only gave its name again, or that
+/// was never really gone.
 fn moved(app: &Arc<App>, upd: Update) {
-    crate::automations::welcome::entered(app, &upd);
+    let never_left = upd.room.as_deref().is_some_and(|r| app.presence.tracker.takes_back_climb(&upd.beacon, r, Instant::now()));
+    if !never_left {
+        crate::automations::welcome::entered(app, &upd);
+    }
     announce(app, upd);
 }
 

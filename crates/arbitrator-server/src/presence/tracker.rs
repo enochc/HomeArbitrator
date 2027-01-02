@@ -40,6 +40,11 @@
 //! scanner has heard for [OUT_OF_EARSHOT] may be out, where hills look like
 //! stairs, so its room then waits for a scanner.
 //!
+//! Air pressure also moves without stairs: a phone picked up or squeezed can
+//! look like one. So the phone says when it counted no steps on a climb, and
+//! again when it is back at the height from before it. That puts it back on the
+//! floor it was on ([Presence::height_back_at]).
+//!
 //! After a restart a saved phone's motion is unknown until it next reports.
 //! Until then a room needs a clear, lasting lead ([UNSURE_DB], [UNSURE_FOR]).
 //!
@@ -173,6 +178,10 @@ pub const FLIGHT_FOR: Duration = Duration::from_secs(2);
 /// After this long without any scanner hearing the phone, a climb alone doesn't
 /// change its room. In the house a walking phone is soon heard again.
 const OUT_OF_EARSHOT: Duration = Duration::from_secs(10 * 60);
+/// A phone back at the height from before a climb without steps returns to that
+/// floor this long after the climb. The phone itself stops comparing after 15
+/// minutes, as weather moves the pressure too.
+const HEIGHT_BACK_WITHIN: Duration = Duration::from_secs(16 * 60);
 /// A climb of this much, reported within [ON_STAIRS_FOR], means the phone is on
 /// the stairs: every signal shifts there, so the room waits for the floor.
 const ON_STAIRS_M: f64 = 0.9;
@@ -227,6 +236,15 @@ impl Storeys {
             Some(l) => self.needed(l, if up { l + 1 } else { l - 1 }),
             None => self.shortest_flight(),
         }
+    }
+
+    /// What is left of a climb from level `from` that no room change has used:
+    /// nothing if no floor in `levels` is that way and near enough, and never
+    /// more than it takes to get to the last one.
+    fn leftover(&self, from: i64, levels: impl Iterator<Item = i64>, climb: f64) -> f64 {
+        let there = levels.filter(|&l| l != from && (l > from) == (climb > 0.0) && climb.abs() >= self.needed(from, l));
+        let most = there.map(|l| self.between(from, l).abs()).fold(0.0, f64::max);
+        climb.clamp(-most, most)
     }
 
     fn shortest_flight(&self) -> f64 {
@@ -316,6 +334,10 @@ struct BeaconTracker {
     /// The phone's climb when it entered its current room (0 at walk start), so
     /// stairs are measured from the floor it is on now.
     climb_at_room: f64,
+    /// How much of the climb was left over from the walk before this one.
+    carried: f64,
+    /// The room when a climb without steps began, and when.
+    before_climb: Option<(String, Instant)>,
     /// What each scanner heard in the last [SHIFT_OLD], to notice a move.
     heard: HashMap<String, VecDeque<(Instant, f64)>>,
     /// Until when the scanners say the phone is being carried.
@@ -334,8 +356,10 @@ struct BeaconTracker {
     /// When the phone said its beacon went off. Cleared once it is heard again
     /// or put in a room by hand.
     off: Option<Instant>,
-    /// What decided the last room change, for the log.
+    /// What would decide a room change now.
     why: &'static str,
+    /// What decided the last one, for the log.
+    changed_why: &'static str,
     /// The lead another room needs right now and for how long; `None` while no
     /// lead but [OVERRIDE_DB] changes the room.
     needs: Option<(f64, Duration)>,
@@ -654,13 +678,20 @@ impl Presence {
                 return false;
             }
         }
-        let flight = st.floors.storeys.shortest_flight();
+        let st = &mut *st;
+        let floors = &st.floors;
         let t = st.beacons.entry(b).or_default();
         let before = t.motion.map(|m| m.moving);
         let was_moving = t.motion.is_some_and(|m| m.allows_switch(now));
         let climb = climb.filter(|c| c.is_finite() && c.abs() < 100.0);
-        // Stairs taken on the last walk that no room change has used yet.
-        let unused = t.climbed().filter(|d| d.abs() >= flight).unwrap_or(0.0);
+        // Stairs taken on the last walk that no room change has used yet. What
+        // that walk had left over itself is dropped, or false climbs add up.
+        let level = t.current.as_deref().and_then(|room| floors.rooms.get(&room.to_lowercase())).and_then(|f| f.level);
+        let own = t.climbed().map(|d| d - t.carried).filter(|d| d.abs() >= floors.storeys.shortest_flight());
+        let unused = own.map_or(0.0, |d| match level {
+            Some(l) => floors.storeys.leftover(l, floors.rooms.values().filter_map(|f| f.level), d),
+            None => d,
+        });
         t.unsure = false;
         t.motion = moving.map(|moving| Motion { moving, at: now, climb });
         t.still_since = (moving == Some(false)).then(|| t.still_since.unwrap_or(now));
@@ -673,12 +704,66 @@ impl Presence {
             // "still" that is always 0, even if the first report got lost.
             let start = if before == Some(false) { 0.0 } else { climb.unwrap_or(0.0) };
             t.climb_at_room = start - unused;
+            t.carried = unused;
         }
         if moving == Some(false) && was_moving {
             t.walk_end = Some(now);
             t.settle_until = Some(now + SETTLE_FOR);
         }
         before != moving
+    }
+
+    /// `beacon`'s phone measures a climb but counted no steps. Called with each
+    /// report of that walk, after [Presence::set_motion_at]; `first` when the
+    /// walk has just begun.
+    pub fn climb_without_steps_at(&self, beacon: &str, first: bool, now: Instant) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(t) = st.beacons.get_mut(&norm_beacon(beacon)) else { return };
+        if first || t.before_climb.is_none() {
+            t.before_climb = t.current.clone().map(|room| (room, now));
+        }
+    }
+
+    /// The phone is back at the height it had before a climb without steps, so
+    /// it is on the floor it was on then: in the room heard best there, or the
+    /// one it was in. `None` when there is no such climb to undo.
+    pub fn height_back_at(&self, beacon: &str, now: Instant) -> Option<Update> {
+        let b = norm_beacon(beacon);
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let st = &mut *st;
+        let floor_of = |room: &str| st.floors.rooms.get(&room.to_lowercase()).map(|f| &f.id);
+        let t = st.beacons.get_mut(&b)?;
+        let (room, at) = t.before_climb.clone()?;
+        // No room now: left home, or the beacon is off.
+        let cur = t.current.clone()?;
+        if now.saturating_duration_since(at) > HEIGHT_BACK_WITHIN {
+            return None;
+        }
+        // Nothing climbed, whichever floor it is taken to be on.
+        t.climb_at_room = t.motion.and_then(|m| m.climb).unwrap_or(0.0);
+        t.carried = 0.0;
+        t.flight = None;
+        let was = floor_of(&room)?;
+        if floor_of(&cur) != Some(was) {
+            let there = t.rooms.iter().filter(|(r, heard)| {
+                floor_of(r) == Some(was) && now.saturating_duration_since(heard.seen) <= STALE_AFTER && heard.rssi >= MIN_RSSI
+            });
+            let loudest = there.max_by(|a, b| a.1.rssi.total_cmp(&b.1.rssi)).map(|(r, _)| r.clone());
+            t.current = Some(loudest.unwrap_or(room));
+            t.entered = Some(now);
+            t.pending = None;
+            t.overriding = None;
+            t.changed_why = "back at the height from before a climb without steps";
+        }
+        Some(Self::update(st, b, now))
+    }
+
+    /// Whether `beacon` being in `room` only takes back a climb without steps:
+    /// it was there just before, so nobody walked in.
+    pub fn takes_back_climb(&self, beacon: &str, room: &str, now: Instant) -> bool {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let before = st.beacons.get(&norm_beacon(beacon)).and_then(|t| t.before_climb.as_ref());
+        before.is_some_and(|(was, at)| same_room(was, room) && now.saturating_duration_since(*at) <= HEIGHT_BACK_WITHIN)
     }
 
     /// Replace the room -> floor map (names matched without case) and the
@@ -1316,6 +1401,8 @@ impl Presence {
         if st.current != prev {
             st.entered = Some(now);
             st.overriding = None;
+            st.carried = 0.0;
+            st.changed_why = st.why;
             if let Some(climb) = st.motion.and_then(|m| m.climb) {
                 st.climb_at_room = match moved {
                     Some(m) => st.climb_at_room + m,
@@ -1346,6 +1433,9 @@ impl Presence {
         t.pending = None;
         t.overriding = None;
         t.climb_at_room = t.motion.and_then(|m| m.climb).unwrap_or(0.0);
+        t.carried = 0.0;
+        t.before_climb = None;
+        t.changed_why = "by hand";
         let changed = before.as_deref() != Some(room);
         if changed {
             Self::log_change(st, now, &b, before, Some(room.to_string()));
@@ -1378,6 +1468,12 @@ impl Presence {
         t.current = Some(room.to_string());
         t.announced = t.current.clone();
         t.entered = Some(now);
+    }
+
+    /// Whether `beacon`'s phone last said that it moves.
+    pub fn is_moving(&self, beacon: &str) -> bool {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.beacons.get(&norm_beacon(beacon)).and_then(|t| t.motion).is_some_and(|m| m.moving)
     }
 
     /// Whether `beacon`'s phone has said if it moves.
@@ -1515,7 +1611,7 @@ impl Presence {
                 m.climb.map_or(state.to_string(), |c| format!("{state}, climb {c:+.1} m"))
             }
         };
-        format!("{} ({phone})", t.why)
+        format!("{} ({phone})", t.changed_why)
     }
 
     /// Who is where right now: name (or beacon) to room.
@@ -2564,6 +2660,85 @@ mod tests {
         p.set_motion_at(b, Some(false), Some(2.7), at(30));
         p.set_motion_at(b, Some(true), Some(0.0), at(31));
         assert_eq!(p.record_at(b, "Kitchen", -75.0, 0.0, at(33)).room.as_deref(), Some("Kitchen"));
+    }
+
+    /// A phone in the Family Room that went "upstairs" in the hand.
+    fn false_climb() -> (Presence, Instant) {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        three_floors(&p);
+        let b = "1111-2222";
+        p.record_at(b, "Family Room", -69.0, 0.0, t0);
+        p.record_at(b, "Loft", -75.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), Some(0.0), t0);
+        p.set_motion_at(b, Some(true), Some(1.5), at(10));
+        p.climb_without_steps_at(b, true, at(10));
+        p.set_motion_at(b, Some(true), Some(2.0), at(12));
+        p.climb_without_steps_at(b, false, at(12));
+        assert_eq!(p.recheck_at(b, at(15)).unwrap().room.as_deref(), Some("Loft"));
+        assert!(p.why(b).starts_with("stairs"), "the log has the real reason: {}", p.why(b));
+        (p, t0)
+    }
+
+    /// The evening of 2027-01-01: each false climb was added to the next, until
+    /// the phone was metres above the roof and going down didn't count.
+    #[test]
+    fn false_climbs_do_not_add_up() {
+        let (p, t0) = false_climb();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let b = "1111-2222";
+        for n in 1..4 {
+            p.set_motion_at(b, Some(false), Some(4.9), at(n * 100));
+            p.set_motion_at(b, Some(true), Some(0.0), at(n * 100 + 50));
+        }
+        p.set_motion_at(b, Some(true), Some(-1.9), at(360));
+        p.record_at(b, "Family Room", -69.0, 0.0, at(363));
+        assert_eq!(p.room_for_at(Some(b), at(363)).as_deref(), Some("Family Room"));
+    }
+
+    #[test]
+    fn a_leftover_climb_is_carried_once() {
+        let p = Presence::new_for_test();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        three_floors(&p);
+        let b = "1111-2222";
+        p.record_at(b, "Office", -60.0, 0.0, t0);
+        p.set_motion_at(b, Some(false), Some(0.0), t0);
+        p.set_motion_at(b, Some(true), Some(0.0), at(1));
+        p.set_motion_at(b, Some(false), Some(2.7), at(30));
+        p.set_motion_at(b, Some(true), Some(0.0), at(31));
+        p.set_motion_at(b, Some(false), Some(0.0), at(60));
+        p.set_motion_at(b, Some(true), Some(0.0), at(61));
+        assert_eq!(p.record_at(b, "Kitchen", -58.0, 0.0, at(64)).room.as_deref(), Some("Office"));
+    }
+
+    #[test]
+    fn a_phone_back_at_its_height_never_left() {
+        let (p, t0) = false_climb();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let b = "1111-2222";
+        p.set_motion_at(b, Some(false), Some(1.3), at(40));
+        let u = p.height_back_at(b, at(120)).unwrap();
+        assert_eq!((u.room.as_deref(), u.changed), (Some("Family Room"), true));
+        assert!(p.takes_back_climb(b, "Family Room", at(120)) && !p.takes_back_climb(b, "Loft", at(120)));
+        // And it stays there.
+        for s in 121..140 {
+            assert_eq!(p.record_at(b, "Loft", -75.0, 0.0, at(s)).room.as_deref(), Some("Family Room"), "at {s}s");
+            p.record_at(b, "Family Room", -69.0, 0.0, at(s));
+        }
+    }
+
+    #[test]
+    fn a_height_from_long_ago_changes_nothing() {
+        let (p, t0) = false_climb();
+        let b = "1111-2222";
+        let late = t0 + HEIGHT_BACK_WITHIN + Duration::from_secs(20);
+        assert!(p.height_back_at(b, late).is_none());
+        assert_eq!(p.room_for_at(Some(b), late).as_deref(), Some("Loft"));
+        assert!(!p.takes_back_climb(b, "Family Room", late));
+        assert!(p.height_back_at("9999-9999", late).is_none(), "an unknown phone");
     }
 
     #[test]

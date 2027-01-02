@@ -67,6 +67,11 @@ class MotionWatcher(
     private var barometer: Sensor? = null
     private val stairs = StairTracker()
     private var lastSentClimb: Float? = null
+    /** This walk began with a climb and no steps, from a height we now compare with. */
+    private var noSteps = false
+    /** Not yet received by the server: these go with each report until one arrives. */
+    private var heightBack = false
+    private var pressure: List<Pair<Float, Float>> = emptyList()
     private var running = false
     private var moving = false
     private var lastMotionMs = 0L
@@ -85,9 +90,18 @@ class MotionWatcher(
         override fun onSensorChanged(event: SensorEvent) {
             stairs.add(event.timestamp, event.values[0])
             if (!moving) {
-                stairs.missedClimb()?.let { onMotion("stairs without steps", event.timestamp, it) }
+                val from = stairs.missedClimb()
+                if (from != null) {
+                    if (stairs.rememberHeight()) noSteps = true
+                    pressure = stairs.lastMinute()
+                    heightBack = false
+                    onMotion("stairs without steps", event.timestamp, from)
+                } else {
+                    checkHeight(event.timestamp)
+                }
                 return
             }
+            if (checkHeight(event.timestamp)) return
             val climb = stairs.climbM() ?: return
             if (abs(climb - (lastSentClimb ?: 0f)) >= CLIMB_REPORT_M) {
                 // Still on the stairs, whether or not the steps are counted.
@@ -96,6 +110,15 @@ class MotionWatcher(
             }
         }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    /** Say so when the phone is back where it was before a climb without steps. */
+    private fun checkHeight(eventNs: Long): Boolean {
+        if (!stairs.backAtHeight()) return false
+        noSteps = false
+        heightBack = true
+        send(moving, "back at the height from before", eventNs)
+        return true
     }
 
     /**
@@ -177,6 +200,7 @@ class MotionWatcher(
         sensors?.unregisterListener(pressureListener)
         sensors?.unregisterListener(liveListener)
         stairs.endWalk()
+        noSteps = false
         sigMotion?.let { sensors?.cancelTriggerSensor(sigListener, it) }
         stillJob?.cancel()
         releaseWakeLock()
@@ -225,6 +249,7 @@ class MotionWatcher(
                     sensors?.unregisterListener(liveListener)
                     Log.i(TAG, "still (climbed ${lastSentClimb ?: "?"} m)")
                     stairs.endWalk()
+                    noSteps = false
                     onWalking(false)
                 }
                 releaseWakeLock()
@@ -246,15 +271,22 @@ class MotionWatcher(
         val climb = if (state != null && barometer != null) stairs.climbM() else null
         lastSentClimb = climb
         if (climb != null && moving) statusText = "Moving (%+.1f m)".format(climb)
+        val extra = ClimbNotes(noSteps, heightBack, pressure)
         sendJob?.cancel()
         sendJob = scope.launch(Dispatchers.IO) {
             val api = PresenceApi.from(context) ?: return@launch
             val beacon = BleBeacon.id(context)
             for (attempt in 0 until 3) {
-                val ok = runCatching { api.motion(beacon, state, climb, why, (SystemClock.elapsedRealtimeNanos() - eventNs) / 1_000_000) }
+                val ok = runCatching { api.motion(beacon, state, climb, why, (SystemClock.elapsedRealtimeNanos() - eventNs) / 1_000_000, extra) }
                     .onFailure { Log.w(TAG, "motion report failed: ${it.message}") }
                     .isSuccess
-                if (ok) return@launch
+                if (ok) {
+                    main.post {
+                        if (extra.heightBack) heightBack = false
+                        if (pressure === extra.pressure) pressure = emptyList()
+                    }
+                    return@launch
+                }
                 delay(2_000L * (attempt + 1))
             }
         }

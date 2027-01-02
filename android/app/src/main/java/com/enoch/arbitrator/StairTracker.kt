@@ -1,7 +1,7 @@
 package com.enoch.arbitrator
 
-import android.hardware.SensorManager
 import kotlin.math.abs
+import kotlin.math.pow
 
 /**
  * Turns barometer readings into "metres climbed since this walk started", the
@@ -13,10 +13,11 @@ import kotlin.math.abs
  * pressure too, but only by a fraction of a storey over the length of a walk.
  *
  * It also notices a flight taken while no steps were counted ([missedClimb]):
- * step sensors miss some walks altogether, stairs included.
+ * step sensors miss some walks altogether, stairs included. A phone picked up
+ * or squeezed can look the same, so it remembers the pressure from before such
+ * a climb and notices when the phone is back at it ([backAtHeight]).
  *
- * Plain Kotlin apart from the altitude formula; timestamps are sensor
- * nanoseconds. Main thread only.
+ * Plain Kotlin; timestamps are sensor nanoseconds. Main thread only.
  */
 class StairTracker {
     private data class Sample(val ns: Long, val hPa: Float)
@@ -26,6 +27,10 @@ class StairTracker {
     private var baseline: Float? = null
     /** Readings up to here belong to a walk that was already reported. */
     private var usedUpToNs = 0L
+    /** Before the last climb without steps, until [COMPARE_NS] later. */
+    private var before: Sample? = null
+    /** Since when the phone has been back at that height. */
+    private var backSinceNs: Long? = null
 
     /** A barometer reading. Keeps about the last [KEEP_NS] of them. */
     fun add(ns: Long, hPa: Float) {
@@ -54,17 +59,65 @@ class StairTracker {
     /**
      * With no walk going on: when the phone has just gone up or down by about
      * half a storey anyway, the time to call [startWalk] with, so that the climb
-     * is measured from before it. Null otherwise. Weather and doors move the
-     * pressure less than this in [LOOK_BACK_NS].
+     * is measured from before it. Null otherwise. Most of it has to happen within
+     * [SUDDEN_NS], as on stairs: weather and doors move the pressure slower.
      */
     fun missedClimb(): Long? {
         if (walkStartNs != null) return null
         val last = samples.lastOrNull()?.ns ?: return null
         val start = last - LOOK_BACK_NS
-        val before = samples.filter { it.ns in (start - BEFORE_NS)..start && it.ns > usedUpToNs }.map { it.hPa }
-        if (before.size < 3) return null
-        val climb = altitude(recent() ?: return null) - altitude(median(before))
-        return if (abs(climb) >= MISSED_CLIMB_M) start + LEAD_NS else null
+        val from = samples.filter { it.ns in (start - BEFORE_NS)..start && it.ns > usedUpToNs }.map { it.hPa }
+        if (from.size < 3) return null
+        val now = altitude(recent() ?: return null)
+        val climb = now - altitude(median(from))
+        if (abs(climb) < MISSED_CLIMB_M) return null
+        val sudden = samples.filter { abs(last - SUDDEN_NS - it.ns) <= RECENT_NS / 2 }.map { it.hPa }
+        if (sudden.isEmpty() || (now - altitude(median(sudden))) / climb < SUDDEN_SHARE) return null
+        return start + LEAD_NS
+    }
+
+    /**
+     * Call when [missedClimb] starts a walk: remembers the height from before
+     * it. False while an earlier one is still being compared with, as that is
+     * the last height known to be right.
+     */
+    fun rememberHeight(): Boolean {
+        val last = samples.lastOrNull()?.ns ?: return false
+        if (before != null) return false
+        val start = last - LOOK_BACK_NS
+        val from = samples.filter { it.ns in (start - BEFORE_NS)..start && it.ns > usedUpToNs }.map { it.hPa }
+        if (from.isEmpty()) return false
+        before = Sample(last, median(from))
+        backSinceNs = null
+        return true
+    }
+
+    /**
+     * Whether the phone is back at the height from before the last climb without
+     * steps, and has been for [BACK_FOR_NS]. True once; then that climb is done
+     * with. Weather moves the pressure too, so this only looks for [COMPARE_NS].
+     */
+    fun backAtHeight(): Boolean {
+        val was = before ?: return false
+        val last = samples.lastOrNull()?.ns ?: return false
+        if (last - was.ns > COMPARE_NS) {
+            before = null
+            return false
+        }
+        if (abs(altitude(recent() ?: return false) - altitude(was.hPa)) > BACK_WITHIN_M) {
+            backSinceNs = null
+            return false
+        }
+        val since = backSinceNs ?: last.also { backSinceNs = it }
+        if (last - since < BACK_FOR_NS) return false
+        before = null
+        return true
+    }
+
+    /** The last minute of readings, oldest first: seconds ago and hPa. For the log. */
+    fun lastMinute(): List<Pair<Float, Float>> {
+        val last = samples.lastOrNull()?.ns ?: return emptyList()
+        return samples.filter { last - it.ns <= 60 * SECOND }.map { (last - it.ns) / SECOND.toFloat() to it.hPa }
     }
 
     /** Metres climbed (negative = down) since the walk started, or null with no readings yet. */
@@ -80,7 +133,8 @@ class StairTracker {
         return median((if (inWindow.size < 3) samples.takeLast(3) else inWindow).map { it.hPa })
     }
 
-    private fun altitude(hPa: Float) = SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE, hPa)
+    /** The same formula as Android's SensorManager.getAltitude. */
+    private fun altitude(hPa: Float) = 44330f * (1f - (hPa / 1013.25f).pow(1f / 5.255f))
 
     private fun median(of: List<Float>) = of.sorted()[of.size / 2]
 
@@ -101,5 +155,12 @@ class StairTracker {
         /** A flight takes 10 to 15 s, so it began after this. */
         private const val LOOK_BACK_NS = 20 * SECOND
         private const val MISSED_CLIMB_M = 1.5f
+        /** This share of a climb without steps has to be this recent. */
+        private const val SUDDEN_NS = 10 * SECOND
+        private const val SUDDEN_SHARE = 0.6f
+        /** Well under the lowest storey, with room for weather and a phone held higher. */
+        private const val BACK_WITHIN_M = 0.7f
+        private const val BACK_FOR_NS = 3 * SECOND
+        private const val COMPARE_NS = 15 * 60 * SECOND
     }
 }
