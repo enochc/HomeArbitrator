@@ -50,6 +50,19 @@ class StairTrackerTest {
     }
 
     @Test
+    fun aFlightSoonAfterAWalkIsSeen() {
+        for (pause in listOf(4, 10, 18)) {
+            t = 0
+            val s = StairTracker()
+            s.read(still(0.0, 60))
+            s.startWalk(t * second)
+            s.back(still(0.0, 20))
+            s.endWalk()
+            assertNotNull("$pause s", s.read(still(0.0, pause) + ramp(0.0, 2.8, 10) + still(2.8, 30)))
+        }
+    }
+
+    @Test
     fun aSlowDriftIsNotAClimb() {
         assertNull(StairTracker().read(still(0.0, 60) + ramp(0.0, 4.0, 90) + still(4.0, 60)))
     }

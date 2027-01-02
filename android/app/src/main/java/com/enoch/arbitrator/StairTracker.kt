@@ -59,8 +59,8 @@ class StairTracker {
     /**
      * With no walk going on: when the phone has just gone up or down by about
      * half a storey anyway, the time to call [startWalk] with, so that the climb
-     * is measured from before it. Null otherwise. Most of it has to happen within
-     * [SUDDEN_NS], as on stairs: weather and doors move the pressure slower.
+     * is measured from before it. Null otherwise. Most of it has to have happened
+     * within [SUDDEN_NS], as on stairs: weather and doors move the pressure slower.
      */
     fun missedClimb(): Long? {
         if (walkStartNs != null) return null
@@ -71,9 +71,21 @@ class StairTracker {
         val now = altitude(recent() ?: return null)
         val climb = now - altitude(median(from))
         if (abs(climb) < MISSED_CLIMB_M) return null
-        val sudden = samples.filter { abs(last - SUDDEN_NS - it.ns) <= RECENT_NS / 2 }.map { it.hPa }
-        if (sudden.isEmpty() || (now - altitude(median(sudden))) / climb < SUDDEN_SHARE) return null
-        return start + LEAD_NS
+        return if (suddenShare(start, climb) >= SUDDEN_SHARE) start + LEAD_NS else null
+    }
+
+    /**
+     * The largest share of [climb] that happened within [SUDDEN_NS], at any time
+     * since [start]: a flight just after a walk is only noticed once it is over.
+     */
+    private fun suddenShare(start: Long, climb: Float): Float {
+        val since = samples.filter { it.ns >= start - RECENT_NS }
+        // Medians of three, as a single reading can be off by metres.
+        val heights = since.windowed(3) { w -> w[1].ns to altitude(median(w.map { it.hPa })) }
+        return heights.maxOfOrNull { (ns, m) ->
+            val then = heights.first { ns - it.first <= SUDDEN_NS }.second
+            (m - then) / climb
+        } ?: 0f
     }
 
     /**
