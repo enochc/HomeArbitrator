@@ -100,6 +100,20 @@ fn main() {
     shot(&window, &ui, 1000, 640, &dir.join("desktop.png"));
     shot(&window, &ui, 400, 820, &dir.join("phone.png"));
     shot(&window, &ui, 330, 700, &dir.join("narrow.png"));
+    // Your own room, with "Wrong room" at the top, and what that opens.
+    ui.set_person_name("Alex".into());
+    screen.render(&ui);
+    shot(&window, &ui, 360, 780, &dir.join("my-room-phone.png"));
+    shot(&window, &ui, 320, 560, &dir.join("my-room-narrow.png"));
+    shot(&window, &ui, 1000, 640, &dir.join("my-room.png"));
+    ui.set_wrong_room_open(true);
+    shot(&window, &ui, 360, 780, &dir.join("wrong-room-phone.png"));
+    ui.set_wrong_room_open(false);
+    ui.set_all_rooms(true);
+    shot(&window, &ui, 360, 780, &dir.join("my-room-all-phone.png"));
+    ui.set_all_rooms(false);
+    ui.set_person_name("Sam".into());
+    screen.render(&ui);
     // The lamp's color wheel, before and after some colors were picked.
     screen.open_colors(&ui, 3, "");
     shot(&window, &ui, 360, 780, &dir.join("colors-first-phone.png"));

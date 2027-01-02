@@ -13,7 +13,7 @@ import { PeoplePage } from "people.slint";
 import { SetupPage, SetupStep } from "setup.slint";
 import { Theme } from "theme.slint";
 import { TrackingPage } from "tracking.slint";
-import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, IconButton, Labels, PersonItem, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
+import { ActionButton, ChangeItem, ControlItem, ControlOption, DebugEventItem, DeviceControls, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceGrid, DimmerSlider, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, IconButton, Labels, PersonItem, Pill, RoomChoiceItem, RoomItem, RoomLightItem, RouteItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, ToggleSwitch, TrackingRoomItem } from "widgets.slint";
 
 export { AutomationCardItem, ChangeItem, ColorItem, ColorLightItem, ControlItem, ControlOption, DebugEventItem, DeviceItem, HomeAwayItem, HomePhoneItem, DeviceMenuPart, DraftListItem, EdgeItem, EdgeSpan, ExchangeItem, FloorChoiceItem, FloorItem, FloorRowItem, HiddenItem, HouseItem, LogLineItem, LookAlikeItem, Page, PersonItem, RoomChoiceItem, RoomItem, RoomRuleGroup, RoomRuleItem, RouteItem, RuleLightItem, RoomScannerItem, ScannerItem, ScannerStatusItem, ScannerTroubleItem, SensorRow, SensorRules, SetupStep, TrackingRoomItem }
 
@@ -862,6 +862,12 @@ export component AppWindow inherits Window {
     // The room you're in, by your name in Settings, and whether the app has it.
     in property <string> my-room;
     in property <bool> my-room-known;
+    // The rooms to correct it with, when the scanners know this person's phone.
+    in property <[string]> my-other-rooms;
+    in-out property <bool> wrong-room-open;
+    property <bool> picking-room: root.wrong-room-open && root.my-other-rooms.length > 0;
+    // You say which room you're in; Home then shows that one.
+    callback put-me-in(string);
     property <bool> login-refused: root.error-code == "unauthorized" || root.error-code == "bad_code" || root.error-code == "no_server";
     in-out property <string> server-url;
     in-out property <string> token;
@@ -1347,6 +1353,8 @@ export component AppWindow inherits Window {
     public function go-back() -> bool {
         if root.invite-open {
             root.invite-open = false;
+        } else if root.picking-room {
+            root.wrong-room-open = false;
         } else if root.color-open {
             root.color-open = false;
         } else if root.auto-editor-open {
@@ -1400,12 +1408,13 @@ export component AppWindow inherits Window {
     // the focus with it when its dialog closes. So it comes back here each
     // time a layer opens or closes.
     property <string> layers: (root.invite-open ? "i" : "")
+        + (root.picking-room ? "w" : "")
         + (root.color-open ? "c" : "")
         + (root.auto-editor-open ? "e" : "")
         + (!root.room-menu-open ? "" : root.room-menu-flooring ? "rf" : root.room-menu-edging ? "re" : root.room-menu-merging ? "rm" : "r")
         + (!root.menu-open ? "" : root.menu-part == DeviceMenuPart.controls || root.menu-messaging ? "m" : root.menu-part == DeviceMenuPart.settings ? "ms" : "ml")
         + (root.height-floor != 0 ? "h" : "");
-    out property <bool> dialog-open: root.invite-open || root.auto-editor-open || root.room-menu-open || root.menu-open || root.color-open;
+    out property <bool> dialog-open: root.invite-open || root.picking-room || root.auto-editor-open || root.room-menu-open || root.menu-open || root.color-open;
     property <bool> show-error: root.error-code != "" && !(root.setup && root.login-refused);
     changed page => {
         keys.focus();
@@ -1525,8 +1534,13 @@ export component AppWindow inherits Window {
                         height: parent.height;
                         PageHeader {
                             title: root.home-name;
-                            note: root.my-room != "" ? @tr("You're in {}", root.my-room) : "";
+                            note: root.my-room != "" ? @tr("You're in {}", root.my-room)
+                                : root.my-other-rooms.length > 0 ? @tr("You're not in a room") : "";
                             note-opens: root.my-room-known;
+                            note-muted: root.my-room == "";
+                            note-action: root.my-other-rooms.length == 0 ? ""
+                                : root.my-room != "" ? @tr("Wrong room") : @tr("Pick room");
+                            note-action-clicked => { root.wrong-room-open = true; }
                             can-refresh: true;
                             busy: root.busy;
                             refresh => { root.refresh(); }
@@ -1573,6 +1587,8 @@ export component AppWindow inherits Window {
                         PageHeader {
                             title: Labels.room(root.room-title);
                             note: Labels.here(root.room-me, root.room-people, root.room-people-n);
+                            note-action: root.room-me && root.my-other-rooms.length > 0 ? @tr("Wrong room") : "";
+                            note-action-clicked => { root.wrong-room-open = true; }
                             back: root.narrow ? @tr("All rooms") : "";
                             can-refresh: true;
                             can-edit: root.room-id > 0;
@@ -2641,6 +2657,26 @@ export component AppWindow inherits Window {
                 busy: root.busy;
                 accept => { root.accept-invite(); }
                 decline => { root.invite-open = false; }
+            }
+        }
+
+        // "Wrong room", at the top of Home.
+        if root.picking-room: MenuDialog {
+            title: @tr("Which room are you in?");
+            inset-top: root.inset-top;
+            inset-bottom: root.inset-bottom;
+            close => { root.wrong-room-open = false; }
+            FlexboxLayout {
+                spacing: 10px;
+                for room in root.my-other-rooms: Pill {
+                    height: 44px;
+                    text: room;
+                    enabled: !root.busy;
+                    clicked => {
+                        root.wrong-room-open = false;
+                        root.put-me-in(room);
+                    }
+                }
             }
         }
 

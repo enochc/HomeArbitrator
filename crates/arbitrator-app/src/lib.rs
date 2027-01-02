@@ -248,6 +248,26 @@ impl Screen {
         view::person_room(home, presence, &ui.get_person_name())
     }
 
+    /// The person's own phone, when its room can be put right by hand.
+    fn my_phone(&self, ui: &AppWindow) -> Option<&arbitrator_api::PersonPresence> {
+        voice::person_named(self.fresh_presence()?, &ui.get_person_name()).filter(|p| !p.beacon.is_empty() && !view::quiet(p))
+    }
+
+    /// The person says they are in `room`, in the scanners' words. Show that
+    /// room, and return the phone to put there.
+    pub fn put_me_in(&mut self, ui: &AppWindow, room: &str) -> Option<String> {
+        let beacon = self.my_phone(ui)?.beacon.clone();
+        let found = self.home.as_ref().and_then(|h| h.room_named(room)).map(|r| (r.house_id, r.id));
+        if let Some((house, room)) = found {
+            self.house = Some(house);
+            self.room = Some(room);
+            self.picked(ui);
+            ui.set_all_rooms(false);
+            self.render(ui);
+        }
+        Some(beacon)
+    }
+
     fn fresh_presence(&self) -> Option<&Presence> {
         self.presence.as_ref().filter(|_| self.presence_fresh)
     }
@@ -342,6 +362,11 @@ impl Screen {
         }
         ui.set_my_room(my_room.as_str().into());
         ui.set_my_room_known(my_room_id.is_some());
+        let others = self.fresh_presence().zip(self.my_phone(ui)).map(|(p, me)| view::other_rooms(self.home.as_ref(), p, me));
+        let others = others.into_iter().flatten().map(SharedString::from).collect();
+        if let Some(new) = update_rows(&ui.get_my_other_rooms(), others, |a, b| a == b) {
+            ui.set_my_other_rooms(new);
+        }
         self.last_by_room = Some(by_room);
 
         let p = self.presence.as_ref();
@@ -2401,6 +2426,16 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.on_set_presence_room({
         let worker = worker.clone();
         move |beacon, room| worker.send(Command::SetPresenceRoom { beacon: beacon.to_string(), room: room.to_string() })
+    });
+    ui.on_put_me_in({
+        let (ui, screen, worker) = (ui.as_weak(), screen.clone(), worker.clone());
+        move |room| {
+            let Some(ui) = ui.upgrade() else { return };
+            let beacon = screen.borrow_mut().put_me_in(&ui, &room);
+            if let Some(beacon) = beacon {
+                worker.send(Command::SetPresenceRoom { beacon, room: room.to_string() });
+            }
+        }
     });
     ui.on_dismiss_scanner({
         let worker = worker.clone();

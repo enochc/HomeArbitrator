@@ -94,6 +94,35 @@ component HeaderActions inherits HorizontalLayout {
     }
 }
 
+// A few words to tap, as tall as their line but easy to hit.
+component NoteAction inherits Rectangle {
+    in property <string> text;
+    // How far above the words a finger still counts.
+    in property <length> reach;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    width: words.preferred-width + 8px;
+    words := Text {
+        x: 0;
+        text: root.text;
+        color: touch.pressed || touch.has-hover ? Theme.text : Theme.text-secondary;
+        font-size: 14px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    // Below, what is under the header would cover more than this.
+    touch := TouchArea {
+        x: -8px;
+        width: parent.width + 16px;
+        y: -root.reach;
+        height: root.reach + parent.height + 8px;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 // The top of every page: the way back, its title, and a line about it.
 export component PageHeader inherits VerticalLayout {
     in property <string> title;
@@ -101,6 +130,10 @@ export component PageHeader inherits VerticalLayout {
     in property <string> note;
     // The note leads somewhere: tapping it calls `note-clicked`.
     in property <bool> note-opens;
+    // Nothing is known, rather than good news.
+    in property <bool> note-muted;
+    // What to do about the note, at the right end of its line.
+    in property <string> note-action;
     // Where the way back goes; empty for no way back.
     in property <string> back;
     in property <bool> can-refresh;
@@ -110,6 +143,9 @@ export component PageHeader inherits VerticalLayout {
     callback refresh();
     callback edit();
     callback note-clicked();
+    callback note-action-clicked();
+
+    property <color> note-color: root.note-muted ? Theme.muted : Theme.accent;
 
     padding-right: 8px;
     padding-top: 6px;
@@ -134,58 +170,14 @@ export component PageHeader inherits VerticalLayout {
         padding-left: 16px;
         spacing: 8px;
         min-height: root.back == "" ? Theme.tap : 0px;
-        VerticalLayout {
+        Text {
             horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-            Text {
-                text: root.title;
-                color: Theme.text;
-                font-size: 24px;
-                font-weight: 700;
-                overflow: elide;
-            }
-            if root.note != "": Rectangle {
-                height: note-row.preferred-height;
-                note-row := HorizontalLayout {
-                    spacing: 6px;
-                    alignment: start;
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 8px;
-                            height: 8px;
-                            border-radius: 4px;
-                            background: Theme.accent;
-                        }
-                    }
-                    Text {
-                        text: root.note;
-                        color: Theme.accent;
-                        font-size: 14px;
-                        font-weight: 500;
-                        overflow: elide;
-                        vertical-alignment: center;
-                    }
-                    if root.note-opens: VerticalLayout {
-                        alignment: center;
-                        VectorIcon {
-                            commands: Icons.chevron-right;
-                            tint: Theme.accent;
-                            icon-size: 18px;
-                        }
-                    }
-                }
-                if root.note-opens: TouchArea {
-                    y: (parent.height - self.height) / 2;
-                    height: Math.max(parent.height, 36px);
-                    accessible-role: button;
-                    accessible-label: root.note;
-                    accessible-action-default => { root.note-clicked(); }
-                    mouse-cursor: pointer;
-                    clicked => { root.note-clicked(); }
-                }
-            }
+            text: root.title;
+            color: Theme.text;
+            font-size: 24px;
+            font-weight: 700;
+            overflow: elide;
+            vertical-alignment: center;
         }
         if root.back == "": VerticalLayout {
             alignment: center;
@@ -196,6 +188,59 @@ export component PageHeader inherits VerticalLayout {
                 refresh => { root.refresh(); }
                 edit => { root.edit(); }
             }
+        }
+    }
+    // A line of its own, so the buttons leave it the whole width.
+    if root.note != "": HorizontalLayout {
+        padding-left: 16px;
+        spacing: 12px;
+        Rectangle {
+            horizontal-stretch: 1;
+            height: note-row.preferred-height;
+            note-row := HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: root.note-color;
+                    }
+                }
+                Text {
+                    text: root.note;
+                    color: root.note-color;
+                    font-size: 14px;
+                    font-weight: 500;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                if root.note-opens: VerticalLayout {
+                    alignment: center;
+                    VectorIcon {
+                        commands: Icons.chevron-right;
+                        tint: Theme.accent;
+                        icon-size: 18px;
+                    }
+                }
+            }
+            if root.note-opens: TouchArea {
+                y: (parent.height - self.height) / 2;
+                height: Math.max(parent.height, 36px);
+                accessible-role: button;
+                accessible-label: root.note;
+                accessible-action-default => { root.note-clicked(); }
+                mouse-cursor: pointer;
+                clicked => { root.note-clicked(); }
+            }
+        }
+        if root.note-action != "": NoteAction {
+            text: root.note-action;
+            // The page's buttons are right above it, unless there is a way back.
+            reach: root.back == "" ? 6px : 20px;
+            clicked => { root.note-action-clicked(); }
         }
     }
 }

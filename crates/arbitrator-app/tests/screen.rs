@@ -699,6 +699,50 @@ fn a_person_in_the_wrong_room_is_put_right_after_one_tap() {
 }
 
 #[test]
+fn a_wrong_room_is_put_right_from_the_top_of_home() {
+    let (ui, mut screen) = phone();
+    screen.presence_fresh = true;
+    ui.set_person_name("Alex".into());
+    screen.render(&ui);
+    settle();
+    let picked = Rc::new(std::cell::RefCell::new(None));
+    ui.on_put_me_in({
+        let picked = picked.clone();
+        move |room| *picked.borrow_mut() = Some(room.to_string())
+    });
+    let open = |ui: &AppWindow| find(ui, 360.0, (56..110).step_by(4), || ui.get_wrong_room_open());
+    open(&ui).expect("no \"Wrong room\" in your own room");
+    // Back closes it, and stays in the room.
+    assert!(press(&ui, Key::Back));
+    assert!(!ui.get_wrong_room_open() && !ui.get_all_rooms());
+
+    open(&ui).unwrap();
+    find(&ui, 60.0, (360..480).step_by(8), || picked.borrow().is_some()).expect("no room to pick");
+    assert!(!ui.get_wrong_room_open());
+    let room = picked.borrow_mut().take().unwrap();
+    assert_eq!(room, "Bedroom");
+    // Home goes there at once, and it's Alex's phone that moves.
+    let alex = screen.presence.as_ref().unwrap().people[0].beacon.clone();
+    assert_eq!(screen.put_me_in(&ui, &room), Some(alex));
+    assert_eq!(ui.get_room_title(), "Bedroom");
+
+    // Also on the list of all rooms, known room or not.
+    ui.set_all_rooms(true);
+    for room in [Some("Kitchen".to_string()), None] {
+        screen.presence.as_mut().unwrap().people[0].room = room;
+        screen.render_presence(&ui);
+        settle();
+        find(&ui, 360.0, (52..80).step_by(4), || ui.get_wrong_room_open()).expect("nothing to tap over the rooms");
+        ui.set_wrong_room_open(false);
+        settle();
+    }
+    // Nobody to move without a name.
+    ui.set_person_name("".into());
+    screen.render_presence(&ui);
+    assert_eq!(ui.get_my_other_rooms().row_count(), 0);
+}
+
+#[test]
 fn a_rule_is_switched_from_its_line_and_opens_with_a_tap() {
     let (ui, mut screen) = phone();
     let (switched, ran) = (Rc::new(std::cell::RefCell::new(None)), Rc::new(std::cell::RefCell::new(String::new())));
