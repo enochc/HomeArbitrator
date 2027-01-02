@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use arbitrator_api::ActionRequest;
-use arbitrator_app::{home_away_item, sample, worker::Target, AppWindow, setup, DeviceMenuPart, Page, Screen, SetupStep};
+use arbitrator_app::{handle_event, home_away_item, sample, worker::{Event, Target}, AppWindow, setup, DeviceMenuPart, Page, Screen, SetupStep};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent, WindowEventDispatchResult};
 use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, SharedString};
@@ -77,6 +77,30 @@ fn press(ui: &AppWindow, key: impl Into<SharedString>) -> bool {
     ui.window().dispatch_event(WindowEvent::KeyReleased { text });
     settle();
     used == WindowEventDispatchResult::Accepted
+}
+
+#[test]
+fn connection_errors_go_when_the_connection_is_back() {
+    let (ui, mut screen) = phone();
+    let mut after = |code: &str, event: Event| {
+        handle_event(&ui, &mut screen, Event::Error { code: code.into(), detail: "".into() });
+        assert_eq!(ui.get_error_code(), code);
+        handle_event(&ui, &mut screen, event);
+        ui.get_error_code().to_string()
+    };
+    for code in ["network", "arbitrator_unreachable"] {
+        assert_eq!(after(code, Event::Reached), "");
+        assert_eq!(after(code, Event::Presence { result: Ok(sample::presence()), latency_ms: 5 }), "");
+        let down = Err(("network".into(), "".into()));
+        assert_eq!(after(code, Event::Presence { result: down, latency_ms: 5 }), code);
+    }
+    // The server answering says nothing about Home Assistant; its devices do.
+    assert_eq!(after("source_unreachable", Event::Reached), "source_unreachable");
+    assert_eq!(after("source_unreachable", Event::Changed(vec![sample::home().devices.remove(0)])), "");
+    // Problems a connection doesn't solve stay.
+    for code in ["save_failed", "unauthorized", "some_lights"] {
+        assert_eq!(after(code, Event::Reached), code);
+    }
 }
 
 #[test]

@@ -3313,6 +3313,13 @@ fn clear_error(ui: &AppWindow) {
     }
 }
 
+/// The server answered, so it isn't out of reach anymore.
+fn clear_no_answer(ui: &AppWindow) {
+    if client::no_answer(&ui.get_error_code()) {
+        ui.set_error_code("".into());
+    }
+}
+
 /// Away this long, coming back counts as opening the app again.
 #[cfg(target_os = "android")]
 const NEW_VISIT_AFTER: Duration = Duration::from_secs(30);
@@ -3339,7 +3346,8 @@ fn settle_soon(ui: &AppWindow, screen: &Screen) {
     });
 }
 
-fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
+/// Show what the network thread said.
+pub fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
     match event {
         Event::Busy(b) => {
             ui.set_busy(b);
@@ -3363,9 +3371,7 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
         }
         Event::Home(home, asked) => {
             // The server is back, and this came by itself (live.rs).
-            if ui.get_error_code() == "network" {
-                clear_error(ui);
-            }
+            clear_no_answer(ui);
             screen.set_home(*home, asked);
             screen.settle(ui, false);
             settle_soon(ui, screen);
@@ -3394,7 +3400,7 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             screen.duplicates = duplicates;
             screen.render(ui);
         }
-        Event::Unchanged => {}
+        Event::Unchanged | Event::Reached => clear_no_answer(ui),
         Event::EdgeTried(tried) => screen.show_tried(ui, &tried),
         Event::Gate(open) => {
             ui.set_gate_known(open.is_some());
@@ -3407,6 +3413,7 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             let failed = result.is_err();
             match result {
                 Ok(p) => {
+                    clear_no_answer(ui);
                     screen.presence_fresh = true;
                     screen.telemetry.record_ok(&p, latency_ms, now);
                     screen.set_presence(p);
@@ -3428,7 +3435,13 @@ fn handle_event(ui: &AppWindow, screen: &mut Screen, event: Event) {
             devices.into_iter().for_each(|d| screen.set_device(d, number));
             screen.render(ui);
         }
-        Event::Changed(devices) => screen.changed(ui, devices),
+        Event::Changed(devices) => {
+            // News from the devices: the server hears from their source again.
+            if ui.get_error_code() == arbitrator_api::codes::SOURCE_UNREACHABLE {
+                clear_error(ui);
+            }
+            screen.changed(ui, devices);
+        }
         // Only the names by the rooms: Home stays where it is.
         Event::People(p) => {
             screen.presence_fresh = true;

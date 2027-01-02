@@ -22,7 +22,7 @@ use arbitrator_api::{
     Presence, RoomEdge, RoomPatch,
 };
 
-use crate::client::{Client, ClientError, HomeReply};
+use crate::client::{no_answer, Client, ClientError, HomeReply};
 use crate::live::{Live, Next};
 use crate::secrets::Login;
 use crate::voice::{self, Exchange};
@@ -163,6 +163,8 @@ pub enum Event {
         result: Result<Presence, (String, String)>,
         latency_ms: u32,
     },
+    /// The server answers again after it didn't.
+    Reached,
     /// A machine code from [`crate::client::ClientError`], and its detail.
     Error { code: String, detail: String },
     /// The voice thread moved on to a slower step ("refreshing").
@@ -211,6 +213,7 @@ impl Actions {
         let actions = Arc::clone(self);
         let spawned = thread::Builder::new().name("arbitrator-act".into()).spawn(move || {
             (actions.emit)(Event::Acting(target, true));
+            let mut lost = false;
             while let Some(req) = actions.next(target) {
                 let _flight = actions.live.flight();
                 let client = lock(&actions.client).clone();
@@ -233,16 +236,34 @@ impl Actions {
                 };
                 if let Some((code, detail)) = error {
                     log::warn!("action failed: {code} ({detail})");
+                    lost |= no_answer(&code);
                     (actions.emit)(Event::Error { code, detail });
                 }
             }
             (actions.emit)(Event::Acting(target, false));
+            // Last, so the error is still up when the action ends.
+            if lost {
+                actions.lost();
+            }
         });
         if let Err(e) = spawned {
             lock(&self.queues).remove(&target);
             (self.emit)(Event::Error { code: "network".into(), detail: e.to_string() });
             (self.emit)(Event::Acting(target, false));
         }
+    }
+
+    /// Follow the server from here on, in place of an earlier thread.
+    fn follow(self: &Arc<Self>) {
+        let (emit, me) = (Arc::clone(&self.emit), Arc::clone(self));
+        self.live.start(move |e| emit(e), move |c| load_home(c, &me.live, &|e| (me.emit)(e), &me.finished));
+    }
+
+    /// The person was just told the server doesn't answer: look for it right
+    /// away, so they also hear when it does.
+    fn lost(self: &Arc<Self>) {
+        self.live.lost();
+        self.follow();
     }
 
     /// The target's next request, or `None` once it has nothing left (which
@@ -281,7 +302,6 @@ impl Worker {
             move |e| emit(e)
         });
         let live = Arc::clone(&actions.live);
-        let shared = Arc::clone(&emit);
         let emit = move |e: Event| emit(e);
         let (tx, rx) = channel::<Command>();
         let presence_pending = Arc::new(AtomicBool::new(false));
@@ -293,14 +313,6 @@ impl Worker {
             .name("arbitrator-net".into())
             .spawn(move || {
                 let mut client: Option<Client> = None;
-                // Follow the server from here on, in place of an earlier thread.
-                let follow = {
-                    let (live, done) = (Arc::clone(&live), Arc::clone(&done));
-                    move || {
-                        let (out, home, done, live2) = (Arc::clone(&shared), Arc::clone(&shared), Arc::clone(&done), Arc::clone(&live));
-                        live.start(move |e| out(e), move |c| load_home(c, &live2, &|e| home(e), &done.finished));
-                    }
-                };
                 for cmd in rx {
                     if let Command::Presence = cmd {
                         let started = Instant::now();
@@ -315,7 +327,7 @@ impl Worker {
                         continue;
                     }
                     if let Command::Follow = cmd {
-                        follow();
+                        done.follow();
                         continue;
                     }
                     if let Command::TryEdge(ask) = cmd {
@@ -342,6 +354,8 @@ impl Worker {
                         continue;
                     }
                     emit(Event::Busy(true));
+                    // A code can be for another server than the one followed.
+                    let joining = matches!(cmd, Command::Join { .. });
                     let result = match cmd {
                         Command::Presence | Command::Follow | Command::Gate(_) | Command::TryEdge(_) | Command::AskHome { .. } => unreachable!("handled above"),
                         Command::Action { .. } => unreachable!("sent to its own thread"),
@@ -356,7 +370,7 @@ impl Worker {
                                 client = Some(c);
                             })
                             .and_then(|_| load(client.as_ref(), &live, &emit, &done.finished));
-                            follow();
+                            done.follow();
                             loaded
                         }
                         Command::Join { url, code } => Client::join(&url, &code, &crate::device_name())
@@ -367,7 +381,7 @@ impl Worker {
                         },
                         Command::CatchUp => {
                             let caught = catch_up(client.as_ref(), &live, &emit, &done.finished);
-                            follow();
+                            done.follow();
                             caught
                         }
                         Command::Load => load(client.as_ref(), &live, &emit, &done.finished),
@@ -540,7 +554,11 @@ impl Worker {
                         if e.code == arbitrator_api::codes::UNAUTHORIZED || e.code == "no_server" {
                             live.set_etag(None);
                         }
+                        let lost = !joining && no_answer(&e.code);
                         emit(Event::Error { code: e.code, detail: e.detail });
+                        if lost {
+                            done.lost();
+                        }
                     }
                     emit(Event::Busy(false));
                 }
@@ -861,6 +879,68 @@ mod tests {
         assert!(at("2 free") < at("1 turn_on"), "{events:?}");
         assert_eq!(actions.finished.load(Ordering::Acquire), 3);
         assert!(lock(&actions.queues).is_empty());
+    }
+
+    #[test]
+    fn a_server_that_answers_again_is_told() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let down = Arc::new(AtomicBool::new(false));
+        let (asked_tx, asked) = channel();
+        let server = Arc::clone(&down);
+        thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                let (server, asked) = (Arc::clone(&server), asked_tx.clone());
+                thread::spawn(move || {
+                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+                    let Some(first) = lines.next() else { return };
+                    let _headers: Vec<String> = lines.by_ref().take_while(|l| !l.is_empty()).collect();
+                    if server.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let path = first.split(' ').nth(1).unwrap_or_default();
+                    let body = if path.starts_with("/v1/changes") {
+                        let _ = asked.send(path.to_string());
+                        if path.contains("wait_s=60") {
+                            // Nothing changes.
+                            thread::sleep(Duration::from_secs(30));
+                        }
+                        r#"{"cursor":"a-1"}"#.to_string()
+                    } else if path.starts_with("/v1/home") {
+                        serde_json::to_string(&crate::sample::home()).unwrap()
+                    } else {
+                        "[]".into()
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
+                    let _ = (&stream).write_all((head + &body).as_bytes());
+                });
+            }
+        });
+        let (tx, rx) = channel();
+        let worker = Worker::spawn(move |e| {
+            let _ = tx.send(e);
+        });
+        let until = |what: &str, is: &dyn Fn(&Event) -> bool| loop {
+            let e = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("no {what}"));
+            if is(&e) {
+                break;
+            }
+            assert!(!matches!(e, Event::Reached), "too early, before {what}");
+        };
+        worker.send(Command::SetLogin(Login { url, token: "tok".into() }));
+        until("end of the load", &|e| matches!(e, Event::Busy(false)));
+        assert!(asked.recv_timeout(Duration::from_secs(10)).unwrap().contains("wait_s=60"));
+
+        // The request held open is fine; only the tap doesn't get through.
+        down.store(true, Ordering::Release);
+        worker.send(Command::Action { target: Target::Device(7), req: ActionRequest::default() });
+        until("error", &|e| matches!(e, Event::Error { code, .. } if code == "network"));
+        until("end of the tap", &|e| matches!(e, Event::Acting(_, false)));
+        down.store(false, Ordering::Release);
+        until("answer", &|e| matches!(e, Event::Reached));
+        // Asked without a wait, then held open again.
+        assert!(asked.recv_timeout(Duration::from_secs(10)).unwrap().contains("wait_s=0"));
+        assert!(asked.recv_timeout(Duration::from_secs(10)).unwrap().contains("wait_s=60"));
     }
 
     #[test]

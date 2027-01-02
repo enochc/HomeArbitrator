@@ -17,6 +17,15 @@ On 2027-01-01 presence had someone upstairs for over two hours while they sat in
 - Going back to the room from before such a climb, within 16 minutes, doesn't show a welcome on the TV.
 - **For the log:** the phone sends the last minute of air pressure with a climb without steps, and "room changed" lines now give the real reason. Before, the room was worked out again first, which could overwrite it.
 
+## 2027-01-02: Connection errors go away by themselves
+
+App only.
+
+- "Can't reach the server" goes away as soon as the server answers anything, not only when the home changed. After such an error the app asks the server right away, then after 2, 4, 8 seconds and so on, up to a minute apart. Only while the app is on screen.
+- "The server can't reach Home Assistant" goes away when a device's state comes in again.
+- While Arbitrator restarts behind MeatHandler, the app says so instead of "Something went wrong".
+- Errors a connection doesn't fix (a refused login, a light that didn't respond) stay until dismissed or the next action.
+
 ## 2026-12-31: A welcome on the TV, and typing it a message
 
 Server and app. Migration 0012 (`rooms.tv_welcome`). For TVs that list `show_message` (LG webOS), in the room they are in.

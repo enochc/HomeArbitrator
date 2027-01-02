@@ -28,6 +28,12 @@ impl ClientError {
     }
 }
 
+/// Whether this code says the server didn't answer, so the next answer of any
+/// kind settles it. MeatHandler sends `arbitrator_unreachable` in its place.
+pub fn no_answer(code: &str) -> bool {
+    matches!(code, "network" | "arbitrator_unreachable")
+}
+
 #[derive(Clone)]
 pub struct Client {
     base: String,

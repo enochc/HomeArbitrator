@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use arbitrator_api::Changes;
 
-use crate::client::{Client, ClientError};
+use crate::client::{no_answer, Client, ClientError};
 use crate::worker::Event;
 
 /// How long the server may hold a request without a change.
@@ -42,6 +42,9 @@ struct State {
     /// Taps and loads under way, and how many ended.
     flying: u32,
     landed: u64,
+    /// The server didn't answer the last time. The next answer is told as
+    /// [`Event::Reached`], and asked for without a wait.
+    lost: bool,
 }
 
 #[derive(Default)]
@@ -97,7 +100,7 @@ impl Live {
         let mut s = self.lock();
         s.client = client;
         s.turn += 1;
-        (s.cursor, s.etag) = (None, None);
+        (s.cursor, s.etag, s.lost) = (None, None, false);
         drop(s);
         self.changed.notify_all();
     }
@@ -109,6 +112,11 @@ impl Live {
     /// The home on screen is the one with this ETag, or no longer exactly any.
     pub fn set_etag(&self, etag: Option<String>) {
         self.lock().etag = etag;
+    }
+
+    /// A tap or load got no answer.
+    pub fn lost(&self) {
+        self.lock().lost = true;
     }
 
     /// Off screen: ask nothing more.
@@ -210,8 +218,21 @@ impl Live {
 
     fn follow(&self, client: &Client, turn: u64, emit: impl Fn(Event), load: impl Fn(&Client) -> Result<(), ClientError>) {
         let mut retry = FIRST_RETRY;
-        while self.lock().turn == turn {
-            let (landed, reply) = self.ask(client, HOLD_S);
+        loop {
+            let lost = {
+                let s = self.lock();
+                if s.turn != turn {
+                    return;
+                }
+                s.lost
+            };
+            let (landed, reply) = self.ask(client, if lost { 0 } else { HOLD_S });
+            if reply.is_ok() {
+                let mut s = self.lock();
+                if s.turn == turn && std::mem::take(&mut s.lost) {
+                    emit(Event::Reached);
+                }
+            }
             let done = match reply {
                 Ok(c) => match self.take(c, landed, Some(turn), &emit) {
                     None => return,
@@ -239,7 +260,8 @@ impl Live {
             if matches!(e.code.as_str(), "server_outdated" | arbitrator_api::codes::UNAUTHORIZED) {
                 return;
             }
-            let s = self.lock();
+            let mut s = self.lock();
+            s.lost |= s.turn == turn && no_answer(&e.code);
             let _ = self.changed.wait_timeout_while(s, retry, |s| s.turn == turn);
             retry = (retry * 2).min(LAST_RETRY);
         }

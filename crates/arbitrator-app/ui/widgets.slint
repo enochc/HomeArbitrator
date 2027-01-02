@@ -484,6 +484,7 @@ export global Labels {
         if code == "" { return ""; }
         if code == "no_server" { return @tr("Add your server and a code in Settings."); }
         if code == "network" { return @tr("Can't reach the server. Check the address and your connection."); }
+        if code == "arbitrator_unreachable" { return @tr("The server isn't running right now. It may be restarting."); }
         if code == "unauthorized" { return @tr("The server doesn't accept this device's login anymore. Get a code on a device that's signed in and enter it in Settings."); }
         if code == "bad_code" { return @tr("That code didn't work. It may be used or too old. Ask for a new one."); }
         if code == "refresh_busy" { return @tr("A refresh is already running. Try again in a moment."); }
