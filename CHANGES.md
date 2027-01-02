@@ -5,6 +5,13 @@ and future AI assistants picking up this repo can quickly see what changed and
 why. For the overall design and current state, see
 [Home_Arbitrator.md](Home_Arbitrator.md).
 
+## 2027-01-02: "Wrong room" at the top of Home
+
+App only.
+
+- **Wrong room:** at the right of the line that says "You're here" or "You're in Kitchen", and "Pick room" over the list of rooms when you're in none. It asks which room you're in, tells the server, and shows that room. Before, this was only under your name on the People page, where it still is.
+- It lists the rooms with a scanner, as on the People page. It needs your name in Settings and a phone heard in the last day.
+
 ## 2027-01-02: Picking up the phone is not the stairs
 
 Server and phone app. Either can be updated first, but the height check needs both.

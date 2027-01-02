@@ -5,7 +5,7 @@
 //! How words get in (Whisper on desktop, Android's recognizer on the phone)
 //! and how replies are read aloud live in speech/ and the Kotlin shell.
 
-use arbitrator_api::Presence;
+use arbitrator_api::{PersonPresence, Presence};
 use serde::Deserialize;
 
 /// What `POST /v1/voice` answers. Fields the app doesn't show are skipped.
@@ -124,16 +124,16 @@ pub fn refresh_summary(r: &RefreshReply) -> String {
 /// The room the scanners put `person` in, matched by name without case.
 /// Commands like "turn on the lights" then mean the lights where you are.
 pub fn room_for(presence: &Presence, person: &str) -> Option<String> {
+    person_named(presence, person).and_then(|p| p.room.clone()).filter(|r| !r.is_empty())
+}
+
+/// The phone that goes by `person`'s name.
+pub fn person_named<'a>(presence: &'a Presence, person: &str) -> Option<&'a PersonPresence> {
     let person = person.trim();
     if person.is_empty() {
         return None;
     }
-    presence
-        .people
-        .iter()
-        .find(|p| p.name.as_deref().is_some_and(|n| n.trim().eq_ignore_ascii_case(person)))
-        .and_then(|p| p.room.clone())
-        .filter(|r| !r.is_empty())
+    presence.people.iter().find(|p| p.name.as_deref().is_some_and(|n| n.trim().eq_ignore_ascii_case(person)))
 }
 
 /// Clean up a transcript: Whisper marks silence and noise with things like
@@ -158,7 +158,6 @@ pub fn tidy_transcript(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arbitrator_api::PersonPresence;
 
     fn reply(json: &str) -> VoiceReply {
         serde_json::from_str(json).unwrap()
